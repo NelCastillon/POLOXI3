@@ -12,6 +12,41 @@ namespace Legal.Infrastructure.Persistence.Repositories;
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 public sealed class MediaEvidenceRepository(ISqlConnectionFactory connectionFactory) : IMediaEvidenceRepository
 {
+    public async Task<IReadOnlyList<MediaTimelineEntry>> GetTimelineAsync(Guid tenantId, Guid matterId, Guid versionId, CancellationToken token = default)
+    {
+        using var c = await connectionFactory.CreateOpenConnectionAsync(token);
+        return (await c.QueryAsync<MediaTimelineEntry>(new CommandDefinition("""
+            SELECT l.PropositionEvidenceLinkId LinkId,l.RetrievedPropositionId PropositionId,a.EvidenceAnchorId AnchorId,a.MediaAssetVersionId VersionId,
+                p.PropositionText,l.ReviewStatusCode ReviewStatus,l.EvidenceRelationshipCode EvidenceKind,a.StartMs,a.EndMs,a.SpeakerLabel,a.TranscriptSegmentRef,l.RowVersion
+            FROM POLOXI.Legal_PropositionEvidenceLink l
+            JOIN POLOXI.Legal_EvidenceAnchor a ON a.EvidenceAnchorId=l.EvidenceAnchorId AND a.TenantId=l.TenantId AND a.DecisionMatterId=l.DecisionMatterId AND a.IsDeleted=0
+            JOIN POLOXI.Legal_MediaAssetVersion v ON v.MediaAssetVersionId=a.MediaAssetVersionId AND v.TenantId=a.TenantId AND v.IsDeleted=0
+            JOIN POLOXI.Legal_MediaAsset m ON m.MediaAssetId=v.MediaAssetId AND m.TenantId=v.TenantId AND m.DecisionMatterId=a.DecisionMatterId AND m.IsDeleted=0
+            JOIN POLOXI.Legal_RetrievedProposition p ON p.RetrievedPropositionId=l.RetrievedPropositionId AND p.TenantId=l.TenantId AND p.DecisionMatterId=l.DecisionMatterId AND p.IsDeleted=0
+            WHERE l.TenantId=@Tenant AND l.DecisionMatterId=@Matter AND a.MediaAssetVersionId=@Version AND l.IsDeleted=0 ORDER BY a.StartMs,l.CreatedDateUtc;
+            """, new { Tenant = tenantId, Matter = matterId, Version = versionId }, cancellationToken: token))).ToArray();
+    }
+
+    public async Task ReviewTimelineAsync(Guid tenantId, Guid actorId, Guid matterId, Guid versionId, Guid linkId, MediaTimelineReviewRequest request, CancellationToken token = default)
+    {
+        System.ComponentModel.DataAnnotations.Validator.ValidateObject(request, new System.ComponentModel.DataAnnotations.ValidationContext(request), true);
+        using var c = await connectionFactory.CreateOpenConnectionAsync(token);
+        using var t = c.BeginTransaction();
+        try
+        {
+            var changed = await c.ExecuteAsync(new CommandDefinition("""
+                IF NOT EXISTS(SELECT 1 FROM POLOXI.Legal_EvidenceWorkspaceOption WHERE CategoryCode=N'MEDIA_REVIEW' AND Code=@Status AND IsDeleted=0) THROW 51052,'Invalid media review configuration.',1;
+                UPDATE l SET ReviewStatusCode=@Status,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@Actor
+                FROM POLOXI.Legal_PropositionEvidenceLink l
+                JOIN POLOXI.Legal_EvidenceAnchor a ON a.EvidenceAnchorId=l.EvidenceAnchorId AND a.TenantId=l.TenantId AND a.DecisionMatterId=l.DecisionMatterId AND a.IsDeleted=0
+                WHERE l.TenantId=@Tenant AND l.DecisionMatterId=@Matter AND a.MediaAssetVersionId=@Version AND l.PropositionEvidenceLinkId=@Link AND l.RowVersion=@RowVersion AND l.IsDeleted=0;
+                """, new { Tenant = tenantId, Actor = actorId, Matter = matterId, Version = versionId, Link = linkId, request.Status, request.RowVersion }, t, cancellationToken: token));
+            if (changed != 1) throw new InvalidOperationException("Media link changed or is unavailable in this matter. Refresh before reviewing.");
+            await c.ExecuteAsync(new CommandDefinition("INSERT POLOXI.Legal_EvidenceReviewAudit(DecisionMatterId,EntityId,ActionCode,DetailJson,TenantId,CreatedByUserId) VALUES(@Matter,@Link,N'MEDIA_LINK_REVIEW',@Detail,@Tenant,@Actor);", new { Tenant = tenantId, Actor = actorId, Matter = matterId, Link = linkId, Detail = System.Text.Json.JsonSerializer.Serialize(new { versionId, request.Status }) }, t, cancellationToken: token));
+            t.Commit();
+        }
+        catch { t.Rollback(); throw; }
+    }
     public async Task<MediaAssetRegistrationResult> RegisterAssetAsync(
         MediaAssetRegistration registration, Guid mediaAssetId, Guid mediaAssetVersionId,
         string storageKey, string contentHash, long byteLength,

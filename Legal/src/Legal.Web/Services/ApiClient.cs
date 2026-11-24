@@ -9,9 +9,22 @@ namespace Legal.Web.Services;
 
 // Typed HTTP client for the Legal.Api host. Only the endpoints used by the Legal
 // search and configuration pages are exposed.
-public sealed class ApiClient(HttpClient httpClient)
+public sealed partial class ApiClient(HttpClient httpClient)
 {
     private readonly HttpClient _httpClient=httpClient;
+
+    public async Task<RealPropertyConfiguration> GetRealPropertyConfigurationAsync(Guid matterId,CancellationToken token=default)
+        =>await _httpClient.GetFromJsonAsync<RealPropertyConfiguration>($"api/legal_decision/matters/{matterId}/realproperty/configuration",token)??throw new InvalidOperationException("Real Property configuration was not returned.");
+    public async Task<RealPropertyProfileDto> GetRealPropertyProfileAsync(Guid matterId,CancellationToken token=default)
+        =>await _httpClient.GetFromJsonAsync<RealPropertyProfileDto>($"api/legal_decision/matters/{matterId}/realproperty",token)??throw new InvalidOperationException("Real Property profile was not returned.");
+    public async Task SaveRealPropertySummaryAsync(Guid matterId,SaveRealPropertySummaryRequest request,CancellationToken token=default)
+    { using var response=await _httpClient.PutAsJsonAsync($"api/legal_decision/matters/{matterId}/realproperty/summary",request,token); await EnsureSuccessWithDetailAsync(response,token); }
+    public async Task SaveRealPropertyRecordAsync(Guid matterId,SaveRealPropertyRecordRequest request,CancellationToken token=default)
+    { using var response=await _httpClient.PutAsJsonAsync($"api/legal_decision/matters/{matterId}/realproperty/records",request,token); await EnsureSuccessWithDetailAsync(response,token); }
+    public async Task<IReadOnlyList<RealPropertyChangeDto>> GetRealPropertyHistoryAsync(Guid matterId,CancellationToken token=default)
+        =>await _httpClient.GetFromJsonAsync<IReadOnlyList<RealPropertyChangeDto>>($"api/legal_decision/matters/{matterId}/realproperty/history",token)??[];
+    public async Task DeleteRealPropertyRecordAsync(Guid matterId,Guid recordId,byte[] version,CancellationToken token=default)
+    { using var response=await _httpClient.DeleteAsync($"api/legal_decision/matters/{matterId}/realproperty/records/{recordId}?version={Uri.EscapeDataString(Convert.ToBase64String(version))}",token); await EnsureSuccessWithDetailAsync(response,token); }
 
     // ── POLOXI Wide search (start+poll transport) ─────────────────────────────
     public async Task<WideSearchResponse?> IntelligentSearchWideDynamicAsync(WideSearchRequest request,CancellationToken token=default)

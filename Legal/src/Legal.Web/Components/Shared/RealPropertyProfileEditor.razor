@@ -1,0 +1,198 @@
+@using System.ComponentModel.DataAnnotations
+@using System.Globalization
+@using Legal.Application.Features.Intelligence.Decision
+@inject ApiClient Api
+
+<div class="rp-editor">
+    <header class="rp-header">
+        <div class="rp-brand"><span class="rp-brand-icon"><i class="bi bi-buildings"></i></span><div><span class="rp-eyebrow">PROPERTY INTELLIGENCE · MATTER DOSSIER</span><h2>Real Property Profile</h2><p>Structured facts, competing interests and source references.</p></div></div>
+        <button type="button" class="um-btn um-btn-ghost" disabled="@_loading" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
+    </header>
+    <div class="rp-search"><i class="bi bi-search"></i><input class="form-control" aria-label="Search dossier records" placeholder="Search record titles, references and field values…" @bind="_search" @bind:event="oninput" /></div>
+    @if (_loadError is not null)
+    { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+    @if (_toast is not null)
+    { <div class="um-toast @(_toastError ? "um-toast-danger" : "um-toast-success")" role="status">@_toast</div> }
+    @if (_loading)
+    { <div class="rp-empty"><i class="bi bi-hourglass-split"></i> Loading authoritative dossier configuration…</div> }
+    else if (_configuration is not null && _profile is not null)
+    {
+        <div class="rp-trust-note"><i class="bi bi-shield-check"></i><span><strong>Supplied context, not verified evidence.</strong> Document links identify sources; authenticity and proposition support still require independent verification.</span></div>
+        <div class="rp-summary-panel">
+        <div class="rp-panel-heading"><div><span class="rp-eyebrow">DECISION CONTEXT</span><h3>Question &amp; property overview</h3></div><span class="rp-count-pill">@_profile.Records.Count records</span></div>
+        <EditForm Model="_summary" OnValidSubmit="SaveSummaryAsync">
+            <DataAnnotationsValidator />
+            <div class="rp-summary-grid"><div class="rp-question-panel">
+            <label class="um-field"><span class="um-field-label">Decision question · independent competition</span><InputSelect class="form-select" @bind-Value="_summary.DecisionContractCode"><option value="">Select a decision question before analysis…</option>@foreach(var contract in _configuration.DecisionContracts){<option value="@contract.ContractCode">@contract.Name</option>}</InputSelect><ValidationMessage For="() => _summary.DecisionContractCode" class="text-danger" /></label>
+            <p class="rp-question-description">@_configuration.DecisionContracts.FirstOrDefault(c=>c.ContractCode==_summary.DecisionContractCode)?.DecisionQuestion</p>
+            </div><div class="rp-overview-panel">
+            <label class="um-field"><span class="um-field-label">Matter-wide property summary</span><InputTextArea class="form-control" rows="3" @bind-Value="_summary.Summary" maxlength="4000" /><ValidationMessage For="() => _summary.Summary" class="text-danger" /></label>
+            </div></div>
+            <div class="rp-summary-actions"><small><i class="bi bi-info-circle"></i> Descriptive notes are not verified provenance. Upload supporting evidence through the matter document workspace.</small><button type="submit" class="um-btn um-btn-primary" disabled="@_saving"><i class="bi bi-check2-circle"></i> Save summary</button></div>
+        </EditForm>
+        </div>
+        <details class="rp-history"><summary><i class="bi bi-clock-history"></i> Immutable change history <span class="rp-count-pill">@_history.Count entries</span></summary><p>History begins at hardening deployment. Earlier overwritten data cannot be reconstructed.</p>@foreach(var change in _history){<details class="rp-history-entry"><summary><span>@change.CreatedDateUtc.ToLocalTime().ToString("g")</span><strong>@change.ChangeKind</strong><small>@(change.CreatedByUserId?.ToString() ?? "Actor not recorded")</small></summary><div class="rp-snapshot-grid"><div><h4>Before</h4><pre>@FormatSnapshot(change.BeforeJson)</pre></div><div><h4>After</h4><pre>@FormatSnapshot(change.AfterJson)</pre></div></div></details>}</details>
+        @if(_profile.Records.Any(r=>r.RequiresScopeReview))
+        {
+            <details class="rp-history rp-review"><summary>Applicability review required · @_profile.Records.Count(r=>r.RequiresScopeReview) retained records</summary><p>These records belong to a different or unresolved subtype. They remain supplied context; review applicability before relying on them.</p>
+            @foreach(var record in _profile.Records.Where(r=>r.RequiresScopeReview))
+            {<details><summary>@record.Title · @record.SectionCode · @record.SectionSubtypeCode</summary><dl>@foreach(var value in record.Values){<dt>@value.FieldCode</dt><dd>@value.DisplayValue</dd>}</dl><p>Source-reference note: @record.SourceReference</p></details>}
+            </details>
+        }
+        <div class="rp-navigation-heading"><div><span class="rp-eyebrow">STRUCTURED DOSSIER</span><h3>Explore property records</h3></div><span>@_configuration.Sections.Count sections</span></div>
+        <nav class="rp-tabs" aria-label="Real Property dossier sections">
+            @foreach (var section in _configuration.Sections)
+            {
+                <button type="button" class="rp-tab @(_section == section.SectionCode ? "rp-tab-active" : null)" aria-pressed="@(_section == section.SectionCode)" title="@section.Description" @onclick="() => SelectSection(section.SectionCode)"><span class="rp-tab-label">@section.Name</span><span class="rp-tab-count">@_profile.Records.Count(r => r.SectionCode == section.SectionCode)</span></button>
+            }
+        </nav>
+        @if (CurrentSection is { } current)
+        {
+            <div class="rp-section-head"><div><h3>@current.Name</h3><p>@current.Description</p></div><button type="button" class="um-btn um-btn-primary" @onclick="() => OpenRecord(null)"><i class="bi bi-plus-lg"></i> Add record</button></div>
+            <div class="rp-workspace">
+                <div class="rp-record-list">
+                    @foreach (var record in VisibleRecords)
+                    {
+                        <button type="button" class="rp-record @(_selected?.RecordId == record.RecordId ? "rp-record-active" : null)" aria-pressed="@(_selected?.RecordId == record.RecordId)" @onclick="() => _selected = record"><strong>@record.Title</strong><small>@(record.SourceReference ?? "No source reference recorded")</small><span><i class="bi bi-journal-text"></i> @record.Values.Count fields · supplied <i class="bi bi-arrow-right-short"></i></span></button>
+                    }
+                    @if (!VisibleRecords.Any())
+                    { <div class="rp-empty">No matching records. Add a sourced account, instrument or event for this section.</div> }
+                </div>
+                <section class="rp-detail">
+                    @if (_selected is { } selected && selected.SectionCode == _section)
+                    {
+                        <div class="rp-section-head"><div><span class="rp-eyebrow">SUPPLIED RECORD · NOT VERIFIED EVIDENCE</span><h3>@selected.Title</h3></div><div class="rp-actions"><button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenRecord(selected)"><i class="bi bi-pencil"></i> Edit</button><button type="button" class="um-btn um-btn-ghost" @onclick="() => _deleteRecord = selected"><i class="bi bi-trash"></i> Remove</button></div></div>
+                        <dl class="rp-values">
+                            @foreach (var value in selected.Values.OrderBy(v => FieldOrder(v.FieldCode)))
+                            { <div><dt>@FieldName(value.FieldCode)</dt><dd>@OptionName(value)</dd></div> }
+                        </dl>
+                        <div class="rp-source"><i class="bi bi-file-earmark-text"></i> <strong>Source-reference note:</strong> @(selected.SourceReference ?? "Not recorded")</div>
+                        @if(selected.SourceVersionId.HasValue){<div class="rp-source"><strong>Linked source · not independently verified</strong><span>Version @selected.SourceVersionId · passage @(selected.SourcePassageId?.ToString() ?? "whole version")</span></div>}
+                    }
+                    else
+                    { <div class="rp-empty"><i class="bi bi-journal-richtext"></i> Select a record to review its complete field values and source-reference notes.</div> }
+                </section>
+            </div>
+        }
+    }
+</div>
+
+@if (_showForm && _configuration is not null)
+{
+    <div class="rp-modal-backdrop"><div class="rp-modal" role="dialog" aria-modal="true" aria-labelledby="rp-dialog-title">
+        <div class="um-modal-header"><i class="bi bi-buildings"></i><span id="rp-dialog-title">@(_form.RecordId.HasValue ? "Edit" : "Add") @CurrentSection?.Name record</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" disabled="@_saving" @onclick="() => _showForm = false" aria-label="Close dialog"><i class="bi bi-x-lg"></i></button></div>
+        <EditForm Model="_form" OnValidSubmit="SaveAsync">
+            <DataAnnotationsValidator />
+            <div class="um-modal-body"><div class="um-form-grid"><div class="rp-form-grid">
+                <div class="rp-form-field"><label for="rp-record-title">Record title</label><InputText id="rp-record-title" class="form-control" @bind-Value="_form.Title" maxlength="200" /></div>
+                <div class="rp-form-field"><label for="rp-source-note">Source-reference note</label><InputText id="rp-source-note" class="form-control" @bind-Value="_form.SourceReference" maxlength="1000" /><ValidationMessage For="() => _form.SourceReference" class="text-danger" /></div>
+                <div class="rp-form-field"><label for="rp-source-version">Linked document version</label><InputSelect id="rp-source-version" class="form-select" @bind-Value="_form.SourceVersionId" @bind-Value:after="() => _form.SourcePassageId=null"><option value="">No linked document</option>@foreach(var source in _configuration.Sources.Where(s=>s.SourcePassageId is null)){<option value="@source.SourceVersionId">@source.FileName · version @source.VersionNumber</option>}</InputSelect></div>
+                <div class="rp-form-field"><label for="rp-source-passage">Linked passage · optional</label><InputSelect id="rp-source-passage" class="form-select" @bind-Value="_form.SourcePassageId"><option value="">Whole document version</option>@foreach(var source in _configuration.Sources.Where(s=>s.SourceVersionId==_form.SourceVersionId && s.SourcePassageId.HasValue)){<option value="@source.SourcePassageId">Page @source.PageNumber · @source.SectionPath · @source.SourcePassageId</option>}</InputSelect></div>
+                @foreach (var field in CurrentFields)
+                {
+                    var code = field.FieldCode;
+                    <div class="rp-form-field @(field.DataType == "MULTILINE" ? "rp-form-field--wide" : null)"><label for="@($"rp-field-{code}")">@field.Name @(field.IsRequired ? "*" : "")</label>
+                        @if (field.DataType == "OPTION")
+                        { <select id="@($"rp-field-{code}")" class="form-select" value="@Value(code)" @onchange="e => SetValue(code, e.Value?.ToString())"><option value="">Select…</option>@foreach (var option in _configuration.Options.Where(o => o.FieldCode == code)) { <option value="@option.Code">@option.Name</option> }</select> }
+                        else if (field.DataType == "MULTILINE")
+                        { <textarea id="@($"rp-field-{code}")" class="form-control" rows="3" maxlength="@field.MaxLength" value="@Value(code)" @onchange="e => SetValue(code, e.Value?.ToString())"></textarea> }
+                        else
+                        { <input id="@($"rp-field-{code}")" class="form-control" type="@(field.DataType == "DATE" ? "date" : field.DataType == "NUMBER" ? "number" : "text")" step="@(field.DataType == "NUMBER" ? "0.0001" : null)" min="@(field.DataType == "NUMBER" ? "-99999999999999.9999" : field.DataType == "DATE" ? "0001-01-01" : null)" max="@(field.DataType == "NUMBER" ? "99999999999999.9999" : field.DataType == "DATE" ? "9999-12-31" : null)" maxlength="@field.MaxLength" value="@Value(code)" @onchange="e => SetValue(code, e.Value?.ToString())" /> }
+                    </div>
+                }
+            </div></div>
+            @if (_formError is not null) { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_formError</div> }
+            <small class="rp-form-note"><i class="bi bi-info-circle"></i> * Required record data. Supplied descriptions do not establish authenticity, entitlement or legal deadline correctness.</small></div>
+            <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="() => _showForm = false">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_saving">@(_saving ? "Saving…" : "Save record")</button></div>
+        </EditForm>
+    </div></div>
+}
+@if (_deleteRecord is not null)
+{
+    <div class="rp-modal-backdrop"><div class="um-confirm-dialog" role="alertdialog" aria-modal="true"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-trash"></i></div><h3>Remove this dossier record?</h3><p>@_deleteRecord.Title will be removed from the active profile. Audit history is retained.</p><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="() => _deleteRecord = null">Cancel</button><button type="button" class="um-btn um-btn-danger" disabled="@_saving" @onclick="ExecuteDeleteAsync">Confirm removal</button></div></div></div>
+}
+
+@code {
+    [Parameter] public Guid MatterId { get; set; }
+    [Parameter] public EventCallback OnSaved { get; set; }
+    private Guid _loadedMatter;
+    private RealPropertyConfiguration? _configuration;
+    private RealPropertyProfileDto? _profile;
+    private bool _loading = true, _saving, _showForm, _toastError;
+    private string? _loadError, _toast, _formError;
+    private string _section = "", _search = "";
+    private RealPropertyRecordDto? _selected, _deleteRecord;
+    private RecordForm _form = new();
+    private SummaryForm _summary = new();
+    private IReadOnlyList<RealPropertyChangeDto> _history=[];
+    private readonly Dictionary<string, string?> _values = [];
+    private RealPropertySectionDto? CurrentSection => _configuration?.Sections.FirstOrDefault(s => s.SectionCode == _section);
+    private IEnumerable<RealPropertyFieldDto> CurrentFields => _configuration?.Fields.Where(f => f.SectionCode == _section) ?? [];
+    private IEnumerable<RealPropertyRecordDto> VisibleRecords => (_profile?.Records ?? []).Where(r => r.SectionCode == _section && (string.IsNullOrWhiteSpace(_search) || r.Title.Contains(_search, StringComparison.OrdinalIgnoreCase) || (r.SourceReference?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false) || r.Values.Any(v => v.DisplayValue?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)));
+    protected override async Task OnParametersSetAsync() { if (_loadedMatter != MatterId) { _loadedMatter = MatterId; _section = ""; _selected = null; await LoadAsync(); } }
+    private async Task LoadAsync()
+    {
+        _loading = true; _loadError = null;
+        try { _configuration = await Api.GetRealPropertyConfigurationAsync(MatterId); _profile = await Api.GetRealPropertyProfileAsync(MatterId); _history=await Api.GetRealPropertyHistoryAsync(MatterId); _summary = new() { Summary = _profile.Summary, DecisionContractCode=_profile.DecisionContractCode }; if (! _configuration.Sections.Any(s => s.SectionCode == _section)) _section = _configuration.Sections.FirstOrDefault()?.SectionCode ?? ""; _selected = _profile.Records.FirstOrDefault(r => r.RecordId == _selected?.RecordId && r.SectionCode == _section) ?? VisibleRecords.FirstOrDefault(); }
+        catch (Exception ex) { _loadError = ex.Message; _configuration = null; _profile = null; }
+        finally { _loading = false; }
+    }
+    private void SelectSection(string section) { _section = section; _selected = VisibleRecords.FirstOrDefault(); }
+    private string FieldName(string code) => _configuration?.Fields.FirstOrDefault(f => f.FieldCode == code)?.Name ?? code;
+    private int FieldOrder(string code) => _configuration?.Fields.FirstOrDefault(f => f.FieldCode == code)?.SortOrder ?? int.MaxValue;
+    private string? OptionName(RealPropertyValueDto value) => _configuration?.Options.FirstOrDefault(o => o.FieldCode == value.FieldCode && o.Code == value.TextValue)?.Name ?? value.DisplayValue;
+    private static string FormatSnapshot(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return "No prior snapshot";
+        try { using var document = System.Text.Json.JsonDocument.Parse(json); return System.Text.Json.JsonSerializer.Serialize(document.RootElement, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }); }
+        catch (System.Text.Json.JsonException ex) { return $"Snapshot formatting failed: {ex.Message}\n{json}"; }
+    }
+    private string? Value(string code) => _values.GetValueOrDefault(code);
+    private void SetValue(string code, string? value) => _values[code] = value;
+    private void OpenRecord(RealPropertyRecordDto? record)
+    {
+        _form = new() { RecordId = record?.RecordId,SourceVersionId=record?.SourceVersionId,SourcePassageId=record?.SourcePassageId, ExpectedVersion=record?.RowVersion, Title = record?.Title ?? "", SourceReference = record?.SourceReference };
+        _values.Clear(); foreach (var value in record?.Values ?? []) _values[value.FieldCode] = value.DisplayValue;
+        _formError = null; _showForm = true;
+    }
+    private async Task SaveSummaryAsync()
+    {
+        _saving = true;
+        try { await Api.SaveRealPropertySummaryAsync(MatterId, new(_summary.Summary) { DecisionContractCode=_summary.DecisionContractCode,ExpectedVersion=_profile?.RowVersion is {Length:>0} version ? version : null }); _toastError = false; _toast = "Property summary and decision question saved."; await LoadAsync(); await OnSaved.InvokeAsync(); }
+        catch (Exception ex) { _toastError = true; _toast = $"Save failed: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+    private async Task SaveAsync()
+    {
+        if (_configuration is null) return;
+        _formError = null;
+        var values = new List<RealPropertyValueDto>();
+        foreach (var field in CurrentFields)
+        {
+            var text = Value(field.FieldCode);
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (field.DataType == "DATE")
+            { if (!DateTime.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)) { _formError = $"{field.Name}: enter a valid date."; return; } values.Add(new() { FieldCode = field.FieldCode, DateValue = date }); }
+            else if (field.DataType == "NUMBER")
+            { if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var number)) { _formError = $"{field.Name}: enter a valid number."; return; } values.Add(new() { FieldCode = field.FieldCode, NumberValue = number }); }
+            else values.Add(new() { FieldCode = field.FieldCode, TextValue = text });
+        }
+        var request = new SaveRealPropertyRecordRequest { RecordId = _form.RecordId,SourceVersionId=_form.SourceVersionId,SourcePassageId=_form.SourcePassageId,ExpectedVersion=_form.ExpectedVersion, SectionCode = _section, Title = _form.Title, SourceReference = _form.SourceReference, Values = values };
+        var errors = RealPropertyRecordValidation.Validate(request, _configuration);
+        if (errors.Count > 0) { _formError = string.Join(" ", errors); return; }
+        _saving = true;
+        try { await Api.SaveRealPropertyRecordAsync(MatterId, request); _showForm = false; _toastError = false; _toast = "Property record saved."; await LoadAsync(); await OnSaved.InvokeAsync(); }
+        catch (Exception ex) { _formError = $"Save failed: {ex.Message}"; _toastError = true; _toast = _formError; }
+        finally { _saving = false; }
+    }
+    private async Task ExecuteDeleteAsync()
+    {
+        if (_deleteRecord is null) return;
+        _saving = true;
+        try { await Api.DeleteRealPropertyRecordAsync(MatterId, _deleteRecord.RecordId,_deleteRecord.RowVersion); _deleteRecord = null; _toastError = false; _toast = "Property record removed; audit history retained."; await LoadAsync(); await OnSaved.InvokeAsync(); }
+        catch (Exception ex) { _toastError = true; _toast = $"Remove failed: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+    private sealed class SummaryForm { [StringLength(4000)] public string? Summary { get; set; } [StringLength(60)] public string? DecisionContractCode { get; set; } }
+    private sealed class RecordForm { public Guid? RecordId { get; set; } public Guid? SourceVersionId {get;set;} public Guid? SourcePassageId {get;set;} public byte[]? ExpectedVersion {get;set;} [Required, StringLength(200)] public string Title { get; set; } = ""; [StringLength(1000)] public string? SourceReference { get; set; } }
+}

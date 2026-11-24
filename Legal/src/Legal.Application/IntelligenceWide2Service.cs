@@ -15,7 +15,7 @@ namespace Legal.Application;
 // Isolated clone of the POLOXI search orchestration used by /intelligence/search/poloxi_wide.
 // Intentionally duplicates IntelligenceService.SearchWithPoloxiAsync so this "Wide" path can be
 // tweaked freely without changing /intelligence/search/poloxi behavior.
-public sealed partial class IntelligenceWide2Service(IIntelligenceRepository repository,IIntelligenceWide2Repository wideRepository,IAiProviderRouter aiProviderRouter,IExternalKnowledgeProvider externalKnowledgeProvider,ILegalRetriever legalRetriever,IPromptCatalog promptCatalog,IAdaptiveRetriever adaptiveRetriever,IAbvResolutionEngine abvEngine,ILegalDecisionRepository legalDecisionRepository,IErrorLogService errorLog,ILegalDocumentCorpusRepository documentCorpusRepository,ILogger<IntelligenceWide2Service> logger,IWide2ProgressPublisher? progressPublisher=null,ILegalHierarchyExecutionRepository? hierarchyExecutionRepository=null,Features.Intelligence.Decision.Channels.IChannelContributionProjectionService? channelProjectionService=null,ILegalDecisionContractRepository? decisionContractRepository=null,Features.Intelligence.Decision.Channels.IDecisionChannelOrchestrator? channelOrchestrator=null,Abstractions.Intelligence.ILegalAuthorityOrchestrationService? legalAuthorityOrchestration=null,Abstractions.Intelligence.IDecisionRevisionResolver? decisionRevisionResolver=null,Abstractions.Persistence.IChannelContributionRepository? channelContributionRepository=null):IIntelligenceWide2Service
+public sealed partial class IntelligenceWide2Service(IIntelligenceRepository repository,IIntelligenceWide2Repository wideRepository,IAiProviderRouter aiProviderRouter,IExternalKnowledgeProvider externalKnowledgeProvider,ILegalRetriever legalRetriever,IPromptCatalog promptCatalog,IAdaptiveRetriever adaptiveRetriever,IAbvResolutionEngine abvEngine,ILegalDecisionRepository legalDecisionRepository,IErrorLogService errorLog,ILegalDocumentCorpusRepository documentCorpusRepository,ILogger<IntelligenceWide2Service> logger,IWide2ProgressPublisher? progressPublisher=null,ILegalHierarchyExecutionRepository? hierarchyExecutionRepository=null,Features.Intelligence.Decision.Channels.IChannelContributionProjectionService? channelProjectionService=null,ILegalDecisionContractRepository? decisionContractRepository=null,Features.Intelligence.Decision.Channels.IDecisionChannelOrchestrator? channelOrchestrator=null,Abstractions.Intelligence.ILegalAuthorityOrchestrationService? legalAuthorityOrchestration=null,Abstractions.Intelligence.IDecisionRevisionResolver? decisionRevisionResolver=null,Abstractions.Persistence.IChannelContributionRepository? channelContributionRepository=null,IRealPropertyRepository? realPropertyRepository=null):IIntelligenceWide2Service
 {
     // Real-time cockpit KPI feed. Optional so hosts without SignalR (or tests) run unchanged. Publishing
     // is fully fail-soft: a broken/absent transport must never affect grounding, scoring, or readiness.
@@ -105,8 +105,6 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         }
     }
     private const int WideUserPromptBudget=48000;
-    /// <summary>Soft budget for the SELECTED DOMAIN PACK context block. Exceeding it logs a warning; the block is never truncated mid-JSON.</summary>
-    private const int DomainPackPromptBudgetChars=24000;
     /// <summary>Budget for the query-contract + matter-snapshot prefix of the contract context. The Domain Pack block that follows it is never cut.</summary>
     private const int ContractContextPrefixBudgetChars=9500;
     /// <summary>Answer-stage budget for the SELECTED DOMAIN PACK block. The hierarchy stages consume the pack whole; final synthesis only needs a bounded excerpt so the interpretive paths are never displaced.</summary>
@@ -115,6 +113,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     private const int BatchDomainPackBudgetChars=6000;
     /// <summary>Marker that opens the SELECTED DOMAIN PACK block inside the matter context; everything from here on is configuration that must reach the model intact.</summary>
     internal const string DomainPackBlockMarker="──────── SELECTED DOMAIN PACK (configuration, not evidence; dynamic hierarchy is primary) ────────";
+    private const string MatterContextSectionMarker="SELECTED MATTER CONTEXT (first-class proposal input";
     // Safe ceiling for the combined system+user prompt sent to a governed AI call. It sits below the
     // configured Intelligence.Safety.MaximumInputCharacters guard (raised to 60000 in migration 0194)
     // with headroom so the large Wide answer system prompt plus the clamped user prompt never trips
@@ -127,6 +126,11 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     // matter is selected (general searches) or the load failed — the pipeline then behaves exactly as
     // before. Projected (never concatenated into the user Query) into the intent/hierarchy prompts.
     private MatterContextSnapshot? _matterContext;
+    private MatterIntegrityAssessment? _matterIntegrity;
+    private DomainPackConceptCoverage? _domainPackConceptCoverage;
+    private readonly Dictionary<string,string> _l3AssignmentResults=new(StringComparer.OrdinalIgnoreCase);
+    private bool _propositionProvenancePersistenceFailed;
+    private int _matterPromptIncomplete;
     // Bounded, pre-rendered projection block appended to the proposal prompts. Empty when no context.
     private string _matterContextBlock=string.Empty;
     // Per-run artifacts captured so the Factor Inventory can attach ACTUAL reference chips (admitted
@@ -797,6 +801,10 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // user Query is preserved verbatim above and is never suppressed by it. Loading is fail-soft — an
         // unavailable/foreign matter degrades to the standard (matter-less) pipeline. Tenant-scoped.
         _matterContext=null;
+        _matterIntegrity=null;
+        _domainPackConceptCoverage=null;
+        _propositionProvenancePersistenceFailed=false;
+        _matterPromptIncomplete=0;
         _matterContextBlock=string.Empty;
         _decisionIntent=new(DecisionIntent.Evaluate,"No matter context.",false);
         _resolvedDomainPackId=null;
@@ -820,6 +828,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         _matterPassageIndex=[];
         _matterEvidenceGraph=null;
         _scopeLedger.Clear();
+        _l3AssignmentResults.Clear();
         _scopeLedgerByBranchCode.Clear();
         _scopePassageCounts.Clear();
         _verifiedAssertionCountsByEvidenceType.Clear();
@@ -859,7 +868,10 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // Matter context is only projected into the POLOXI proposal prompts, so load it after the LLM-only
         // short-circuit to avoid a wasted lookup on the raw passthrough path.
         if(request.MatterId is{}matterId&&matterId!=Guid.Empty&&string.Equals(request.ContextCode,WideSearchContexts.Legal,StringComparison.OrdinalIgnoreCase))
+        {
+            _matterIntegrity=MatterIntegrityEvaluator.Evaluate(null);
             await LoadMatterContextAsync(request.TenantId,matterId,request.Query,request.UseDomainPack,cancellationToken);
+        }
         var configuration=await wideRepository.GetWideConfigurationAsync(request.TenantId,cancellationToken);
         // Page-scoped Blended Score dial (/legal/personalinjury_decision2): when the request carries a
         // per-run MatterScopeOutThreshold override, it replaces the tenant/platform configured value for
@@ -2410,6 +2422,8 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     candidateLandscape=await ComposeCandidateLandscapeAsync(request,executionId.ToString(),landscapeCandidates,answerContext?.WinnerDisplayName,answerStatus,decisionConfidence,finalEntropy,relevantEvidence,externalKnowledge,interpretiveResults,configuration.LandscapeShardSize,configuration.LandscapeFullNarrativeTopN,cancellationToken);
                 }
             }
+            if(System.Threading.Volatile.Read(ref _matterPromptIncomplete)!=0)
+                throw new ValidationException("MATTER_CONTEXT_INCOMPLETE: at least one matter-aware model request was not dispatched because the complete snapshot did not fit. Reduce the matter context or adjust the stage budget before retrying.");
             timer.Stop();
             if(l3CoverageIncomplete)terminationReason="L3_COVERAGE_INCOMPLETE";
             await wideRepository.CompleteWideExecutionAsync(request.TenantId,request.UserId,executionId,answerStatus,terminationReason,depth,llmCalls,aggregateConfidence,answer.VerificationCode,finalAnswerText,timer.ElapsedMilliseconds,cancellationToken);
@@ -2442,6 +2456,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             FinalizePhaseTimings();
             var response=new WideSearchResponse(executionId,request.Query,answerStatus,terminationReason,depth,llmCalls,aggregateConfidence,answer.VerificationCode,finalAnswerText,allBranches.Select(ToDto).ToArray(),relevantEvidence,answer.SuggestedActions.Select(action=>new WideActionSuggestionDto(action.DisplayName,action.NavigationRoute,action.Rationale)).ToArray(),timer.ElapsedMilliseconds){ExternalReferences=MapExternalReferences(answer),InterpretiveResults=interpretiveResults,ExternalKnowledge=externalKnowledge,ProposedLegalAuthorities=MapProposedLegalAuthorities(proposedLegalAuthorities,externalKnowledge),QueryContract=queryContract,
             StageTimings=[.._phaseTimings],
+            DomainPackL3Coverage=BuildL3CoverageManifest(),
             Candidates=candidates,AmbiguityGroups=ambiguityGroups,EvidenceCoverage=evidenceCoverage,DecisionEvidenceCoverage=decisionEvidenceCoverage,ExternalEvidenceCount=externalKnowledge.Count,EnterpriseEvidenceCount=relevantEvidence.Length,
             InitialEntropy=initialEntropy.Entropy,FinalEntropy=finalEntropy.Entropy,InitialNormalizedEntropy=initialEntropy.NormalizedEntropy,FinalNormalizedEntropy=finalEntropy.NormalizedEntropy,TotalActualInformationGain=totalActualInformationGain,EntropyBasisCode=finalEntropy.EntropyBasisCode,InformationRounds=informationRounds,
             WinnerStability=winnerStability,TopKStability=topKStability,DecisionConfidence=decisionConfidence,ChallengeOutcome=challengeOutcome,
@@ -2449,13 +2464,37 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             ClarificationOptionItems=clarificationOptionItems,IntentEntropy=intentEntropy,BestClarificationValue=bestClarificationValueOut,
             ClarificationGain=clarificationGain,ClarificationRound=request.ClarificationRound,AnswerContext=answerContext,
             NarrowingIterations=narrowingIterations,FinalNarrowingTrend=narrowingIterations.Count>0?narrowingIterations[^1].TrendCode:null,
-            AbvAction=abvAction,ResolutionDeliverable=resolutionDeliverable,LegalAnswer=legalAnswer,CandidateLandscape=candidateLandscape,MatterContext=BuildMatterContextDiagnostic(),DecisionInspector=BuildDecisionInspector(queryContract?.AnswerKind,interpretiveResults,candidates),PoloxiComputationDetails=poloxiComputationDetails};
+            AbvAction=abvAction,ResolutionDeliverable=resolutionDeliverable,LegalAnswer=legalAnswer,CandidateLandscape=candidateLandscape,MatterContext=BuildMatterContextDiagnostic(),MatterIntegrity=_matterIntegrity,DomainPackConceptCoverage=_domainPackConceptCoverage,PropositionProvenancePersistenceFailed=_propositionProvenancePersistenceFailed,DecisionInspector=BuildDecisionInspector(queryContract?.AnswerKind,interpretiveResults,candidates),PoloxiComputationDetails=poloxiComputationDetails};
+            response=response with{CompetingOutcomeComparisons=CompetingOutcomeComparisonProjector.Project(response)};
+            if(response.CandidateLandscape is { } landscape)
+            {
+                var leaders=candidates.GroupBy(c=>c.DecisionContractCode?.Trim()??string.Empty,StringComparer.OrdinalIgnoreCase)
+                    .Select(g=>g.OrderBy(c=>c.IsConstraintViolation).ThenBy(c=>c.RankNumber).ThenByDescending(c=>c.CompositeScore).First())
+                    .Where(c=>!c.IsConstraintViolation).ToArray();
+                response=response with{CandidateLandscape=landscape with{Candidates=landscape.Candidates.Select(n=>
+                {
+                    var matches=candidates.Where(c=>string.Equals(c.DisplayName,n.CandidateName,StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if(matches.Length!=1||candidates.Count(c=>string.Equals(c.DisplayName,n.CandidateName,StringComparison.OrdinalIgnoreCase))!=1)return n;
+                    var leader=matches[0];
+                    var factors=CompetingOutcomeComparisonProjector.ProjectCandidate(leader,candidates,response.DecisionInspector?.FactorInventory);
+                    var detail=CompetingOutcomeComparisonProjector.ExplainCandidate(leader,factors);
+                    var full=n.FullAnalysis??new WideCandidateFullAnalysisNarrativeDto(null,null,null,null,null,null,null,null,null,null,null);
+                    var challenge=CandidateChallengeProjector.Project(leader,candidates,response.DecisionInspector?.FactorInventory);
+                    return n with{FullAnalysis=full with
+                    {
+                        WhyCurrentPosition=leaders.Any(c=>c.WideCandidateId==leader.WideCandidateId)?(string.IsNullOrWhiteSpace(full.WhyCurrentPosition)?detail:full.WhyCurrentPosition+"\n\nComplete saved-factor analysis\n"+detail):full.WhyCurrentPosition,
+                        StrongestCaseAgainst=string.IsNullOrWhiteSpace(full.StrongestCaseAgainst)?challenge.Counterargument:full.StrongestCaseAgainst+"\n\nSaved candidate-specific conditions\n"+challenge.Counterargument,
+                        NextBestInformation=string.IsNullOrWhiteSpace(full.NextBestInformation)?challenge.RankingSensitiveEvidence:full.NextBestInformation+"\n\nRanking-relevant evidence obligations\n"+challenge.RankingSensitiveEvidence,
+                        WhatCouldChangePosition=string.IsNullOrWhiteSpace(full.WhatCouldChangePosition)?challenge.FlipPointUnavailableReason:full.WhatCouldChangePosition+"\n\nFlip-point calculation status\n"+challenge.FlipPointUnavailableReason
+                    }};
+                }).ToArray()}};
+            }
             // Real-time cockpit feed: final, authoritative snapshot. Reconcile the KPI counters with the
             // completed response so the console lands on the true values and drops the provisional label.
             _progressCompetingOutcomes=candidates.Count>0?candidates.Count:_progressCompetingOutcomes;
             _progressIdentifiedFactors=response.DecisionInspector?.FactorInventory?.Factors?.Count??_progressIdentifiedFactors;
             _progressAdmittedEvidence=relevantEvidence.Length;
-            var finalReadiness=answerStatus=="USER_CLARIFICATION_REQUIRED"?"Clarification needed":decisionConfidence>=configuration.TargetConfidence?"Established":"Provisional";
+            var finalReadiness=answerStatus=="USER_CLARIFICATION_REQUIRED"?"Clarification needed":_matterIntegrity?.RequiresReview==true||_propositionProvenancePersistenceFailed?"Provisional":decisionConfidence>=configuration.TargetConfidence?"Established":"Provisional";
             await PublishProgressAsync("COMPLETED",finalReadiness,false,"Decision complete",cancellationToken);
             // Authoritative hierarchy lineage: when this accepted run carries a Decision Contract context,
             // persist it as an immutable Legal_HierarchyExecution. Context-gated and fully fail-soft — a
@@ -2470,6 +2509,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         catch(Exception fault)
         {
             timer.Stop();
+            if(System.Threading.Volatile.Read(ref _matterPromptIncomplete)!=0)terminationReason="MATTER_CONTEXT_INCOMPLETE";
             if(fault is not OperationCanceledException||!cancellationToken.IsCancellationRequested)
                 await errorLog.LogAsync("IntelligenceWide2Service",fault,"SearchDynamicAsync",correlationId:request.CorrelationId,contextJson:$"{{\"executionId\":\"{executionId}\",\"terminationReason\":\"{terminationReason}\",\"depth\":{depth},\"llmCalls\":{llmCalls}}}",cancellationToken:CancellationToken.None);
             await wideRepository.CompleteWideExecutionAsync(request.TenantId,request.UserId,executionId,"FAILED",terminationReason,depth,llmCalls,aggregateConfidence,"NONE",null,timer.ElapsedMilliseconds,cancellationToken);
@@ -2781,7 +2821,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // "not supplied". Bounded, distinct legal fields, allegations tagged unverified.
         var matterSection=BuildMatterContextSection();
         if(!string.IsNullOrEmpty(matterSection))
-            builder.Append(Truncate(matterSection,6000)).Append('\n');
+            builder.Append(BoundContractContext(matterSection,ContractContextPrefixBudgetChars,0)).Append('\n');
         if(!string.IsNullOrWhiteSpace(winnerDisplayName))
             builder.Append("POLOXI RESOLVED INTERPRETATION: ").Append(Truncate(winnerDisplayName,400)).Append('\n');
         builder.Append("INTERPRETATION STATUS: ").Append(interpretationStatus).Append('\n');
@@ -2896,6 +2936,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 :decisionEvidenceCoverage>=0.75m?"VERIFIED"
                 :"PARTIALLY_VERIFIED";
             var userPrompt=BuildLegalComposerContext(request,poloxiConclusion,winnerDisplayName,resolutionDeliverable,verifiedAuthorities,interpretiveResults,interpretationStatus,evidenceStatus,decisionConfidence,decisionEvidenceCoverage,evidenceCoverage,finalEntropy,candidates,relevantEvidence);
+            VerifyMatterPrompt(userPrompt,"WIDE_LEGAL_ANSWER");
             var result=await aiProviderRouter.GenerateAsync(request.TenantId,AnswerFeatureCode(request),
                 await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideLegalAnswer,cancellationToken),
                 userPrompt,
@@ -3007,7 +3048,6 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     private const int CandidateLandscapeUserPromptBudget=60000;
     // Hard cap for the uncapped matter + client profile section so a long Description cannot alone exhaust
     // the budget and starve the candidate / evidence / interpretive sections that follow.
-    private const int CandidateLandscapeMatterContextBudget=18000;
 
     private static string BuildCandidateLandscapeContext(WideSearchRequest request,string executionId,IReadOnlyCollection<WideCandidateDto> candidates,string? winnerDisplayName,string presentationState,decimal? decisionConfidence,WideEntropyResult finalEntropy,IReadOnlyCollection<PoloxiEvidenceDto> relevantEvidence,IReadOnlyCollection<WideExternalKnowledgeSnippet> externalKnowledge,IReadOnlyCollection<WideInterpretiveResultDto> interpretiveResults,string matterContextSection)
     {
@@ -3019,7 +3059,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // concrete factual spine of the dispute: parties, jurisdiction, incident, injuries, damages,
         // allegations. Every candidate narrative must be grounded in THIS matter, not generic doctrine.
         if(!string.IsNullOrWhiteSpace(matterContextSection))
-            builder.Append(Truncate(matterContextSection,CandidateLandscapeMatterContextBudget)).Append('\n');
+            builder.Append(BoundContractContext(matterContextSection,ContractContextPrefixBudgetChars,0)).Append('\n');
         if(!string.IsNullOrWhiteSpace(winnerDisplayName))
             builder.Append("CURRENT LEADING INTERPRETATION: ").Append(Truncate(winnerDisplayName,400)).Append('\n');
         if(decisionConfidence is not null)
@@ -3034,14 +3074,17 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 .Append(" | evidenceConfidence=").Append(candidate.EvidenceConfidence.ToString("0.000"))
                 .Append(" | evidenceCoverage=").Append(candidate.EvidenceCoverage.ToString("P0"))
                 .Append(" | supportTier=").Append(candidate.SupportTierCode)
+                .Append(" | decisionContract=").Append(candidate.DecisionContractCode??"LEGACY")
                 .Append(" | admission=").Append(candidate.AdmissionModeCode)
                 .Append(" | interpretiveSupport=").Append(candidate.InterpretiveSupportCount)
                 .Append(" | evidenceHosts=").Append(candidate.EvidenceHostSupportCount);
             if(candidate.IsConstraintViolation)builder.Append(" | CONSTRAINT_VIOLATION");
             if(!string.IsNullOrWhiteSpace(candidate.Detail))builder.Append(" | detail=").Append(Truncate(candidate.Detail,400));
             builder.Append('\n');
-            foreach(var branch in candidate.BranchScores.Take(8))
+            foreach(var branch in candidate.BranchScores)
                 builder.Append("    \u2022 ").Append(Truncate(branch.BranchDisplayName,160)).Append(" = ").Append(branch.EvidenceScore.ToString("0.000")).Append('\n');
+            foreach(var child in candidate.BranchScores.SelectMany(b=>b.ChildScores))
+                builder.Append("    Proposition: ").Append(child.BranchDisplayName).Append(" | advisory score=").Append(child.EvidenceScore.ToString("0.000")).Append('\n');
         }
         // ADMITTED EVIDENCE (Evidence tab) + DOCUMENT INTELLIGENCE (retrieved sources) + INTERPRETIVE ANALYSIS.
         // These are authoritative run artifacts already admitted/retrieved upstream. They are supplied so the
@@ -3050,7 +3093,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // a listed item CONTRADICTS a numeric framing, prefer the admitted evidence and reconcile the prose.
         if(relevantEvidence.Count>0&&builder.Length<CandidateLandscapeUserPromptBudget)
         {
-            builder.Append("\nADMITTED EVIDENCE (Evidence tab \u2014 actual matter documents/records; cite by Title, note module and relevance; treat as contributing factors):\n");
+            builder.Append("\nADMITTED EVIDENCE (Evidence tab: admission or relevance does not establish authentication, truth, or candidate-specific support; identify the source and preserve any stated limitations):\n");
             foreach(var ev in relevantEvidence.OrderByDescending(e=>e.RelevanceScore).Take(20))
             {
                 if(builder.Length>=CandidateLandscapeUserPromptBudget)break;
@@ -3059,7 +3102,9 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     .Append(" | entityType=").Append(ev.EntityTypeCode)
                     .Append(" | relevance=").Append(ev.RelevanceScore.ToString("0.000"));
                 if(ev.MatchedBranches.Count>0)builder.Append(" | branches=").Append(Truncate(string.Join(", ",ev.MatchedBranches),300));
-                if(!string.IsNullOrWhiteSpace(ev.Excerpt))builder.Append(" | excerpt=").Append(Truncate(ev.Excerpt,400));
+                if(!string.IsNullOrWhiteSpace(ev.LegalDocumentFileName))builder.Append(" | documentFile=").Append(Truncate(ev.LegalDocumentFileName,200));
+                if(ev.LegalDocumentVersionId is{} evidenceVersion)builder.Append(" | documentVersionId=").Append(evidenceVersion);
+                if(!string.IsNullOrWhiteSpace(ev.Excerpt))builder.Append(" | excerpt=").Append(Truncate(ev.Excerpt,1000));
                 builder.Append('\n');
             }
         }
@@ -3080,8 +3125,13 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     .Append(" | supportScore=").Append(snippet.PropositionSupportScore.ToString("0.000"));
                 if(!string.IsNullOrWhiteSpace(snippet.AuthorityKind))builder.Append(" | kind=").Append(snippet.AuthorityKind);
                 if(!string.IsNullOrWhiteSpace(snippet.Jurisdiction))builder.Append(" | jurisdiction=").Append(snippet.Jurisdiction);
+                if(!string.IsNullOrWhiteSpace(snippet.SourceProvider))builder.Append(" | provider=").Append(Truncate(snippet.SourceProvider,120));
+                if(!string.IsNullOrWhiteSpace(snippet.SourceVersion))builder.Append(" | sourceVersion=").Append(Truncate(snippet.SourceVersion,120));
+                if(!string.IsNullOrWhiteSpace(snippet.LegalDocumentFileName))builder.Append(" | documentFile=").Append(Truncate(snippet.LegalDocumentFileName,200));
+                if(snippet.LegalDocumentVersionId is{} documentVersion)builder.Append(" | documentVersionId=").Append(documentVersion);
+                if(!string.IsNullOrWhiteSpace(snippet.Url))builder.Append(" | sourceReference=").Append(Truncate(snippet.Url,600));
                 if(!string.IsNullOrWhiteSpace(snippet.BranchDisplayName))builder.Append(" | branch=").Append(Truncate(snippet.BranchDisplayName,160));
-                if(!string.IsNullOrWhiteSpace(snippet.Snippet))builder.Append(" | passage=").Append(Truncate(snippet.Snippet,400));
+                if(!string.IsNullOrWhiteSpace(snippet.Snippet))builder.Append(" | passage=").Append(Truncate(snippet.Snippet,1000));
                 builder.Append('\n');
             }
         }
@@ -3096,10 +3146,11 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     .Append(" | interpretation=").Append(Truncate(ir.Interpretation,500)).Append('\n');
             }
         }
-        builder.Append("\nReturn JSON ONLY matching the schema. Produce the BEST possible attorney-grade analysis for EVERY candidate by INTEGRATING all supplied context together: (a) the MATTER + CLIENT PROFILE above (parties, jurisdiction, incident, injuries, damages, allegations), (b) the ADMITTED EVIDENCE (Evidence tab), (c) the DOCUMENT INTELLIGENCE / RETRIEVED SOURCES, (d) the INTERPRETIVE ANALYSIS, and (e) the candidate's own scores. Do not write from scores alone and do not produce generic, score-reciting prose; a narrative that merely restates 'composite=0.000, coverage=100%, no document identified' is a FAILURE. Instead, tell the reader what THIS matter's facts and evidence say about THIS outcome. "
-            +"SHORT NARRATIVE (overviewNarrative): 2-4 tight sentences that name THIS candidate outcome, state in plain language why it is currently plausible or weak given the matter facts and admitted evidence, and name the single most decisive factor. "
-            +"LONG NARRATIVE (fullAnalysis fields): walk the matter facts and each admitted-evidence item and retrieved source that bears on this candidate, tying them to the candidate's highest-scoring branch dimensions; the evidenceAndAuthorityPosition field MUST reference actual documents/records by title, module, relevance, and verification/support status rather than reciting coverage percentages. "
-            +"When a source or matter fact CONTRADICTS a numeric framing, reconcile the prose in favor of the admitted evidence and matter facts and say so explicitly. Each candidate IS a distinct Decision Outcome: anchor every narrative to that candidate's OWN identity and OWN per-branch (Cs) scores; make the text explicitly differential so no two candidates could be swapped without becoming wrong. Keep candidate names and identities verbatim, label retrieved/unverified material as such, preserve genuine contradictions, and never introduce new facts, authorities, scores, or rankings beyond those supplied above.");
+        builder.Append("\nReturn JSON ONLY matching the schema. Write an attorney-grade, case-specific analysis for EVERY candidate using the supplied matter, evidence, retrieved sources, interpretations, and authoritative competition. Explain the candidate's actual procedural or substantive predicate and distinguish it from shared facts that do not establish that predicate. Scores are ranking context, not legal proof or probabilities; state material ties and limitations accurately without repeating telemetry across sections. "
+            +"SHORT NARRATIVE (overviewNarrative): 2-4 tight sentences identifying the candidate's decisive case-specific issue, strongest supplied fact or passage, and material limitation. "
+            +"LONG NARRATIVE (fullAnalysis fields): organize the analysis around the material legal and factual issues, not a list of highest-scoring branches. For each important issue, identify the specific supplied fact or passage and its source, explain how it bears on the candidate and the closest alternative, address contrary evidence or unresolved predicates, and identify a concrete next step. Use short verbatim excerpts only when supplied; give a page, pinpoint, document version, or citation only when actually provided. "
+            +"In evidenceAndAuthorityPosition distinguish a matter assertion, an admitted evidence item, and a retrieved source from an authenticated fact. Identify supplied statutes, regulations, or cases by their exact supplied citation and passage where material; distinguish identity verification from support for the specific proposition, jurisdiction, procedural applicability, and current treatment. An unverified authority is a research lead, not established law; if the applicable rule or supporting passage is missing, identify the precise authority gap instead of inventing a citation, holding, quote, or legal conclusion. Relevance or a shared branch score alone does not establish a candidate-specific evidence link. "
+            +"Keep candidate names and identities verbatim, preserve the supplied ranking and verification states, distinguish allegations from established facts, and discuss contradictions without resolving them by assumption. Do not invent facts, quotations, source locations, authorities, scores, or rankings. Make each narrative differential so it cannot be swapped with another candidate without becoming wrong.");
         return builder.ToString();
     }
 
@@ -3200,7 +3251,13 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 :string.IsNullOrWhiteSpace(winnerDisplayName)?"INTERPRETIVE"
                 :"COMPETED";
             var userPrompt=BuildCandidateLandscapeContext(request,executionId,candidates,winnerDisplayName,presentationState,decisionConfidence,finalEntropy,relevantEvidence,externalKnowledge,interpretiveResults,BuildMatterContextSection());
+            var comparisonInspector=BuildDecisionInspector("EVALUATE",interpretiveResults,candidates);
+            userPrompt+="\nFACTOR COMPARISON BASIS (saved state; do not infer contradiction from score differences):\n"+JsonSerializer.Serialize(comparisonInspector?.FactorInventory);
+            userPrompt+="\nFor each competing outcome, use every supplied factor and child proposition of its SAME-CONTRACT leader as the comparison framework in fullAnalysis.ComparisonWithStrongestAlternative and StrongestCaseAgainst. Explain the actual proposition, attribution, leader-specific and competitor-specific effects, counterevidence, limitations and unresolved prerequisite. Describe a contradiction only when supported by supplied conflicting passages or validated opposing relationships; distinguish a recorded but unverified conflict from established counterevidence. For every unmatched or unsupported factor, identify an explicit verification task in NextBestInformation. Never create a source-backed proposition, relationship or citation from a score difference. Preserve the existing JSON schema.";
+            userPrompt+="\nFor each SAME-CONTRACT Current Leader, fullAnalysis.WhyCurrentPosition must give an exhaustive case-specific factor-by-factor explanation, not an ordered score list. Cover all gathered factors and child propositions: exact supplied value or passage, requirement, validated candidate-specific rationale, admission/verification/binding limits, supportive versus adverse versus prerequisite/conditional effects, and unresolved proof. In EvidenceAndAuthorityPosition attribute actual passages and explain applicability only where established. In StrongestCaseAgainst address every saved adverse relation and recorded conflict separately; do not use low scores as counterevidence. In ComparisonWithStrongestAlternative explain the same factors' validated effects on the nearest same-contract alternative, identifying why partial rather than full relief is supported only if the saved propositions establish that distinction. If they do not, explicitly say the legal distinction remains unresolved despite the numeric lead. In NextBestInformation give a concrete task for every unlinked, missing, contradicted or unverified factor. Supplied injury/damages allegations, document counts and topic matches cannot establish wrongful-death prerequisites or legal entitlement. Never invent death, causation, recoverability, fault allocation, payment adjustments, authority applicability or a reason for partial relief.";
             userPrompt=AppendCanonicalOutcomeMappingContext(userPrompt);
+            userPrompt+="\nStrongestCaseAgainst must state candidate-specific defeating conditions from validated DEFEATS or required-prerequisite links, their actual propositions, passages and admission limits. Do not substitute the lowest-scoring axes. NextBestInformation must identify the concrete evidence that tests each condition and its separate effect on same-contract alternatives; use saved IV/ADV only when supplied. If no counterfactual sensitivity calculation exists, do not claim an item would most change ranking or supply a numerical flip point. WhatCouldChangePosition must state why unavailable: no evidence-to-score sensitivity model and no recomputed same-contract crossover. Preserve all contrary evidence and unresolved prerequisites.";
+            VerifyMatterPrompt(userPrompt,"WIDE_CANDIDATE_LANDSCAPE");
             var systemPrompt=await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideCandidateLandscape,cancellationToken);
             var featureCode=CandidateLandscapeFeatureCode(request);
             var synthesisModel=SynthesisModel(request);
@@ -3266,7 +3323,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             // candidate must still carry a short + long narrative. Build the deterministic landscape from the
             // persisted scores + interpretive results (which always exist for a scored run) and MERGE it so
             // the LLM text wins per-field where present and the deterministic text fills every remaining gap.
-            var deterministic=BuildDeterministicLandscape(executionId,candidates,presentationState,interpretiveResults,decisionConfidence,finalEntropy);
+            var deterministic=BuildDeterministicLandscape(executionId,candidates,presentationState,interpretiveResults,relevantEvidence,decisionConfidence,finalEntropy);
             return MergeCandidateLandscape(mapped,deterministic,candidates);
         }
         catch(Exception ex)when(!cancellationToken.IsCancellationRequested)
@@ -3279,7 +3336,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             try
             {
                 var presentationState=string.Equals(answerStatus,"USER_CLARIFICATION_REQUIRED",StringComparison.OrdinalIgnoreCase)||string.IsNullOrWhiteSpace(winnerDisplayName)?"INTERPRETIVE":"COMPETED";
-                return BuildDeterministicLandscape(executionId,candidates,presentationState,interpretiveResults,decisionConfidence,finalEntropy);
+                return BuildDeterministicLandscape(executionId,candidates,presentationState,interpretiveResults,relevantEvidence,decisionConfidence,finalEntropy);
             }
             catch(Exception fallbackEx)
             {
@@ -3322,7 +3379,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     // nothing: identities, scores, and interpretation text are copied verbatim. Because it iterates the
     // authoritative candidate set directly, the candidate names ALWAYS match the Overview cards, so the
     // short (OverviewNarrative) and long (FullAnalysis) narrative are guaranteed to populate for every card.
-    private WideCandidateLandscapeDto BuildDeterministicLandscape(string executionId,IReadOnlyCollection<WideCandidateDto> candidates,string presentationState,IReadOnlyCollection<WideInterpretiveResultDto> interpretiveResults,decimal? decisionConfidence,WideEntropyResult finalEntropy)
+    private WideCandidateLandscapeDto BuildDeterministicLandscape(string executionId,IReadOnlyCollection<WideCandidateDto> candidates,string presentationState,IReadOnlyCollection<WideInterpretiveResultDto> interpretiveResults,IReadOnlyCollection<PoloxiEvidenceDto> admittedEvidence,decimal? decisionConfidence,WideEntropyResult finalEntropy)
     {
         // Per-contract relative-support denominators (migration 0451): each independent decision contract
         // (PROCEDURAL_DISPOSITION vs MATTER_RESOLUTION) competes within its OWN candidate set and its OWN
@@ -3345,8 +3402,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // factual frame so the outcome is connected to the real matter instead of being a bare score recap.
         var matterAnchor=BuildMatterAnchorText();
         var materialFacts=_matterContext?.MaterialFacts()??[];
-        var admittedEvidence=_factorInventoryAdmittedEvidence;
-
+        var evidenceItems=admittedEvidence.ToArray();
         var narratives=new List<WideCandidateNarrativeDto>();
         var ordered=candidates.OrderBy(c=>c.IsConstraintViolation).ThenBy(c=>c.RankNumber).ThenByDescending(c=>c.CompositeScore).ToList();
         for(var i=0;i<ordered.Count;i++)
@@ -3367,7 +3423,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             // matter facts and admitted documents that are topically connected to THIS outcome.
             var tokens=GroundingTokens(c.DisplayName,ranked.Take(6).Select(b=>b.BranchDisplayName));
             var linkedFacts=MatchMatterFields(materialFacts,tokens,4);
-            var linkedEvidence=MatchAdmittedEvidence(admittedEvidence,tokens,ranked.Select(b=>b.BranchDisplayName),4);
+            var linkedEvidence=MatchAdmittedEvidence(evidenceItems,tokens,ranked.Select(b=>b.BranchDisplayName),4);
             var linkedItems=TopInterpretiveItems(interpretiveResults,ranked.Select(b=>b.BranchDisplayName),4);
 
             // SHORT narrative: name THIS candidate, its relative support, viability tier, the branch that
@@ -3379,16 +3435,16 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 shortSb.Append(" (").Append(c.SupportTierCode.ToLowerInvariant()).Append(" support tier)");
             shortSb.Append('.');
             if(!string.IsNullOrWhiteSpace(matterAnchor))
-                shortSb.Append(" On this matter \u2014 ").Append(matterAnchor).Append(" \u2014 it is the disposition the evidence currently points to.");
+                shortSb.Append(" The matter context is ").Append(matterAnchor).Append('.');
             if(!string.IsNullOrWhiteSpace(topBranch))
             {
-                shortSb.Append(" Its position is driven most strongly by \u201C").Append(Truncate(topBranch,160)).Append("\u201D");
+                shortSb.Append(" Its highest-scoring dimension is \u201C").Append(Truncate(topBranch,160)).Append("\u201D");
                 if(interpByBranch.TryGetValue(topBranch!,out var topIr)&&!string.IsNullOrWhiteSpace(topIr.Interpretation))
                     shortSb.Append(": ").Append(Truncate(topIr.Interpretation,200));
                 shortSb.Append('.');
             }
             if(linkedEvidence.Count>0)
-                shortSb.Append(" It is anchored by ").Append(linkedEvidence.Count).Append(" admitted source(s) including ").Append(Truncate(linkedEvidence[0].Title,120)).Append('.');
+                shortSb.Append(" Potentially relevant admitted sources include ").Append(Truncate(linkedEvidence[0].Title,120)).Append("; topical matching does not establish support for this outcome.");
             if(ranked.Count>0)
                 shortSb.Append(" Evidence coverage is ").Append(coveragePct).Append("% across ").Append(ranked.Count).Append(" scored branch(es).");
 
@@ -3403,7 +3459,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             if(runnerUp is not null)
             {
                 var runnerPct=contractDenominator>0?(int)Math.Round((double)(runnerUp.CompositeScore/contractDenominator)*100):0;
-                exec.Append(isLeader?", ahead of the next alternative \u201C":", behind the leading alternative \u201C").Append(Truncate(runnerUp.DisplayName,160)).Append("\u201D at ").Append(runnerPct).Append("% support");
+                exec.Append(", compared with alternative \u201C").Append(Truncate(runnerUp.DisplayName,160)).Append("\u201D at ").Append(runnerPct).Append("% relative support");
             }
             exec.Append('.');
 
@@ -3411,7 +3467,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             var why=new StringBuilder();
             if(ranked.Count>0)
             {
-                why.Append("Ordered by decision-branch score, the dimensions supporting this outcome are: ");
+                why.Append("Ordered by decision-branch score, the scored dimensions are: ");
                 why.Append(string.Join("; ",ranked.Take(8).Select(b=>$"{Truncate(b.BranchDisplayName,160)} ({b.EvidenceScore:P0})")));
                 why.Append(". ");
             }
@@ -3421,13 +3477,13 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 why.Append(string.Join("; ",linkedItems.Select(it=>string.IsNullOrWhiteSpace(it.Detail)?Truncate(it.Name,140):$"{Truncate(it.Name,120)} \u2014 {Truncate(it.Detail,200)}")));
                 why.Append(". ");
             }
-            why.Append("Higher-scoring branches carry the position; lower-scoring branches mark where it is weakest.");
+            why.Append("Branch scores are ranking signals, not proof that a dimension supports this particular outcome.");
 
             // Evidence and authority: tie the position to the admitted documents and interpretive reasoning.
             var evidence=new StringBuilder();
             if(linkedEvidence.Count>0)
             {
-                evidence.Append("Admitted sources connected to this outcome:\n");
+                evidence.Append("Potentially relevant admitted sources identified by topic; their relationship to this outcome requires review:\n");
                 foreach(var e in linkedEvidence)
                     evidence.Append("\u2022 ").Append(Truncate(e.Title,160)).Append(" [").Append(string.IsNullOrWhiteSpace(e.ModuleCode)?"source":e.ModuleCode).Append(", relevance ").Append(e.RelevanceScore.ToString("P0")).Append(']')
                         .Append(string.IsNullOrWhiteSpace(e.Excerpt)?string.Empty:": "+Truncate(e.Excerpt,240)).Append('\n');
@@ -3436,8 +3492,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 if(interpByBranch.TryGetValue(b.BranchDisplayName,out var ir)&&!string.IsNullOrWhiteSpace(ir.Interpretation))
                     evidence.Append("\u2022 ").Append(Truncate(b.BranchDisplayName,160)).Append(" (").Append(b.EvidenceScore.ToString("P0")).Append("): ").Append(Truncate(ir.Interpretation,320)).Append('\n');
             if(evidence.Length==0)
-                evidence.Append("Evidence coverage is ").Append(coveragePct).Append("% over the scored branch set")
-                    .Append(coveragePct>=60?"; sufficient for a provisional, evidence-dependent reading.":"; limited, so this outcome remains evidence-dependent and should be verified against admitted sources.");
+                evidence.Append("No topically matched admitted source or branch interpretation is available in this fallback. Review the underlying evidence and applicable authority before relying on this assessment.");
 
             // Comparison with the strongest alternative.
             string? comparison=null;
@@ -3445,9 +3500,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             {
                 var runnerPct=contractDenominator>0?(int)Math.Round((double)(runnerUp.CompositeScore/contractDenominator)*100):0;
                 var margin=supportPct-runnerPct;
-                comparison=isLeader
-                    ?$"This outcome leads \u201C{Truncate(runnerUp.DisplayName,160)}\u201D by {Math.Abs(margin)} point(s) of relative support ({supportPct}% vs {runnerPct}%). The margin reflects stronger evidence on its leading dimensions; it narrows if the competing disposition's weaker elements are substantiated."
-                    :$"The leading alternative \u201C{Truncate(runnerUp.DisplayName,160)}\u201D holds {runnerPct}% to this outcome's {supportPct}%. Closing that {Math.Abs(margin)}-point gap would require strengthening this outcome's lower-scoring branches.";
+                comparison=$"Compared with \u201C{Truncate(runnerUp.DisplayName,160)}\u201D, the displayed relative-support shares are {supportPct}% and {runnerPct}% (a {Math.Abs(margin)}-point difference after rounding). These scores do not by themselves establish which evidence distinguishes the outcomes.";
             }
 
             // Strongest case against: the weakest branches and any linked contradictions.
@@ -3455,9 +3508,9 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             var weak=ranked.OrderBy(b=>b.EvidenceScore).Take(3).ToList();
             if(weak.Count>0)
             {
-                against.Append("The outcome is most exposed on its lowest-scoring dimensions: ");
+                against.Append("The lowest-scoring dimensions are: ");
                 against.Append(string.Join("; ",weak.Select(b=>$"{Truncate(b.BranchDisplayName,160)} ({b.EvidenceScore:P0})")));
-                against.Append(". A contrary disposition would attack these first.");
+                against.Append(". Their candidate-specific significance and any contrary evidence require review.");
             }
 
             // Material uncertainty.
@@ -3471,23 +3524,23 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             var strongest=ranked.Take(3).Select(b=>Truncate(b.BranchDisplayName,160)).ToList();
             var strengthen=new StringBuilder();
             if(strongest.Count>0)
-                strengthen.Append("Verifying and reinforcing the top dimensions \u2014 ").Append(string.Join(", ",strongest)).Append(" \u2014 would most strengthen this outcome and raise its relative support. ");
+                strengthen.Append("Review the evidence and applicability of the higher-scoring dimensions \u2014 ").Append(string.Join(", ",strongest)).Append(" \u2014 to this outcome. ");
             var unverifiedFact=linkedFacts.FirstOrDefault(f=>f.Provenance==MatterFieldProvenance.Supplied);
             if(unverifiedFact is not null)
-                strengthen.Append("Corroborating the supplied matter fact \u201C").Append(Truncate(unverifiedFact.Label,120)).Append("\u201D with admitted evidence would convert alleged support into verified support.");
-            string? weakens=weak.Count>0?$"It is weakened wherever its lower-scoring dimensions ({string.Join(", ",weak.Select(b=>Truncate(b.BranchDisplayName,120)))}) stay unsubstantiated or are contradicted by the record.":null;
+                strengthen.Append("Seek corroboration for the supplied matter fact \u201C").Append(Truncate(unverifiedFact.Label,120)).Append("\u201D; admission alone does not establish verification.");
+            string? weakens=weak.Count>0?$"Review whether the lower-scoring dimensions ({string.Join(", ",weak.Select(b=>Truncate(b.BranchDisplayName,120)))}) are material to this outcome and whether the record contradicts or supports them.":null;
 
             // What could change position + next best information.
-            string? couldChange=$"The position would shift if new evidence materially moves {(weak.Count>0?Truncate(weak[0].BranchDisplayName,140):"a currently weak dimension")}, if a contradiction surfaces on a top branch, or if the competing disposition earns verified support on its gating elements.";
+            string? couldChange="New evidence or authority may affect the comparison, but this fallback does not calculate a flip point or establish how new information would change the ranking.";
             var nextBest=new StringBuilder();
             if(unverifiedFact is not null)
                 nextBest.Append("Obtain documentary corroboration for \u201C").Append(Truncate(unverifiedFact.Label,120)).Append("\u201D. ");
             if(weak.Count>0)
-                nextBest.Append("Target evidence on the weakest dimension \u2014 ").Append(Truncate(weak[0].BranchDisplayName,140)).Append(" \u2014 which currently constrains the score.");
+                nextBest.Append("Review the lower-scoring dimension \u2014 ").Append(Truncate(weak[0].BranchDisplayName,140)).Append(" \u2014 and obtain candidate-specific evidence if it is material.");
             if(nextBest.Length==0)
-                nextBest.Append("Confirm the leading dimensions against admitted sources to lock in the current reading.");
+                nextBest.Append("Review the candidate-specific evidence and applicable authority before relying on the current reading.");
 
-            string? currentPosition=$"On the present record this outcome is the {(isLeader?"leading":c.IsConstraintViolation?"ruled-out":"trailing")} disposition at {supportPct}% relative support ({tierWord} tier), {(coveragePct>=60?"provisionally supported":"evidence-dependent")} and subject to change as verification completes.";
+            string? currentPosition=$"The supplied competition places this outcome {(isLeader?"first":c.IsConstraintViolation?"outside the viable field":"among the alternatives")} at {supportPct}% relative support ({tierWord} tier). The score is not a probability or a verified legal conclusion.";
 
             var full=new WideCandidateFullAnalysisNarrativeDto(
                 exec.ToString(),
@@ -3989,6 +4042,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         // constraints and output requirements are fixed by the user and must never be reinterpreted.
         var contractContext=(queryContract is null?string.Empty:$"\n{BuildQueryContractContext(queryContract)}")+BuildMatterContextSection();
         var userPrompt=BuildIntentUserPrompt(request.Query,contractContext,catalog,configuration.MaximumBranchesPerLevel);
+        VerifyMatterPrompt(userPrompt,"WIDE_INTENT");
         var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_INTENT",
                 await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideIntent,cancellationToken),
             userPrompt,
@@ -4002,12 +4056,29 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         var parentSummary=string.Join('\n',parents.Select(parent=>BuildHierarchyParentLine(parent,evidence)));
         var contractContext=(queryContract is null?string.Empty:$"\n{BuildQueryContractContext(queryContract)}")+BuildMatterContextSection();
         var userPrompt=BuildHierarchyUserPrompt(request.Query,contractContext,parentSummary,catalog,levelNumber,configuration.MaximumBranchesPerLevel,atomicDecompositionDirective);
+        VerifyMatterPrompt(userPrompt,"WIDE_HIERARCHY_STEP");
         var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_HIERARCHY_STEP",
                 await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideHierarchyStep,cancellationToken),
             userPrompt,
             LevelSchema,request.CorrelationId,new("Intelligence",null,null,request.Query,"WIDE_HIERARCHY_STEP",null,request.CorrelationId,"Intelligent Search Wide"),MechanicalModel(configuration,request),cancellationToken);
         _lastHierarchyStepCall=result;
         return JsonSerializer.Deserialize<WideLevelProposal>(result.Content,JsonOptions)??throw new ValidationException("The Wide hierarchy step response was empty.");
+    }
+
+    private void VerifyMatterPrompt(string prompt,string stage)
+    {
+        try
+        {
+            ValidateMatterPromptCompleteness(_matterContext,prompt,stage);
+            if(_matterContext is not null)
+                logger.LogInformation("Wide2 matter prompt completeness verified for {Stage}: {Fields} populated snapshot fields, {Characters} request characters.",stage,_matterContext.FieldCount,prompt.Length);
+        }
+        catch(ValidationException)
+        {
+            System.Threading.Interlocked.Exchange(ref _matterPromptIncomplete,1);
+            logger.LogError("Wide2 matter prompt incomplete for {Stage}: {Fields} populated snapshot fields; request not dispatched.",stage,_matterContext?.FieldCount??0);
+            throw;
+        }
     }
 
     private static string BuildHierarchyParentLine(WideBranchRecord parent,List<PoloxiEvidenceDto> evidence)
@@ -4035,10 +4106,25 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     {
         if(string.IsNullOrEmpty(contractContext))return string.Empty;
         var markerIndex=contractContext.IndexOf(DomainPackBlockMarker,StringComparison.Ordinal);
-        if(markerIndex<0)return Truncate(contractContext,prefixBudget)!;
+        if(markerIndex<0)return BoundMatterPrefix(contractContext,prefixBudget);
         var prefix=contractContext[..markerIndex];
         var packBlock=contractContext[markerIndex..];
-        return (Truncate(prefix,prefixBudget)??string.Empty)+packBlock;
+        return BoundMatterPrefix(prefix,prefixBudget)+packBlock;
+    }
+
+    private static string BoundMatterPrefix(string prefix,int budget)
+    {
+        var matterIndex=prefix.IndexOf(MatterContextSectionMarker,StringComparison.Ordinal);
+        if(matterIndex<0)return Truncate(prefix,budget)??string.Empty;
+        return prefix;
+    }
+
+    internal static void ValidateMatterPromptCompleteness(MatterContextSnapshot? snapshot,string prompt,string stage)
+    {
+        if(snapshot is null||!snapshot.HasAnyContext)return;
+        var expected=snapshot.ToPromptBlock();
+        if(!prompt.Contains(expected,StringComparison.Ordinal))
+            throw new ValidationException($"MATTER_CONTEXT_INCOMPLETE: {stage} request does not contain the complete serialized matter snapshot; the model call was not dispatched.");
     }
 
     /// <summary>
@@ -4073,8 +4159,8 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     {
         if(string.IsNullOrEmpty(contractContext))return string.Empty;
         var markerIndex=contractContext.IndexOf(DomainPackBlockMarker,StringComparison.Ordinal);
-        if(markerIndex<0)return Truncate(contractContext,prefixBudget)!;
-        var prefix=Truncate(contractContext[..markerIndex],prefixBudget)??string.Empty;
+        if(markerIndex<0)return BoundMatterPrefix(contractContext,prefixBudget);
+        var prefix=BoundMatterPrefix(contractContext[..markerIndex],prefixBudget);
         if(packBudget<=0)return prefix;
         var packBlock=contractContext[markerIndex..];
         return prefix+(packBlock.Length<=packBudget?packBlock:Truncate(packBlock,packBudget)+"\n[domain pack excerpt bounded for synthesis; full configuration was applied during hierarchy generation]");
@@ -4112,6 +4198,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     // block. Any failure (missing/foreign matter, provider error) leaves the run matter-less. Never throws.
     private async Task LoadMatterContextAsync(Guid tenantId,Guid matterId,string originalQuestion,bool useDomainPack,CancellationToken cancellationToken)
     {
+        var requiresRealPropertyContext=false;
         try
         {
             var matter=await legalDecisionRepository.GetMatterAsync(tenantId,matterId,cancellationToken);
@@ -4122,9 +4209,15 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 return;
             }
             PersonalInjuryProfileDto? profile=null;
-            try{profile=await legalDecisionRepository.GetPersonalInjuryProfileAsync(tenantId,matterId,cancellationToken);}
-            catch(Exception)when(!cancellationToken.IsCancellationRequested){/* PI profile is optional; matter-only context still valuable */}
-            var snapshot=MatterContextSnapshotBuilder.Build(tenantId,originalQuestion,matter,profile);
+            var profileLoadFailed=false;
+            var isRealProperty=string.Equals(matter.MatterTypeCode,"REAL_PROPERTY",StringComparison.OrdinalIgnoreCase);
+            requiresRealPropertyContext=isRealProperty;
+            RealPropertyProfileDto? realProperty=null;
+            if(isRealProperty)
+                realProperty=await (realPropertyRepository??throw new InvalidOperationException("Real Property context repository is unavailable.")).GetProfileAsync(tenantId,matterId,cancellationToken);
+            try{if(!isRealProperty)profile=await legalDecisionRepository.GetPersonalInjuryProfileAsync(tenantId,matterId,cancellationToken);}
+            catch(Exception ex)when(!cancellationToken.IsCancellationRequested){profileLoadFailed=true;logger.LogWarning(ex,"Wide2 personal injury profile unavailable for matter {MatterId}.",matterId);}
+            var snapshot=MatterContextSnapshotBuilder.Build(tenantId,originalQuestion,matter,profile,realProperty);
             if(!snapshot.HasAnyContext)
             {
                 // #6: matter loaded but every projected field was empty — the disappearance is upstream in storage.
@@ -4132,6 +4225,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 return;
             }
             _matterContext=snapshot;
+            _matterIntegrity=MatterIntegrityEvaluator.Evaluate(snapshot,profileLoadFailed,profile);
             // 0446: advisory coherence warning on the SAVED posture. Never mutates the matter - the saved record
             // stays authoritative and is sent verbatim; the operator is told exactly which fields to repair.
             foreach(var warning in MatterContextCoherence.Evaluate(new(matter.MatterTypeCode,matter.Subtype,matter.MotionTarget,matter.RequestedDisposition,matter.Posture)))
@@ -4170,9 +4264,9 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     _factBindingValidator=new Features.Intelligence.Decision.Core.PropositionFactBindingValidator(factBindingConfig);
             }
             catch(Exception)when(!cancellationToken.IsCancellationRequested){/* config advisory; DefaultConfig guardrails apply */}
-            // Bound the projection so it can never dominate the prompt budget; the original question and
-            // query contract retain their own budgets in the prompt builders.
-            _matterContextBlock=Truncate(snapshot.ToPromptBlock(),6000)??string.Empty;
+            _matterContextBlock=snapshot.ToPromptBlock();
+            if(_matterIntegrity.Findings.Count>0)
+                _matterContextBlock="MATTER INTEGRITY REVIEW (unresolved; do not treat as established facts):\n"+string.Join("\n",_matterIntegrity.Findings.OrderByDescending(f=>f.Severity=="CRITICAL").Select(f=>$"- {f.Severity}: {f.Description} {f.Action}"))+"\n\n"+_matterContextBlock;
             // R3 Decision ownership: resolve the authoritative decision intent deterministically from the
             // ORIGINAL question. No Stage 0 proposal is available yet, so the guard defaults to EVALUATE
             // unless the user explicitly asked to draft/implement a specified disposition. This decides
@@ -4186,7 +4280,8 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             // and defaulting to the Personal Injury pack — lets the normalization gate build a valid plan so
             // the FactorInventory / Open Questions / evidence-admission stages run instead of staying empty.
             var packCodeToResolve=
-                !string.IsNullOrWhiteSpace(snapshot.DomainPackCode) ? snapshot.DomainPackCode
+                isRealProperty ? "REAL_PROPERTY"
+                : !string.IsNullOrWhiteSpace(snapshot.DomainPackCode) ? snapshot.DomainPackCode
                 : !string.IsNullOrWhiteSpace(snapshot.PracticeAreaCode) ? snapshot.PracticeAreaCode
                 : DecisionDomainPackCodes.PersonalInjury;
             if(!string.IsNullOrWhiteSpace(packCodeToResolve))
@@ -4196,12 +4291,25 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     var pack=await legalDecisionRepository.GetDomainPackAsync(tenantId,packCodeToResolve,cancellationToken);
                     // Fallback once to the Personal Injury pack when the practice-area code does not map to a
                     // seeded pack, so a valid plan can still be built for PI matters without an explicit code.
-                    if(pack is null&&!string.Equals(packCodeToResolve,DecisionDomainPackCodes.PersonalInjury,StringComparison.OrdinalIgnoreCase))
+                    if(pack is null&&!isRealProperty&&!string.Equals(packCodeToResolve,DecisionDomainPackCodes.PersonalInjury,StringComparison.OrdinalIgnoreCase))
                         pack=await legalDecisionRepository.GetDomainPackAsync(tenantId,DecisionDomainPackCodes.PersonalInjury,cancellationToken);
                     if(pack is not null)
                     {
+                        if(isRealProperty)
+                        {
+                            var selected=realProperty?.DecisionContractCode;
+                            if(string.IsNullOrWhiteSpace(selected)||!pack.DecisionContracts.Any(c=>c.ContractCode==selected))
+                                throw new InvalidOperationException("Select and save a Real Property decision question in the profile before analysis.");
+                            var outcomes=pack.OutcomeCandidates.Where(o=>o.DecisionContractCode==selected&&RealPropertyScope.MatchesSubtype(o.MatterTypeCode,matter.DomainPackMatterTypeCode)).ToArray();
+                            if(outcomes.Length<2)throw new InvalidOperationException("Selected Real Property question lacks applicable competing outcomes.");
+                            var codes=outcomes.Select(o=>o.OutcomeCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                            pack=pack with { DecisionContracts=pack.DecisionContracts.Where(c=>c.ContractCode==selected).ToArray(), OutcomeCandidates=outcomes,
+                                OutcomeCandidateDimensions=pack.OutcomeCandidateDimensions.Where(d=>codes.Contains(d.OutcomeCode)).ToArray(),
+                                OutcomeCandidateEvidenceRequirements=pack.OutcomeCandidateEvidenceRequirements.Where(e=>codes.Contains(e.OutcomeCode)).ToArray() };
+                        }
                         _resolvedDomainPackId=pack.DecisionDomainPackId;
                         _resolvedDomainPackCode=pack.PackCode;
+                        _domainPackConceptCoverage=DomainPackConceptCoverageEvaluator.Evaluate(pack);
                         // Capture the canonical Decision Outcome candidates for injection into the candidate
                         // universe. Outcome rows apply to the whole pack unless they declare a narrower matter
                         // type. Fail-soft: an empty set leaves the emergent harvest/enumeration behavior unchanged.
@@ -4271,46 +4379,28 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                 }
                 catch(Exception ex)when(!cancellationToken.IsCancellationRequested){logger.LogWarning(ex,"Wide2 Domain Pack resolution FAILED for matter {MatterId} (pack code {PackCode}); the run continues with the pack unresolved and Domain Pack mode disabled.",matterId,packCodeToResolve);}
             }
+            if(isRealProperty&&_resolvedDomainPackId is null)
+                throw new InvalidOperationException("ATTENTION: Real Property domain configuration is unavailable; analysis cannot proceed with a different domain.");
             // R3: fold the VERIFIED pack identity (id + code) into the serialized block so the discovery and
             // graph-proposal prompts carry proof of which specific DB-backed pack was applied — never an
             // inferred practice-area label. Only appended when a pack actually resolved.
             if(_resolvedDomainPackId is{}resolvedPackId)
-                _matterContextBlock=Truncate($"RESOLVED DOMAIN PACK (verified, database-backed): {_resolvedDomainPackCode} [id {resolvedPackId}]\n{_matterContextBlock}",6200)??_matterContextBlock;
-            // ADDITIVE "Use Domain Pack" mode (default OFF). Only when the user explicitly enables the toggle
-            // AND a DB-backed pack resolved do we append the FULL Domain Pack mode configuration
-            // (Dimensions, EvidenceTypes, VerificationProfiles, MatterTypes, OutcomeCandidates, Concepts,
-            // Relations + advisory boundaries) as domain guidance for the proposal prompts. OFF path is
-            // byte-for-byte unchanged: nothing here runs and the existing prompts are untouched. Fail-soft.
-            if(useDomainPack&&_resolvedDomainPackId is not null)
-            {
-                _useDomainPack=true;
-                try
-                {
-                    var pack=await legalDecisionRepository.GetDomainPackAsync(tenantId,_resolvedDomainPackCode!,cancellationToken);
-                    if(pack is not null)
-                    {
-                        var config=LegalDecisionService.BuildDomainPackModeConfiguration(pack,pack.Concepts,pack.ConceptRelations,matter.MatterTypeCode);
-                        var packBlock=$"{_matterContextBlock}\n\n{DomainPackBlockMarker}{config}";
-                        // Never cut the pack block mid-JSON: a truncated snapshot silently drops the tail dimensions
-                        // (and their evidence/concepts) from EVERY prompt stage. If the compact serialization still
-                        // exceeds the budget, keep the full block and surface the overflow instead of degrading.
-                        if(packBlock.Length>DomainPackPromptBudgetChars)
-                            logger.LogWarning("Wide2 Domain Pack block for matter {MatterId} is {Length} chars (budget {Budget}); kept intact to avoid dropping dimensions. Pack={DomainPack} Dimensions={DimensionCount} EvidenceTypes={EvidenceCount} Concepts={ConceptCount}.",matterId,packBlock.Length,DomainPackPromptBudgetChars,_resolvedDomainPackCode,pack.Dimensions.Count,pack.EvidenceTypes.Count,pack.Concepts.Count);
-                        _matterContextBlock=packBlock;
-                        logger.LogInformation("Wide2 Domain Pack mode ENABLED for matter {MatterId}; appended pack {DomainPack} configuration to the proposal prompts.",matterId,_resolvedDomainPackCode);
-                    }
-                }
-                catch(Exception ex)when(!cancellationToken.IsCancellationRequested){logger.LogWarning(ex,"Wide2 Domain Pack overlay failed for matter {MatterId}; continuing with the unchanged proposal prompts.",matterId);}
-            }
+                _matterContextBlock=$"RESOLVED DOMAIN PACK (verified, database-backed): {_resolvedDomainPackCode} [id {resolvedPackId}]\n{_matterContextBlock}";
+            _useDomainPack=useDomainPack&&_resolvedDomainPackId is not null;
+            if(_useDomainPack)
+                _matterContextBlock+="\nDomain Pack definitions are configuration, not evidence. Only task-specific rows are supplied; omission does not establish non-applicability. Preserve canonical identifiers and treat the requested disposition as distinct from an evidence-supported conclusion.";
             // R2 diagnostic (#6): prove which saved matter fields actually reach EVERY prompt stage
             // (query contract, intent, hierarchy, answer, legal composer, candidate competition).
-            logger.LogInformation("Wide2 matter context projected into all prompt stages for matter {MatterId}. DomainPack={DomainPack} (id {DomainPackId}). DecisionIntent={DecisionIntent} ({DecisionIntentReason}). Fields={FieldCount}. SerializedRequest:\n{MatterBlock}",matterId,_resolvedDomainPackCode??snapshot.DomainPackCode??"(none)",_resolvedDomainPackId?.ToString()??"(unresolved)",_decisionIntent.Intent,_decisionIntent.Reason,snapshot.FieldCount,_matterContextBlock);
+            logger.LogInformation("Wide2 matter snapshot prepared for matter {MatterId}. DomainPack={DomainPack} (id {DomainPackId}). DecisionIntent={DecisionIntent} ({DecisionIntentReason}). Fields={FieldCount}; snapshotChars={SnapshotChars}. This is not a final model request.",matterId,_resolvedDomainPackCode??snapshot.DomainPackCode??"(none)",_resolvedDomainPackId?.ToString()??"(unresolved)",_decisionIntent.Intent,_decisionIntent.Reason,snapshot.FieldCount,snapshot.ToPromptBlock().Length);
         }
         catch(Exception ex)when(!cancellationToken.IsCancellationRequested)
         {
+            if(requiresRealPropertyContext)
+                throw new InvalidOperationException($"ATTENTION: Real Property matter context could not be loaded: {ex.Message}",ex);
             logger.LogWarning(ex,"Wide2 matter context load failed for matter {MatterId}; continuing without matter context.",matterId);
             _matterContext=null;
             _matterContextBlock=string.Empty;
+            _matterIntegrity=MatterIntegrityEvaluator.Evaluate(null);
         }
     }
 
@@ -5466,6 +5556,7 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         if(userPrompt.Length>userPromptBudget)
             logger.LogWarning("Wide2 answer prompt still {Length} chars after shrinking (budget {Budget}); tail-truncating the contract context.",userPrompt.Length,userPromptBudget);
         userPrompt=Truncate(userPrompt,userPromptBudget)!;
+        VerifyMatterPrompt(userPrompt,"WIDE_ANSWER");
         logger.LogInformation("Wide2 answer prompt assembled: {Length}/{Budget} chars; interpretivePathsSent={Interpretive}/{InterpretiveTotal}; survivingPaths={Paths}; evidence={Evidence}; snippets={Snippets}; domainPackIncluded={Pack}; survivingSectionIncluded={PathsIncluded}.",userPrompt.Length,userPromptBudget,topInterpretiveBranches.Length,allInterpretiveBranches.Length,includePaths?Math.Min(pathCount,orderedSurvivors.Length):0,Math.Min(evidenceCount,ranked.Count),Math.Min(snippetCount,externalKnowledge.Count),includePack,includePaths);
         var result=await aiProviderRouter.GenerateAsync(request.TenantId,AnswerFeatureCode(request),
                 systemPrompt,
@@ -5556,6 +5647,14 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             var rule=ResolveRelevanceRule("CONCEPT",concept.ConceptCode);
             var code=$"CPT_{concept.ConceptCode}";
             var name=string.IsNullOrWhiteSpace(concept.Name)?concept.ConceptCode:concept.Name;
+            if(string.Equals(_resolvedDomainPackCode,"REAL_PROPERTY",StringComparison.OrdinalIgnoreCase)
+                && !RealPropertyScope.MatchesSubtype(concept.MatterTypeCode,_matterDomainPackMatterTypeCode))
+            {
+                deterministicExcluded++;
+                _deterministicExclusions[concept.ConceptCode]="SUBTYPE_MISMATCH: configured Real Property concept belongs to another canonical subtype.";
+                RecordScope(code,"CONCEPT",concept.ConceptCode,dimensionCode,name,WideScopeStatuses.ExcludedDeterministic,"SYSTEM",_deterministicExclusions[concept.ConceptCode],false,concept.IsRequiredCoverage,false);
+                continue;
+            }
             if(rule is{EffectCode:"EXCLUDE"}){excluded++;RecordScope(code,"CONCEPT",concept.ConceptCode,dimensionCode,name,WideScopeStatuses.ExcludedByRule,"RULE",rule.Reason??$"{rule.SignalKindCode}={rule.SignalValue}",false,concept.IsRequiredCoverage,false);continue;}
             var eligibility=DomainPackScopeEligibility.EvaluateConcept(concept,_matterJurisdiction,_packConceptRelations,conceptsByCode);
             if(!eligibility.IsEligible){deterministicExcluded++;_deterministicExclusions[concept.ConceptCode]=$"{eligibility.ExclusionCode}: {eligibility.Reason}";RecordScope(code,"CONCEPT",concept.ConceptCode,dimensionCode,name,WideScopeStatuses.ExcludedDeterministic,"SYSTEM",_deterministicExclusions[concept.ConceptCode],false,concept.IsRequiredCoverage,false);continue;}
@@ -6713,9 +6812,13 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
     {
         try
         {
+            var userPrompt=$"Question: {request.Query}{BuildMatterContextSection()}";
+            if(_useDomainPack&&_decisionContracts.Count>0)
+                userPrompt+="\nConfigured decision questions (routing only): "+JsonSerializer.Serialize(_decisionContracts.Select(c=>new{c.ContractCode,c.DecisionQuestion,c.Name}));
+            VerifyMatterPrompt(userPrompt,"WIDE_QUERY_CONTRACT");
             var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_INTENT",
                 await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideQueryContract,cancellationToken),
-                $"Question: {request.Query}{BuildMatterContextSection()}",
+                userPrompt,
                 QueryContractSchema,request.CorrelationId,new("Intelligence",null,null,request.Query,"WIDE_QUERY_CONTRACT",null,request.CorrelationId,"Intelligent Search Wide"),MechanicalModel(configuration,request),cancellationToken);
             var proposal=JsonSerializer.Deserialize<WideQueryContractProposal>(result.Content,JsonOptions);
             if(proposal is null)return null;
@@ -7612,9 +7715,11 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
         try
         {
             var contractContext=queryContract is null?"(none)":$"answerKind: {queryContract.AnswerKind}; candidateKind: {queryContract.CandidateKind}; entityType: {queryContract.EntityType}; ranking: {queryContract.RankingConcept}; hard constraints: {string.Join("; ",queryContract.HardConstraints)}";
+            var userPrompt=$"Question: {request.Query}\nQuery contract: {contractContext}{BuildCandidateEnumerationDecisionHint()}{BuildMatterContextSection()}";
+            VerifyMatterPrompt(userPrompt,"WIDE_CANDIDATE_ENUMERATION");
             var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_INFORMATION_VALUE",
                 await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideCandidateEnumeration,cancellationToken),
-                $"Question: {request.Query}\nQuery contract: {contractContext}{BuildCandidateEnumerationDecisionHint()}{BuildMatterContextSection()}",
+                userPrompt,
                 CandidateEnumerationSchema,request.CorrelationId,new("Intelligence",null,null,request.Query,"WIDE_CANDIDATE_ENUMERATION",null,request.CorrelationId,"Intelligent Search Wide"),MechanicalModel(configuration,request),cancellationToken);
             var proposal=JsonSerializer.Deserialize<WideCandidateEnumerationProposal>(result.Content,JsonOptions);
             return proposal?.Candidates?.Where(name=>!string.IsNullOrWhiteSpace(name)).Select(name=>name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()??[];
@@ -7648,9 +7753,11 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
             // the proposed LEADS reflect the real factors. The proposals remain UNTRUSTED and still clear the
             // mandatory identity + proposition-support gates in retrieval, so richer context never relaxes
             // verification — it only aims retrieval at the authorities the matter actually implicates.
+            var userPrompt=$"Question: {request.Query}\nQuery contract: {contractContext}{BuildAuthorityRetrievalAxes()}{BuildMatterContextSection()}";
+            VerifyMatterPrompt(userPrompt,"WIDE_LEGAL_AUTHORITY_PROPOSAL");
             var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_INFORMATION_VALUE",
                 await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideLegalAuthorityProposal,cancellationToken),
-                $"Question: {request.Query}\nQuery contract: {contractContext}{BuildAuthorityRetrievalAxes()}{BuildMatterContextSection()}",
+                userPrompt,
                 LegalAuthorityProposalSchema,request.CorrelationId,new("Intelligence",null,null,request.Query,"WIDE_LEGAL_AUTHORITY_PROPOSAL",null,request.CorrelationId,"Intelligent Search Wide"),MechanicalModel(configuration,request),cancellationToken);
             var proposal=JsonSerializer.Deserialize<WideLegalAuthorityProposal>(result.Content,JsonOptions);
             if(proposal?.Authorities is null)return [];
@@ -8976,9 +9083,11 @@ public sealed partial class IntelligenceWide2Service(IIntelligenceRepository rep
                     var requestedBranchList=requestedBranches is null
                         ?branchList
                         :string.Join('\n',requestedBranches.Select((branch,index)=>$"B{index+1}. {branch.DisplayName}: {branch.Interpretation}"));
+                    var matrixPrompt=$"Question: {request.Query}\n{contractContext}\nCandidate kind: {candidateKind}\nInterpretation branches:\n{requestedBranchList}\n{assessmentBasis}Candidates:\n{candidateList}";
+                    VerifyMatterPrompt(matrixPrompt,"WIDE_CANDIDATE_MATRIX");
                     var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_ANSWER",
                         await GetWideSystemPromptAsync(request,IntelligencePromptCodes.WideCandidateMatrix,cancellationToken),
-                        $"Question: {request.Query}\n{contractContext}\nCandidate kind: {candidateKind}\nInterpretation branches:\n{requestedBranchList}\n{assessmentBasis}Candidates:\n{candidateList}",
+                        matrixPrompt,
                         CandidateScoringSchema,request.CorrelationId,new("Intelligence",null,null,request.Query,"WIDE_CANDIDATE_MATRIX",executionId,request.CorrelationId,"Intelligent Search Wide"),MechanicalModel(configuration,request),cancellationToken);
                     var chunkProposal=JsonSerializer.Deserialize<WideCandidateAssessmentProposal>(result.Content,JsonOptions);
                     var scored=new List<WideCandidateScore>();

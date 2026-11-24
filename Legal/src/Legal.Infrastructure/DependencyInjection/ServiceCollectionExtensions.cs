@@ -61,12 +61,16 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IIntelligenceWideRepository, IntelligenceWideRepository>();
         services.AddScoped<IIntelligenceWide2Repository, IntelligenceWide2Repository>();
         services.AddScoped<IChatJudzRepository, ChatJudzRepository>();
+        services.AddScoped<IChatEvidenceGraphRepository, ChatEvidenceGraphRepository>();
+        services.AddScoped<ChatEvidenceGraphService>();
         services.AddScoped<IMathReasoningRepository, MathReasoningRepository>();
         services.AddScoped<IAiProviderRouteRepository, AiProviderRouteRepository>();
         services.AddScoped<IEpistemicClaimRepository, EpistemicClaimRepository>();
         services.AddScoped<IDecisionGovernanceRepository, DecisionGovernanceRepository>();
         services.AddScoped<IDecisionSupportSignalRepository, DecisionSupportSignalRepository>();
         services.AddScoped<ILegalDocumentCorpusRepository, LegalDocumentCorpusRepository>();
+        services.AddScoped<IEvidenceWorkspaceRepository, EvidenceWorkspaceRepository>();
+        services.AddScoped<EvidenceAnalysisService>();
         services.AddScoped<IProviderPortalRepository, ProviderPortalRepository>();
         services.AddScoped<IAttorneyDecisionInputRepository, AttorneyDecisionInputRepository>();
         services.AddScoped<ILegalDecisionContractRepository, LegalDecisionContractRepository>();
@@ -296,6 +300,7 @@ public static class ServiceCollectionExtensions
 
         // POLOXI Legal Decision Intelligence (/legal/decision) — self-contained module.
         services.AddScoped<ILegalDecisionRepository, LegalDecisionRepository>();
+        services.AddScoped<IRealPropertyRepository, RealPropertyRepository>();
 
         // Judz Run & Assessment Management (/legal/runassessment) — execution ledger read slice.
         services.AddScoped<Legal.Application.Abstractions.Intelligence.IAnalysisRunLedgerRepository, AnalysisRunLedgerRepository>();
@@ -351,6 +356,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ILegalDocumentSemanticInterpreter, Legal.Application.Features.Intelligence.Decision.LegalDocumentSemanticInterpreter>();
         services.AddScoped<Legal.Application.Abstractions.Intelligence.IDomainPackResolver, Legal.Application.Features.Intelligence.Decision.DomainPackResolver>();
         services.AddScoped<ILegalDocumentIntakeService, Legal.Application.Features.Intelligence.Decision.LegalDocumentIntakeService>();
+        services.AddScoped<Legal.Application.Features.Intelligence.Decision.ILegalSampleCorpusService, Legal.Application.Features.Intelligence.Decision.LegalSampleCorpusService>();
+        services.AddScoped<Legal.Application.Features.Intelligence.Decision.ILegalSampleCorpusRepository, LegalSampleCorpusRepository>();
         services.AddScoped<Legal.Application.Abstractions.Intelligence.ILegalMatterCorpusActivationService, Legal.Application.Features.Intelligence.Decision.LegalMatterCorpusActivationService>();
         services.AddScoped<Legal.Application.Abstractions.Intelligence.IMatterChangeProcessor, Legal.Application.Features.Intelligence.Decision.MatterChangeProcessor>();
         services.AddScoped<Legal.Application.Features.Intelligence.Decision.DecisionReevaluationService>();

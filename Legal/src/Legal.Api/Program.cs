@@ -71,15 +71,19 @@ builder.Services.AddSingleton<Legal.Api.Services.Wide2SearchOperationStore>();
 builder.Services.AddSignalR();
 builder.Services.AddScoped<Legal.Application.Features.Intelligence.IWide2ProgressPublisher, Legal.Api.Hubs.SignalRWide2ProgressPublisher>();
 // Transactional outbox drain worker
-builder.Services.AddHostedService<Legal.Api.Services.OutboxDrainHostedService>();
-builder.Services.AddHostedService<Legal.Api.Services.LegalDocumentSearchProjectionHostedService>();
-// Continuous Decision Integrity Phase 2: automatic reevaluation trigger worker.
-builder.Services.AddHostedService<Legal.Api.Services.DecisionReevaluationHostedService>();
+if (!builder.Environment.IsDevelopment() || builder.Configuration.GetValue("LocalTesting:EnableBackgroundWorkers", true))
+{
+    builder.Services.AddHostedService<Legal.Api.Services.OutboxDrainHostedService>();
+    builder.Services.AddHostedService<Legal.Api.Services.LegalDocumentSearchProjectionHostedService>();
+    // Continuous Decision Integrity Phase 2: automatic reevaluation trigger worker.
+    builder.Services.AddHostedService<Legal.Api.Services.DecisionReevaluationHostedService>();
+}
 var app = builder.Build();
 
 // ── Run Legal database migrations on startup ─────────────────────
-using (var scope = app.Services.CreateScope())
+if (!app.Environment.IsDevelopment() || app.Configuration.GetValue("LocalTesting:ApplyMigrationsOnStartup", true))
 {
+    using var scope = app.Services.CreateScope();
     var migrator = scope.ServiceProvider.GetRequiredService<LegalDatabaseMigrator>();
     await migrator.MigrateAsync();
 }

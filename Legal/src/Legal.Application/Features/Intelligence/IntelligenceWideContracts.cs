@@ -689,6 +689,11 @@ public sealed record WideSearchResponse(Guid WideExecutionId,string Query,string
     // prompts (distinct legal fields + provenance), plus the applied Domain Pack code. Null when no matter
     // was selected or the load failed. Diagnostic only — never evidence, never gates anything.
     public WideMatterContextDiagnosticDto? MatterContext{get;init;}
+    public Decision.MatterIntegrityAssessment? MatterIntegrity{get;init;}
+    public Decision.DomainPackConceptCoverage? DomainPackConceptCoverage{get;init;}
+    public IReadOnlyList<Decision.DomainPackDimensionManifest>? DomainPackL3Coverage{get;init;}
+    public IReadOnlyList<Decision.CompetingOutcomeComparison>? CompetingOutcomeComparisons{get;init;}
+    public bool? PropositionProvenancePersistenceFailed{get;init;}
     // R5 Legal Decision Processing Inspector: the structured, actual-data projection of the full
     // processing sequence (contract → outcomes → proposal → dependencies → validation → normalization →
     // registration → evaluation/readiness). Null on a non-legal / non-EVALUATE run. Diagnostic only.

@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.ComponentModel.DataAnnotations;
+using Legal.Application;
 using Legal.Application.Features.Intelligence.Decision;
 using Xunit;
 

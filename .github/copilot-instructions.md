@@ -147,3 +147,16 @@
 - In user-facing content under all `/legal/*` and `/admin/*` pages, capitalize the product name as "Judz" rather than "judz".
 - For the `/admin/users` member activity dialog, System Admins expect to see a selected member's complete relevant history, including actions performed on that member by administrators and that member's login activity—not only events where the member is the actor.
 - **Do not show the blue programmatic focus outline around page H1 headings after Blazor navigation; preserve focus indicators for interactive controls.**
+
+## UI Button Styling
+- When restyling the 'Decide in this matter using POLOXI' button, target the Current best decision action on the Legal Matter Detail page, not the Decision2 confirmation dialog.
+
+## POLOXI Decision Briefs
+- POLOXI Decision Briefs should give lawyers detailed, case-specific analysis of actual evidence, passages, contradictions, and relevant statutes and cases rather than primarily summarizing scores or results; preserve verification boundaries.
+- For POLOXI competing outcomes, provide detailed same-contract proposition comparisons using all Current Leader factors; disclose supported contradictions separately from unresolved comparisons and create explicit review tasks for unmatched factors.
+
+## Build Instructions
+- Do not launch or execute MSBuild Preview; apply requested fixes directly and verify with a normal solution build.
+
+## Document Evidence Sourcing
+- In Judz legal matters, insurance, policy, and coverage information is usually sourced from document evidence; ground questions about these topics in actual document passages and provenance rather than assuming structured profile fields are authoritative.

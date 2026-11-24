@@ -37,40 +37,41 @@ public sealed class Wide2SearchOperationStore(IServiceScopeFactory scopeFactory,
                     ambient.SetAmbientTenant(request.TenantId);
                 var service=scope.ServiceProvider.GetRequiredService<IIntelligenceWide2Service>();
                 var response=await service.SearchDynamicAsync(request,operation.Token);
-                operation.Complete(response);
-
-                // Best-effort Run & Assessment Management ledger write. Records the completed cockpit
-                // execution as a persisted AnalysisRun for the matter so the Run History surfaces it.
-                // Fail-soft by design: any failure here is logged and swallowed so the search result is
-                // never altered. Only matter-scoped executions are recorded (the writer gates on MatterId).
-                try
+                // Matter-scoped results must be committed before the operation reports success: otherwise
+                // Search History and Judz can never recover a result the client saw as completed.
+                if((request.MatterId??request.DecisionMatterId) is{} matterId&&matterId!=Guid.Empty)
                 {
-                    var ledgerWriter=scope.ServiceProvider.GetRequiredService<IAnalysisRunLedgerWriter>();
-                    var recordedRunId=await ledgerWriter.RecordWideRunAsync(request,response,CancellationToken.None);
+                    Guid runId;
+                    try
+                    {
+                        var ledgerWriter=scope.ServiceProvider.GetRequiredService<IAnalysisRunLedgerWriter>();
+                        runId=await ledgerWriter.RecordWideRunAsync(request,response,CancellationToken.None)
+                            ?? throw new InvalidOperationException("The completed analysis did not create a saved run.");
+                    }
+                    catch(Exception ledgerEx)
+                    {
+                        logger.LogError(ledgerEx,"Wide result persistence failed for operation {OperationId}.",operationId);
+                        operation.Fail("Analysis completed but could not be saved to Search History. The result is not available to Judz; contact support before running it again.");
+                        return;
+                    }
 
                     // Persist the Next Best Action panel ONCE at execution time, keyed by the recorded run,
                     // so reopening a saved run is LLM-free: the read-only history view serves the full NBA
                     // panel from the DB instead of re-invoking gpt-6-astra (INTELLIGENCE_WIDE_ANSWER). Fully
                     // fail-soft and only for matter-scoped runs that were actually recorded.
-                    if(recordedRunId is {} runId && (request.MatterId ?? request.DecisionMatterId) is {} matterId && matterId!=Guid.Empty)
+                    try
                     {
-                        try
-                        {
-                            var nbaService=scope.ServiceProvider.GetRequiredService<INextBestActionService>();
-                            var nba=await nbaService.GenerateAsync(request.TenantId,matterId,matterId,request.UserId==Guid.Empty?null:request.UserId,CancellationToken.None);
-                            var resultRepository=scope.ServiceProvider.GetRequiredService<IWideRunResultRepository>();
-                            await resultRepository.SaveNextBestActionAsync(request.TenantId,runId,nba,CancellationToken.None);
-                        }
-                        catch(Exception nbaEx)
-                        {
-                            logger.LogWarning(nbaEx,"Next Best Action capture failed for Wide operation {OperationId}; result unaffected.",operationId);
-                        }
+                        var nbaService=scope.ServiceProvider.GetRequiredService<INextBestActionService>();
+                        var nba=await nbaService.GenerateAsync(request.TenantId,matterId,matterId,request.UserId==Guid.Empty?null:request.UserId,response,CancellationToken.None);
+                        var resultRepository=scope.ServiceProvider.GetRequiredService<IWideRunResultRepository>();
+                        await resultRepository.SaveNextBestActionAsync(request.TenantId,runId,nba,CancellationToken.None);
+                    }
+                    catch(Exception nbaEx)
+                    {
+                        logger.LogWarning(nbaEx,"Next Best Action capture failed for Wide operation {OperationId}; saved result remains available.",operationId);
                     }
                 }
-                catch(Exception ledgerEx)
-                {
-                    logger.LogWarning(ledgerEx,"Run & Assessment ledger write failed for Wide operation {OperationId}; result unaffected.",operationId);
-                }
+                operation.Complete(response);
             }
             catch(OperationCanceledException)when(operation.Token.IsCancellationRequested)
             {

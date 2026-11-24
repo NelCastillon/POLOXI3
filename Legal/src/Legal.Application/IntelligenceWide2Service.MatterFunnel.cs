@@ -461,6 +461,7 @@ public sealed partial class IntelligenceWide2Service
             // No truncation: the batcher already sized this batch to the prompt budget. Every submitted code must come back.
             var prompt=$"Original question: {question}{matterContext}\nConfigured Domain Pack Level-2 catalog batch ({label}) (FIXED - return exactly these {batch.Length} codes, no additions, no omissions). Each line gives the DB definition of the evidence type/concept: description, applicable matter types, relevance keywords, and the deterministic matter signals already found:\n{lines}";
             if(prompt.Length>configuration.L2ReviewPromptBudgetChars)logger.LogWarning("Wide2 matter funnel: L2 review {Label} prompt is {Length} chars (budget {Budget}); sent intact to avoid dropping catalog rows.",label,prompt.Length,configuration.L2ReviewPromptBudgetChars);
+            VerifyMatterPrompt(prompt,"WIDE_L2_RELEVANCE_REVIEW");
             var result=await aiProviderRouter.GenerateAsync(request.TenantId,"INTELLIGENCE_WIDE_HIERARCHY_STEP",systemPrompt,
                 prompt,L2RelevanceSchema,request.CorrelationId,new("Intelligence",null,null,request.Query,"WIDE_L2_RELEVANCE_REVIEW",null,request.CorrelationId,"Intelligent Search Wide"),MechanicalModel(configuration,request),cancellationToken);
             var proposal=JsonSerializer.Deserialize<WideL2RelevanceProposal>(result.Content,JsonOptions);

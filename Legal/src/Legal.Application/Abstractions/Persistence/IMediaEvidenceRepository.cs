@@ -13,6 +13,8 @@ namespace Legal.Application.Abstractions.Persistence;
 // ─────────────────────────────────────────────────────────────────────────────────────────────────
 public interface IMediaEvidenceRepository
 {
+    Task<IReadOnlyList<MediaTimelineEntry>> GetTimelineAsync(Guid tenantId, Guid matterId, Guid versionId, CancellationToken token = default);
+    Task ReviewTimelineAsync(Guid tenantId, Guid actorId, Guid matterId, Guid versionId, Guid linkId, MediaTimelineReviewRequest request, CancellationToken token = default);
     // Register an asset + its first immutable version (bytes already stored; StorageKey/hash supplied).
     // The caller supplies the asset/version ids it already used to build the storage key.
     Task<MediaAssetRegistrationResult> RegisterAssetAsync(

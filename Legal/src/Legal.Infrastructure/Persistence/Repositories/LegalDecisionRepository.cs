@@ -2553,9 +2553,14 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
             cancellationToken: cancellationToken))).ToArray();
 
         string[] For(string field) => rows.Where(r => string.Equals(r.FieldCode, field, StringComparison.OrdinalIgnoreCase)).Select(r => r.Value).ToArray();
+        var fields = (await connection.QueryAsync<PersonalInjuryProfileFieldDto>(new CommandDefinition("""
+            SELECT FieldCode,SectionName,Name,Description,MaxLength,SortOrder FROM POLOXI.Legal_PIProfileField
+            WHERE IsDeleted=0 AND (TenantId IS NULL OR TenantId=@TenantId) ORDER BY SortOrder,FieldCode;
+            """, new { TenantId = tenantId }, cancellationToken: cancellationToken))).ToArray();
 
         return new PersonalInjuryOptionsDto
         {
+            ProfileFields = fields,
             IncidentTypes = For("PI_INCIDENT_TYPE"),
             BodyAreas = For("PI_BODY_AREA"),
             InjurySeverities = For("PI_INJURY_SEVERITY"),
@@ -2620,7 +2625,7 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
             """
             SELECT TOP 1 DecisionMatterId, IncidentTypeCode, IncidentDate, IncidentTime, IncidentLocation, IncidentCity,
                    IncidentCounty, IncidentState, IncidentSummary, LiabilitySummary, InjurySummary, TreatmentSummary,
-                   DamagesSummary, CurrentStageCode, LitigationStatusCode, DemandStatusCode, SettlementStatusCode
+                   DamagesSummary, CurrentStageCode, LitigationStatusCode, DemandStatusCode, SettlementStatusCode, SupplementalFactsJson
             FROM POLOXI.Legal_DecisionPIMatterProfile
             WHERE IsDeleted = 0 AND DecisionMatterId = @MatterId AND (TenantId = @TenantId OR TenantId IS NULL);
 
@@ -2688,6 +2693,7 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
 
         return new PersonalInjuryProfileDto(decisionMatterId)
         {
+            SupplementalFacts = string.IsNullOrWhiteSpace(profile?.SupplementalFactsJson) ? new Dictionary<string,string?>() : JsonSerializer.Deserialize<Dictionary<string,string?>>(profile.SupplementalFactsJson) ?? new(),
             IncidentTypeCode = profile?.IncidentTypeCode,
             IncidentDate = profile?.IncidentDate is { } dt ? DateOnly.FromDateTime(dt) : null,
             IncidentTime = profile?.IncidentTime is { } ts ? TimeOnly.FromTimeSpan(ts) : null,
@@ -2722,9 +2728,12 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
     // Full replace-on-save of the PI profile + child aggregates (soft-delete existing rows, re-insert).
     public async Task SavePersonalInjuryProfileAsync(Guid tenantId, Guid userId, Guid decisionMatterId, PersonalInjuryProfileSaveRequest request, CancellationToken cancellationToken = default)
     {
+        PersonalInjurySupplementalFacts.Validate(request.SupplementalFacts, (await GetPersonalInjuryOptionsAsync(tenantId, cancellationToken)).ProfileFields);
         using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var tx = connection.BeginTransaction();
         var actor = userId == Guid.Empty ? (Guid?)null : userId;
+        var scopedMatter = await connection.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(*) FROM POLOXI.Legal_DecisionMatter WHERE DecisionMatterId=@MatterId AND TenantId=@TenantId AND IsDeleted=0;", new { MatterId = decisionMatterId, TenantId = tenantId }, tx, cancellationToken: cancellationToken));
+        if (scopedMatter != 1) throw new KeyNotFoundException("PI matter not found in the authenticated tenant.");
 
         // Upsert the 1:1 profile.
         await connection.ExecuteAsync(new CommandDefinition(
@@ -2736,6 +2745,7 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
                 InjurySummary = @InjurySummary, TreatmentSummary = @TreatmentSummary, DamagesSummary = @DamagesSummary,
                 CurrentStageCode = @CurrentStageCode, LitigationStatusCode = @LitigationStatusCode,
                 DemandStatusCode = @DemandStatusCode, SettlementStatusCode = @SettlementStatusCode,
+                SupplementalFactsJson = COALESCE(@SupplementalFactsJson,SupplementalFactsJson),
                 ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @Actor
             WHERE IsDeleted = 0 AND DecisionMatterId = @MatterId;
 
@@ -2743,11 +2753,11 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
             INSERT INTO POLOXI.Legal_DecisionPIMatterProfile
                 (DecisionMatterId, IncidentTypeCode, IncidentDate, IncidentTime, IncidentLocation, IncidentCity, IncidentCounty,
                  IncidentState, IncidentSummary, LiabilitySummary, InjurySummary, TreatmentSummary, DamagesSummary,
-                 CurrentStageCode, LitigationStatusCode, DemandStatusCode, SettlementStatusCode, TenantId, CreatedByUserId)
+                 CurrentStageCode, LitigationStatusCode, DemandStatusCode, SettlementStatusCode, SupplementalFactsJson, TenantId, CreatedByUserId)
             VALUES
                 (@MatterId, @IncidentTypeCode, @IncidentDate, @IncidentTime, @IncidentLocation, @IncidentCity, @IncidentCounty,
                  @IncidentState, @IncidentSummary, @LiabilitySummary, @InjurySummary, @TreatmentSummary, @DamagesSummary,
-                 @CurrentStageCode, @LitigationStatusCode, @DemandStatusCode, @SettlementStatusCode, @TenantId, @Actor);
+                 @CurrentStageCode, @LitigationStatusCode, @DemandStatusCode, @SettlementStatusCode, @SupplementalFactsJson, @TenantId, @Actor);
             """,
             new
             {
@@ -2768,6 +2778,7 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
                 request.LitigationStatusCode,
                 request.DemandStatusCode,
                 request.SettlementStatusCode,
+                SupplementalFactsJson = request.SupplementalFacts is null ? null : JsonSerializer.Serialize(request.SupplementalFacts),
                 TenantId = tenantId,
                 Actor = actor
             },
@@ -3055,7 +3066,7 @@ public sealed partial class LegalDecisionRepository(ISqlConnectionFactory connec
         Guid DecisionMatterId, string? IncidentTypeCode, DateTime? IncidentDate, TimeSpan? IncidentTime, string? IncidentLocation,
         string? IncidentCity, string? IncidentCounty, string? IncidentState, string? IncidentSummary, string? LiabilitySummary,
         string? InjurySummary, string? TreatmentSummary, string? DamagesSummary, string? CurrentStageCode, string? LitigationStatusCode,
-        string? DemandStatusCode, string? SettlementStatusCode);
+        string? DemandStatusCode, string? SettlementStatusCode, string? SupplementalFactsJson);
 
     private sealed record PersonalInjuryDraftRow(Guid DecisionPIMatterDraftId, string StatusCode, string? Prompt, DateTime CreatedDateUtc);
 

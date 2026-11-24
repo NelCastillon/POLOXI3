@@ -80,9 +80,10 @@ public sealed partial class LegalDecisionService
     {
         var matter = await repository.GetMatterAsync(tenantId, decisionMatterId, cancellationToken)
             ?? throw new InvalidOperationException("Matter not found for this tenant.");
-        var packCode = string.IsNullOrWhiteSpace(matter.DomainPackCode) ? DecisionDomainPackCodes.PersonalInjury : matter.DomainPackCode;
+        var isRealProperty=string.Equals(matter.MatterTypeCode,"REAL_PROPERTY",StringComparison.OrdinalIgnoreCase);
+        var packCode = isRealProperty ? "REAL_PROPERTY" : string.IsNullOrWhiteSpace(matter.DomainPackCode) ? DecisionDomainPackCodes.PersonalInjury : matter.DomainPackCode;
         var pack = await repository.GetDomainPackAsync(tenantId, packCode, cancellationToken);
-        if (pack is null && !string.Equals(packCode, DecisionDomainPackCodes.PersonalInjury, StringComparison.OrdinalIgnoreCase))
+        if (pack is null && !isRealProperty && !string.Equals(packCode, DecisionDomainPackCodes.PersonalInjury, StringComparison.OrdinalIgnoreCase))
         {
             packCode = DecisionDomainPackCodes.PersonalInjury;
             pack = await repository.GetDomainPackAsync(tenantId, packCode, cancellationToken);

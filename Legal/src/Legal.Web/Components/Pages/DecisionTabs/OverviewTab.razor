@@ -1,6 +1,79 @@
 @namespace Legal.Web.Components.Pages.DecisionTabs
 @using Legal.Web.Components.Pages
+@using Legal.Application.Features.Intelligence.Decision
 
+                                @if (Owner.OvProvenancePersistenceFailed)
+                                {
+                                    <section class="ov-panel ov-panel--summary" aria-label="Proposition provenance review">
+                                        <h5 class="ov-panel-title"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Proposition provenance incomplete</h5>
+                                        <p class="ov-brief-notice">Some source anchors or proposition links could not be saved. Review the run and its sources before relying on its conclusions.</p>
+                                    </section>
+                                }
+                                @if (Owner.OvMatterIntegrity is { } integrity)
+                                {
+                                    <section class="ov-review" aria-label="Matter integrity review">
+                                        <header class="ov-review-header">
+                                            <span class="ov-review-icon"><i class="bi bi-shield-exclamation" aria-hidden="true"></i></span>
+                                            <div class="ov-review-heading">
+                                                <span class="ov-review-eyebrow">Decision safeguards</span>
+                                                <h5>Matter integrity review</h5>
+                                            </div>
+                                            <span class="ov-review-badge">@integrity.Status</span>
+                                        </header>
+                                        <div class="ov-review-notice"><i class="bi bi-info-circle" aria-hidden="true"></i><p>This is a partial check, not a comprehensive validation of the matter or its legal prerequisites. Findings require review; they are not established facts.</p></div>
+                                        <div class="ov-review-findings">
+                                        @foreach (var finding in integrity.Findings)
+                                        {
+                                            <article class="ov-review-finding" data-severity="@finding.Severity.ToUpperInvariant()">
+                                                <div class="ov-review-finding-heading">
+                                                    <span class="ov-review-severity"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @finding.Severity</span>
+                                                    <h6>@finding.Code.Replace('_', ' ')</h6>
+                                                </div>
+                                                <p class="ov-review-description">@finding.Description</p>
+                                                <div class="ov-review-action"><span><i class="bi bi-arrow-return-right" aria-hidden="true"></i> Recommended action</span><p>@finding.Action</p></div>
+                                                @if (finding.SourceFields.Count > 0)
+                                                {
+                                                    <div class="ov-review-sources">
+                                                        <span class="ov-review-source-label">Supplied fields</span>
+                                                        <div class="ov-review-field-list">
+                                                            @foreach (var field in finding.SourceFields)
+                                                            {
+                                                                <span class="ov-review-field">@field</span>
+                                                            }
+                                                        </div>
+                                                    </div>
+                                                }
+                                                <span class="ov-review-code">@finding.Code</span>
+                                            </article>
+                                        }
+                                        </div>
+                                    </section>
+                                }
+                                @if (Owner.OvDomainPackConceptCoverage is { Gaps.Count: > 0 } coverage)
+                                {
+                                    <section class="ov-review ov-review--coverage" aria-label="Domain Pack concept coverage">
+                                        <header class="ov-review-header">
+                                            <span class="ov-review-icon"><i class="bi bi-diagram-3" aria-hidden="true"></i></span>
+                                            <div class="ov-review-heading">
+                                                <span class="ov-review-eyebrow">Configuration assurance</span>
+                                                <h5>Domain Pack concept coverage</h5>
+                                            </div>
+                                            <span class="ov-review-badge">Review required</span>
+                                        </header>
+                                        <div class="ov-review-notice"><i class="bi bi-info-circle" aria-hidden="true"></i><p><strong>@coverage.Gaps.Count of @coverage.DimensionCount configured dimensions</strong> have no active concept in the resolved pack. Evidence types are source categories, not a substitute for legal concepts. A configured concept does not by itself establish an applicable evaluation path.</p></div>
+                                        <div class="ov-review-coverage-grid">
+                                        @foreach (var gap in coverage.Gaps)
+                                        {
+                                            <article class="ov-review-gap">
+                                                <h6>@gap.DimensionName</h6>
+                                                <span class="ov-review-code">@gap.DimensionCode</span>
+                                                <div class="ov-review-gap-meta"><span><strong>@gap.ConfiguredEvidenceTypeCount</strong> evidence type(s)</span><span class="ov-review-gap-status"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> No concept</span></div>
+                                            </article>
+                                        }
+                                        </div>
+                                        <footer class="ov-review-footer"><i class="bi bi-arrow-return-right" aria-hidden="true"></i><span>Review the Domain Pack and propose an appropriate concept for approval where needed.</span></footer>
+                                    </section>
+                                }
                                 @if (Owner.OvOutcomes.Count > 0)
                                 {
                                     <div class="ov-landscape">
@@ -92,7 +165,7 @@
 
                                             @if (Owner._ovComparisonView == "Cards")
                                             {
-                                                <div class="ov-cards">
+                                                <div class="ov-lawyer-outcomes">
                                                     @foreach (var o in Owner.OvFilteredOutcomes)
                                                     {
                                                     var showLeader = o.IsLeader && Owner.OvCompetitionValid;
@@ -120,6 +193,9 @@
                                                         {
                                                             <div class="ov-card-track"><div class="ov-card-fill" style="width:@(Owner.OvCompetitionValid ? o.ScorePct : o.SupportPct)%"></div></div>
                                                         }
+                                                        <details class="ov-review-disclosure ov-score-disclosure">
+                                                            <summary><i class="bi bi-calculator" aria-hidden="true"></i><span>Score methodology and confidence</span></summary>
+                                                            <div class="ov-disclosure-body">
                                                         <p class="ov-card-scoreformula" title="How this outcome's score and rank were computed.">@o.ScoreFormulaFor(Owner.OvCompetitionValid)</p>
                                                         @if (Owner.OvCompetitionValid)
                                                         {
@@ -130,6 +206,12 @@
                                                             <p class="ov-card-unverified" title="POLOXI competed this outcome across the matter's reasoning dimensions, but no retrieved evidence supports it yet.">
                                                                 <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> 0% evidence coverage &middot; UNVERIFIED &mdash; scored on reasoning dimensions only, not an evidence-grounded determination.
                                                             </p>
+                                                        }
+                                                            </div>
+                                                        </details>
+                                                        @if (Owner.OvCompetitionValid && o.EvidenceCoverage <= 0m)
+                                                        {
+                                                            <p class="ov-card-unverified"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> No evidence coverage � Unverified outcome � Attorney review required.</p>
                                                         }
                                                         <h5 class="ov-card-title">@o.Title</h5>
                                                         @{
@@ -162,17 +244,111 @@
                                                             </div>
                                                         }
                                                         <p class="ov-card-detail">@o.CardText</p>
+                                                        @if (showLeader)
+                                                        {
+                                                            var leaderFactors = Owner.OvLeaderFactorsFor(o.Title);
+                                                            <details class="ov-outcome-comparison ov-leader-analysis" aria-label="Detailed Current Leader factor analysis">
+                                                                <summary class="ov-outcome-review-heading"><i class="bi bi-journal-check" aria-hidden="true"></i><span><strong>Why this outcome currently leads</strong><small>@leaderFactors.Count gathered factors, dimensions and propositions � complete saved-record analysis</small></span><i class="bi bi-chevron-down ov-review-chevron" aria-hidden="true"></i></summary>
+                                                                <p class="ov-outcome-comparison-notice">The ranking identifies the current leader; it does not establish legal entitlement. Review the actual propositions and candidate-specific relationships below. Unverified, contradicted and unlinked factors are not treated as affirmative support.</p>
+                                                                @if (leaderFactors.Count == 0)
+                                                                {
+                                                                    <p class="ov-outcome-comparison-notice">No saved factor basis is available to explain the legal distinction between this outcome and its alternatives. Attorney review and source-backed factor analysis are required before reliance.</p>
+                                                                }
+                                                                @foreach (var factor in leaderFactors)
+                                                                {
+                                                                    <details class="ov-outcome-factor">
+                                                                        <summary><span>@factor.FactorName</span><span class="ov-outcome-factor-state">@factor.Status.Replace('_', ' ')</span></summary>
+                                                                        <div class="ov-outcome-factor-body">
+                                                                            <h6>Case-specific proposition</h6>
+                                                                            <p class="ov-outcome-proposition">@(factor.Proposition ?? "No uniquely identified case-specific value is saved. This factor cannot be treated as established proof.")</p>
+                                                                            @if (!string.IsNullOrWhiteSpace(factor.Requirement)) { <h6>What must be established</h6><p>@factor.Requirement</p> }
+                                                                            <h6>Significance for @o.Title</h6>
+                                                                            <p>@factor.Explanation</p>
+                                                                            <div class="ov-outcome-factor-scores"><span>Verification: @factor.VerificationStatus</span><span>Admission: @(factor.AdmissionState ?? "Unavailable")</span><span>Binding: @(factor.BindingAdmissibility ?? "Unavailable")</span></div>
+                                                                            @if (factor.Conflicts.Count > 0)
+                                                                            {
+                                                                                <div class="ov-outcome-conflicts"><h6><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Contrary accounts / recorded contradictions</h6><ul>@foreach (var conflict in factor.Conflicts) { <li>@conflict</li> }</ul></div>
+                                                                            }
+                                                                            @foreach (var source in factor.Sources)
+                                                                            {
+                                                                                <blockquote class="ov-outcome-source"><strong>@source.Label � @source.VerificationState</strong><span>@source.Reference</span>@if (!string.IsNullOrWhiteSpace(source.Excerpt)) { <p>@source.Excerpt</p> }</blockquote>
+                                                                            }
+                                                                            <div class="ov-outcome-task"><strong>Required review / next evidence</strong><p>@factor.ReviewTask</p></div>
+                                                                        </div>
+                                                                    </details>
+                                                                }
+                                                            </details>
+                                                        }
+                                                        @if (!showLeader && Owner.OvComparisonFor(o.Title) is { } comparison)
+                                                        {
+                                                            <details class="ov-outcome-comparison" aria-label="Factor comparison against current leader">
+                                                                <summary class="ov-outcome-review-heading"><i class="bi bi-intersect" aria-hidden="true"></i><span><strong>Comparison with the Current Leader</strong><small>@comparison.LeaderName � @comparison.Factors.Count saved factors and propositions</small></span><i class="bi bi-chevron-down ov-review-chevron" aria-hidden="true"></i></summary>
+                                                                <p class="ov-outcome-comparison-notice">Different scores do not establish a contradiction. The comparisons below preserve saved relationships, source status and unresolved verification tasks.</p>
+                                                                @foreach (var factor in comparison.Factors)
+                                                                {
+                                                                    <details class="ov-outcome-factor">
+                                                                        <summary><span>@factor.FactorName</span><span class="ov-outcome-factor-state">@factor.Status.Replace('_', ' ')</span></summary>
+                                                                        <div class="ov-outcome-factor-body">
+                                                                            <p class="ov-outcome-proposition">@(factor.Proposition ?? "No uniquely matched source-backed proposition was saved for this factor.")</p>
+                                                                            <div class="ov-outcome-factor-scores"><span>Leader: @(factor.LeaderScore is { } ls ? $"{ls * 100m:0.#}/100" : "Not scored")</span><span>This outcome: @(factor.CandidateScore is { } cs ? $"{cs * 100m:0.#}/100" : "Not scored")</span><span>Source status: @factor.VerificationStatus</span></div>
+                                                                            <h6>Current Leader's relationship</h6>
+                                                                            @if (factor.LeaderRelationships.Count == 0)
+                                                                            {
+                                                                                <p>No validated candidate-specific relationship was saved.</p>
+                                                                            }
+                                                                            @foreach (var relationship in factor.LeaderRelationships) { <p>@relationship</p> }
+                                                                            <h6>Competing outcome's relationship</h6>
+                                                                            @if (factor.CandidateRelationships.Count == 0)
+                                                                            {
+                                                                                <p>No validated candidate-specific relationship was saved; relevance alone does not establish support or opposition.</p>
+                                                                            }
+                                                                            @foreach (var relationship in factor.CandidateRelationships) { <p>@relationship</p> }
+                                                                            @if (factor.Conflicts.Count > 0)
+                                                                            {
+                                                                                <div class="ov-outcome-conflicts"><h6><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Recorded contradictions � review required</h6><ul>@foreach (var conflict in factor.Conflicts) { <li>@conflict</li> }</ul></div>
+                                                                            }
+                                                                            @foreach (var source in factor.Sources)
+                                                                            {
+                                                                                <blockquote class="ov-outcome-source"><strong>@source.Label � @source.VerificationState</strong><span>@source.Reference</span>@if (!string.IsNullOrWhiteSpace(source.Excerpt)) { <p>@source.Excerpt</p> }</blockquote>
+                                                                            }
+                                                                            <div class="ov-outcome-task"><strong>Verification / comparison task</strong><p>@factor.ReviewTask</p></div>
+                                                                        </div>
+                                                                    </details>
+                                                                }
+                                                            </details>
+                                                        }
+                                                        @if (cardAssessment is not null)
+                                                        {
+                                                            <div class="ov-assess-facet">
+                                                                <div class="ov-assess-facet-head"><i class="bi bi-diagram-3" aria-hidden="true"></i><span class="ov-assess-facet-label">Evidence and authority lineage</span></div>
+                                                                <p class="ov-assess-facet-summary">@cardAssessment.Synthesis</p>
+                                                            </div>
+                                                        }
+                                                        @if (Owner.OvChallengeFor(o.Title) is { } challenge)
+                                                        {
+                                                            <details class="ov-review-disclosure">
+                                                                <summary><i class="bi bi-shield-exclamation" aria-hidden="true"></i><span>Strongest counterargument � defeating conditions</span></summary>
+                                                                <div class="ov-information-request-body"><p>@challenge.Counterargument</p></div>
+                                                            </details>
+                                                            <details class="ov-review-disclosure">
+                                                                <summary><i class="bi bi-arrow-left-right" aria-hidden="true"></i><span>Ranking-sensitive evidence � flip-point status</span></summary>
+                                                                <div class="ov-information-request-body"><h6>Evidence that tests this candidate's basis</h6><p>@challenge.RankingSensitiveEvidence</p><div class="ov-outcome-task"><strong>Why no numerical flip point is available</strong><p>@challenge.FlipPointUnavailableReason</p></div></div>
+                                                            </details>
+                                                        }
                                                         @if (o.FullNarrative.Count > 0)
                                                         {
-                                                            <div class="ov-card-fullnarrative">
+                                                            <details class="ov-review-disclosure">
+                                                                <summary><i class="bi bi-file-earmark-text" aria-hidden="true"></i><span>Decision memorandum</span><small>@o.FullNarrative.Count analysis sections</small></summary>
+                                                            <div class="ov-memorandum">
                                                                 @foreach (var section in o.FullNarrative)
                                                                 {
-                                                                    <div class="ov-card-fullnarrative-section">
-                                                                        <span class="ov-card-fullnarrative-label">@section.Label</span>
-                                                                        <p class="ov-card-fullnarrative-text">@section.Text</p>
-                                                                    </div>
+                                                                    <details class="ov-memorandum-section">
+                                                                        <summary>@section.Label</summary>
+                                                                        <p>@section.Text</p>
+                                                                    </details>
                                                                 }
                                                             </div>
+                                                            </details>
                                                         }
                                                         <div class="ov-card-tags">
                                                             @foreach (var tag in o.Tags)
@@ -238,7 +414,7 @@
                                                                         @if (cardAssessment.Citations.Count > 0)
                                                                         {
                                                                             <div class="ov-assess-citations">
-                                                                                <h6 class="ov-assess-citations-title"><i class="bi bi-bank" aria-hidden="true"></i> Legal authority citations</h6>
+                                                                                <h6 class="ov-assess-citations-title"><i class="bi bi-bank" aria-hidden="true"></i> Related statutory and case authorities � factor references, not proof of application</h6>
                                                                                 <ul class="ov-assess-citations-list">
                                                                                     @foreach (var c in cardAssessment.Citations)
                                                                                     {
@@ -818,7 +994,7 @@
 
                                                     <div class="ov-panel ov-panel--actions">
                                                         <div class="ov-panel-head">
-                                                            <h5 class="ov-panel-title">Next Best Actions</h5>
+                                                            <h5 class="ov-panel-title">Next-best information � review priorities</h5>
                                                             <button type="button" class="ov-insights-link" @onclick='() => Owner._dfiTab = "Continuous Decision Calibration (CDC)"'>View all ?</button>
                                                         </div>
                                                         @if (Owner.OvNextBestActions.Count > 0)
@@ -828,7 +1004,7 @@
                                                                     <thead>
                                                                         <tr>
                                                                             <th style="width:3rem;">#</th>
-                                                                            <th>Action</th>
+                                                                            <th>Information request</th>
                                                                             <th style="width:9rem;">Impact</th>
                                                                             <th style="width:6rem;">ADV</th>
                                                                         </tr>
@@ -848,11 +1024,44 @@
                                                                                     }
                                                                                     @if (!string.IsNullOrWhiteSpace(a.Context))
                                                                                     {
-                                                                                        <span class="ov-action-ctx">@a.Context</span>
+                                                                                        <details class="ov-information-request">
+                                                                                            <summary><i class="bi bi-journal-text" aria-hidden="true"></i> Review information required and selection basis</summary>
+                                                                                            <div class="ov-information-request-body">
+                                                                                                <h6>Exact target</h6><p>@a.TargetProposition</p>
+                                                                                                <h6>Information to obtain / verify</h6><p>@a.Context</p>
+                                                                                                @if (a.Basis is { } basis)
+                                                                                                {
+                                                                                                    <h6>Why this request is selected</h6>
+                                                                                                    @if (basis.RankingRelevance.Count > 0)
+                                                                                                    {
+                                                                                                        <h6>Concrete ranking relevance / defeating conditions</h6><ul>@foreach (var reason in basis.RankingRelevance) { <li>@reason</li> }</ul>
+                                                                                                    }
+                                                                                                    <div class="ov-outcome-task"><strong>Flip-point calculation status</strong><p>@(basis.FlipPointUnavailableReason ?? CandidateChallengeProjector.NoSensitivityReason)</p></div>
+                                                                                                    <p>@(basis.PriorityBasis == "SAVED_FACTOR_REVIEW" ? "This gathered factor has an unresolved verification, source, conflict or outcome-link obligation. No information-value score was computed for this review; it follows the scored frontier." : basis.PriorityBasis == "REQUIRED_COVERAGE_GAP" ? "The database-configured required element has a recorded coverage gap. It retains the existing required-frontier priority, not a prediction of a ranking change." : $"This unresolved proposition retains its authoritative normalized information-value priority (ADV {a.Adv:0.00}). Decision impact {basis.DecisionRelevance:0.00}; uncertainty {basis.Uncertainty:0.00}. These are prioritization signals, not a probability or a guaranteed outcome change.")</p>
+                                                                                                    @if (!string.IsNullOrWhiteSpace(basis.Requirement)) { <h6>Requirement to address</h6><p>@basis.Requirement</p> }
+                                                                                                    @if (!string.IsNullOrWhiteSpace(basis.CurrentValue)) { <h6>Saved matter value</h6><p>@basis.CurrentValue</p> }
+                                                                                                    <p class="ov-information-status">Current state: @basis.FactStateCode � Verification: @basis.VerificationStateCode</p>
+                                                                                                    @if (basis.CandidateEffects.Count > 0)
+                                                                                                    {
+                                                                                                        <h6>Recorded effects on outcomes</h6><ul>@foreach (var effect in basis.CandidateEffects) { <li>@effect</li> }</ul>
+                                                                                                    }
+                                                                                                    else { <p>No validated candidate-specific effect is attached to this request; do not infer a change in the leader or relief from completing it.</p> }
+                                                                                                    @if (basis.SupportingEvidence.Count > 0) { <h6>Supporting accounts to check</h6><ul>@foreach (var evidence in basis.SupportingEvidence) { <li>@evidence</li> }</ul> }
+                                                                                                    @if (basis.ContradictingEvidence.Count > 0) { <div class="ov-outcome-conflicts"><h6>Conflicting accounts to reconcile</h6><ul>@foreach (var evidence in basis.ContradictingEvidence) { <li>@evidence</li> }</ul></div> }
+                                                                                                    @foreach (var source in basis.Sources)
+                                                                                                    {
+                                                                                                        <blockquote class="ov-outcome-source"><strong>@source.Label � @source.VerificationState</strong><span>@source.Reference</span>@if (!string.IsNullOrWhiteSpace(source.Excerpt)) { <p>@source.Excerpt</p> }</blockquote>
+                                                                                                    }
+                                                                                                    <div class="ov-outcome-task"><strong>Review completion standard</strong><p>Record the source, date/version and exact passage. Assess authenticity, proposition support and legal applicability separately; state whether the target is supported, contradicted or still unresolved. Receiving information does not automatically establish proof or change the ranking.</p></div>
+                                                                                                }
+                                                                                                else { <p class="ov-information-status">Saved action: detailed selection metadata was not captured for this run. Its original selection and priority are preserved.</p> }
+                                                                                                @if (!string.IsNullOrWhiteSpace(a.SelectionContext)) { <h6>Saved action context</h6><p>@a.SelectionContext</p> }
+                                                                                            </div>
+                                                                                        </details>
                                                                                     }
                                                                                 </td>
                                                                                 <td><span class="ov-impact ov-impact--@a.ImpactTone">@a.ImpactLabel</span></td>
-                                                                                <td><span class="ov-adv">ADV @a.Adv.ToString("0.00")</span></td>
+                                                                                <td><span class="ov-adv">@(a.Basis?.PriorityBasis == "SAVED_FACTOR_REVIEW" ? "Unscored" : $"ADV {a.Adv:0.00}")</span></td>
                                                                             </tr>
                                                                         }
                                                                     </tbody>
@@ -959,14 +1168,80 @@
                                                     <div class="ov-panel ov-panel--summary">
                                                         <div class="ov-panel-head">
                                                             <h5 class="ov-panel-title"><i class="bi bi-stars" aria-hidden="true"></i> Decision Brief</h5>
-                                                            @if (Owner.OvBriefIsLlmReasoned)
-                                                            {
-                                                                <span class="ov-brief-badge" title="Composed by the Candidate Landscape reasoning model during this run">
-                                                                    <i class="bi bi-cpu" aria-hidden="true"></i> Model-reasoned
-                                                                </span>
-                                                            }
                                                         </div>
-                                                        <p class="ov-summary-text">@Owner.OvExecutiveSummary</p>
+                                                        @{ var brief = Owner.OvDecisionBrief; }
+                                                        <p class="ov-brief-notice">Assessment for @ovLeader.Title. Review the underlying sources; generated analysis may include deterministic fallback and is not a verified legal conclusion.</p>
+                                                        @if (brief.Sections.Count == 0)
+                                                        {
+                                                            <p class="ov-summary-text">No detailed candidate analysis was saved for this outcome. The available run sources are listed below for review.</p>
+                                                        }
+                                                        @foreach (var section in brief.Sections)
+                                                        {
+                                                            <section class="ov-brief-section">
+                                                                <h6>@section.Title</h6>
+                                                                <p>@section.Text</p>
+                                                            </section>
+                                                        }
+                                                        <section class="ov-brief-section">
+                                                            <h6>Matter evidence and retrieved passages</h6>
+                                                            <p class="ov-brief-notice">These are run-level sources, not necessarily linked to this outcome. Verify context and authenticity before relying on them.</p>
+                                                            @if (brief.Evidence.Count == 0)
+                                                            {
+                                                                <p>No evidence passages were saved in this run.</p>
+                                                            }
+                                                            @foreach (var source in brief.Evidence)
+                                                            {
+                                                                <article class="ov-brief-source">
+                                                                    @if (source.DocumentVersionId is { } version && version != Guid.Empty)
+                                                                    {
+                                                                        <button type="button" class="ov-brief-source-link" @onclick="() => Owner.OpenDocumentPreview(version, source.Title)">@source.Title</button>
+                                                                    }
+                                                                    else if (source.Reference is not null)
+                                                                    {
+                                                                        <a href="@source.Reference" target="_blank" rel="noopener noreferrer">@source.Title</a>
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        <strong>@source.Title</strong>
+                                                                    }
+                                                                    <div class="ov-brief-source-meta">@source.Provenance</div>
+                                                                    @if (!string.IsNullOrWhiteSpace(source.Passage))
+                                                                    {
+                                                                        <blockquote>@source.Passage</blockquote>
+                                                                    }
+                                                                </article>
+                                                            }
+                                                        </section>
+                                                        <section class="ov-brief-section">
+                                                            <h6>Statutes, cases, and other legal authorities</h6>
+                                                            <p class="ov-brief-notice">Run-level retrieved sources and proposed research leads require independent verification; a citation or identity match alone does not establish governing law.</p>
+                                                            @if (brief.Authorities.Count == 0)
+                                                            {
+                                                                <p>No legal authority passages or proposed authority leads were saved in this run.</p>
+                                                            }
+                                                            @foreach (var source in brief.Authorities)
+                                                            {
+                                                                <article class="ov-brief-source">
+                                                                    @if (source.DocumentVersionId is { } version && version != Guid.Empty)
+                                                                    {
+                                                                        <button type="button" class="ov-brief-source-link" @onclick="() => Owner.OpenDocumentPreview(version, source.Title)">@source.Title</button>
+                                                                    }
+                                                                    else if (source.Reference is not null)
+                                                                    {
+                                                                        <a href="@source.Reference" target="_blank" rel="noopener noreferrer">@source.Title</a>
+                                                                    }
+                                                                    else
+                                                                    {
+                                                                        <strong>@source.Title</strong>
+                                                                    }
+                                                                    <div class="ov-brief-source-meta">@source.Provenance</div>
+                                                                    @if (!string.IsNullOrWhiteSpace(source.Passage))
+                                                                    {
+                                                                        <blockquote>@source.Passage</blockquote>
+                                                                    }
+                                                                </article>
+                                                            }
+                                                        </section>
                                                         @if (Owner.OvPrincipalDiscriminators.Count > 0)
                                                         {
                                                             <div class="ov-brief-discriminators">

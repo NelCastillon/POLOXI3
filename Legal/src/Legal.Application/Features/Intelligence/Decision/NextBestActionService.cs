@@ -36,7 +36,18 @@ public sealed record ResolutionRequirement(
     IReadOnlyList<string> ContradictingEvidence,
     decimal DecisionRelevance,
     decimal Uncertainty,
-    decimal LegalAdv);
+    decimal LegalAdv)
+{
+    public string PriorityBasis { get; init; } = "INFORMATION_VALUE";
+    public string? FactorId { get; init; }
+    public string? CurrentValue { get; init; }
+    public string? Requirement { get; init; }
+    public IReadOnlyList<string> CandidateEffects { get; init; } = [];
+    public IReadOnlyList<WideFactorReferenceDto> Sources { get; init; } = [];
+    public IReadOnlyList<string> RankingRelevance { get; init; } = [];
+    public bool HasCandidateDefeatingCondition { get; init; }
+    public string? FlipPointUnavailableReason { get; init; }
+}
 
 // A single ranked next best action. Title/Context/InformationSought are prose the UI renders directly.
 public sealed record NextBestAction(
@@ -48,7 +59,10 @@ public sealed record NextBestAction(
     IReadOnlyList<string> HierarchyPath,
     decimal Adv,
     string ImpactLabel,
-    string ImpactTone);
+    string ImpactTone)
+{
+    public ResolutionRequirement? Basis { get; init; }
+}
 
 public sealed record NextBestActionResult(
     Guid MatterId,
@@ -57,6 +71,9 @@ public sealed record NextBestActionResult(
 
 public interface INextBestActionService
 {
+    Task<NextBestActionResult> GenerateAsync(Guid tenantId, Guid matterId, Guid decisionSessionId, Guid? actorUserId, WideSearchResponse response, CancellationToken cancellationToken = default)
+        => GenerateAsync(tenantId, matterId, decisionSessionId, actorUserId, cancellationToken);
+
     Task<NextBestActionResult> GenerateAsync(
         Guid tenantId,
         Guid matterId,
@@ -97,20 +114,31 @@ public sealed class NextBestActionService(
         Guid decisionSessionId,
         Guid? actorUserId,
         CancellationToken cancellationToken = default)
+        => await GenerateCoreAsync(tenantId, matterId, decisionSessionId, actorUserId, null, cancellationToken);
+
+    public Task<NextBestActionResult> GenerateAsync(Guid tenantId, Guid matterId, Guid decisionSessionId, Guid? actorUserId, WideSearchResponse response, CancellationToken cancellationToken = default)
+        => GenerateCoreAsync(tenantId, matterId, decisionSessionId, actorUserId, response, cancellationToken);
+
+    private async Task<NextBestActionResult> GenerateCoreAsync(Guid tenantId, Guid matterId, Guid decisionSessionId, Guid? actorUserId, WideSearchResponse? response, CancellationToken cancellationToken)
     {
         try
         {
             // 1) POLOXI — reuse the authoritative VIV / ADV frontier. We never recompute these scores.
             var scored = await informationValueService.ScoreAsync(
                 tenantId, matterId, decisionSessionId, actorUserId, persist: false, cancellationToken);
-            if (scored.Propositions.Count == 0)
+            if (scored.Propositions.Count == 0 && response?.DecisionInspector?.FactorInventory is null)
                 return new NextBestActionResult(matterId, [], "No scored propositions yet.");
 
             // 2) HRR / evidence — the unresolved decision path and current evidence state for each proposition.
             var graph = await corpusRepository.GetMatterEvidenceGraphAsync(tenantId, matterId, cancellationToken);
             var evidenceById = (graph.Evidence ?? [])
                 .GroupBy(e => e.LegalEvidenceItemId)
-                .ToDictionary(g => g.Key, g => g.First().Summary);
+                .ToDictionary(g => g.Key, g =>
+                {
+                    var e=g.First();
+                    return $"{e.DocumentFileName} | document={e.LegalDocumentId} | version={e.LegalDocumentVersionId} | page={e.PageNumber?.ToString()??"not supplied"} | state={e.EvidenceStateCode} | {e.Summary}"+
+                        (string.IsNullOrWhiteSpace(e.PassageText)?string.Empty:$" | saved passage: {e.PassageText}");
+                });
             var propositionById = (graph.Propositions ?? [])
                 .GroupBy(p => p.LegalFactPropositionId)
                 .ToDictionary(g => g.Key, g => g.First());
@@ -129,11 +157,12 @@ public sealed class NextBestActionService(
                 .Where(p => IsUnresolved(p.FactStateCode))
                 .ToArray();
             var maxIv = Math.Max(0.001m,
-                unresolved.Length > 0 ? unresolved.Max(p => p.InformationValue) : scored.Propositions.Max(p => p.InformationValue));
+                unresolved.Length > 0 ? unresolved.Max(p => p.InformationValue) : scored.Propositions.Select(p => p.InformationValue).DefaultIfEmpty(0m).Max());
 
             // 4) CHR / APR — assemble ResolutionRequirements from unresolved, decision-material propositions
             //    PLUS the uncovered REQUIRED legal elements from the domain pack.
             var requirements = BuildResolutionRequirements(scored, propositionById, evidenceById, maxIv, matter, pack, graph);
+            requirements = NextInformationRequirements.Merge(requirements, response);
             if (requirements.Count == 0)
                 return new NextBestActionResult(matterId, [], "No outstanding unresolved decision-material propositions.");
 
@@ -198,7 +227,7 @@ public sealed class NextBestActionService(
                 [],
                 gap.DecisionRelevance,
                 1.0m,
-                1.0m));
+                1.0m) { PriorityBasis = "REQUIRED_COVERAGE_GAP", Requirement = gap.Description ?? gap.Name });
         }
 
         foreach (var p in scored.Propositions
@@ -384,10 +413,18 @@ public sealed class NextBestActionService(
               .Append(" | decision relevance: ").Append(r.DecisionRelevance.ToString("0.00"))
               .Append(" | uncertainty: ").AppendLine(r.Uncertainty.ToString("0.00"));
             if (r.SupportingEvidence.Count > 0)
-                sb.Append("  supporting evidence: ").AppendLine(string.Join("; ", r.SupportingEvidence.Take(3)));
+                sb.Append("  supporting evidence: ").AppendLine(string.Join("; ", r.SupportingEvidence));
             if (r.ContradictingEvidence.Count > 0)
-                sb.Append("  contradicting evidence: ").AppendLine(string.Join("; ", r.ContradictingEvidence.Take(3)));
+                sb.Append("  contradicting evidence: ").AppendLine(string.Join("; ", r.ContradictingEvidence));
+            sb.Append("  current value: ").AppendLine(r.CurrentValue);
+            sb.Append("  requirement: ").AppendLine(r.Requirement);
+            sb.Append("  candidate effects (validated links only): ").AppendLine(string.Join("; ", r.CandidateEffects));
+            sb.Append("  ranking relevance: ").AppendLine(string.Join("; ", r.RankingRelevance));
+            sb.Append("  flip calculation: ").AppendLine(r.FlipPointUnavailableReason ?? CandidateChallengeProjector.NoSensitivityReason);
+            foreach (var source in r.Sources)
+                sb.Append("  saved source: ").Append(source.Label).Append(" | ").Append(source.Reference).Append(" | ").Append(source.VerificationState).Append(" | passage: ").AppendLine(source.Excerpt);
         }
+        sb.AppendLine("Cover every unresolved target. Each request must identify the exact proposition, information missing, existing source/passage to check, conflicting account to reconcile, and recorded candidate-specific requirement it would clarify. Do not invent source identities, legal applicability or expected ranking changes. A saved-factor obligation without IV is unscored, not a guaranteed high-value request. Missing/unlinked data are not negative evidence. Preserve verification boundaries; distinguish corroboration, reconciliation, missing prerequisite and candidate-link review.");
         return sb.ToString();
     }
 
@@ -428,13 +465,17 @@ public sealed class NextBestActionService(
                 requirement.PropositionText,
                 requirement.HierarchyPath,
                 requirement.LegalAdv,
-                impactLabel,
-                impactTone));
+                requirement.PriorityBasis == "SAVED_FACTOR_REVIEW" ? "Unscored review" : impactLabel,
+                requirement.PriorityBasis == "SAVED_FACTOR_REVIEW" ? "info" : impactTone) { Basis = requirement });
         }
 
         // Rank by ADV (LegalAdv frontier) descending; present the full eligible frontier.
+        actions.AddRange(BuildDeterministicActions(requirements.Where(r => !seenPropositions.Contains(r.PropositionId)).ToArray()));
         return actions
-            .OrderByDescending(a => a.Adv)
+            .OrderBy(a => a.Basis?.PriorityBasis == "SAVED_FACTOR_REVIEW")
+            .ThenByDescending(a => a.Adv)
+            .ThenByDescending(a => a.Basis?.HasCandidateDefeatingCondition == true)
+            .ThenBy(a => a.PropositionId)
             .ToList();
     }
 
@@ -455,19 +496,25 @@ public sealed class NextBestActionService(
             actions.Add(new NextBestAction(
                 r.PropositionId,
                 r.UnresolvedQuestion,
-                informationSought,
+                $"Target: {r.PropositionText}\nInformation required: {informationSought}\nCurrent state: {r.FactStateCode}; verification: {r.VerificationStateCode}.\n" +
+                    (r.SupportingEvidence.Count > 0 ? "Existing supporting accounts to verify: " + string.Join("; ", r.SupportingEvidence) + "\n" : "") +
+                    (r.ContradictingEvidence.Count > 0 ? "Conflicting accounts to reconcile: " + string.Join("; ", r.ContradictingEvidence) + "\n" : "") +
+                    "Acceptance for review: document the source, date/version and exact passage; record whether it supports, contradicts or leaves the target unresolved. Do not treat receipt of a document as proof.",
                 r.SupportingEvidence.Count > 0 || r.ContradictingEvidence.Count > 0
                     ? $"On record: {r.SupportingEvidence.Count} supporting, {r.ContradictingEvidence.Count} contradicting item(s)."
                     : null,
                 r.PropositionText,
                 r.HierarchyPath,
                 r.LegalAdv,
-                impactLabel,
-                impactTone));
+                r.PriorityBasis == "SAVED_FACTOR_REVIEW" ? "Unscored review" : impactLabel,
+                r.PriorityBasis == "SAVED_FACTOR_REVIEW" ? "info" : impactTone) { Basis = r });
         }
 
         return actions
-            .OrderByDescending(a => a.Adv)
+            .OrderBy(a => a.Basis?.PriorityBasis == "SAVED_FACTOR_REVIEW")
+            .ThenByDescending(a => a.Adv)
+            .ThenByDescending(a => a.Basis?.HasCandidateDefeatingCondition == true)
+            .ThenBy(a => a.PropositionId)
             .ToList();
     }
 

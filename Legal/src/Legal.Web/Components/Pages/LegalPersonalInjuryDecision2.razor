@@ -1,4 +1,5 @@
 @page "/legal/personalinjury_decision2"
+@page "/legal/realproperty_decision"
 @using Legal.Application.Features.Intelligence
 @using Legal.Application.Features.Intelligence.Decision
 @using Microsoft.AspNetCore.SignalR.Client
@@ -365,7 +366,7 @@
                                     <CitationsTab Owner="this" />
                                     break;
                                             case "Run History":
-                                    <RunHistoryTab MatterId="EffectiveMatterId" OnViewCompleteRun="HandleViewCompleteRunAsync" />
+                                    <RunHistoryTab MatterId="EffectiveMatterId" DecisionPath="@CurrentDecisionPath" OnViewCompleteRun="HandleViewCompleteRunAsync" />
                                     break;
                                             case "Channel Scoring (LPI)":
                                     <ChannelScoringLpiTab Owner="this" />
@@ -471,64 +472,81 @@
 
                                                                                                                                            @if (_matter is not null && _dfiTab != "Citations")
                                                                                                           {
-                                                                                                              <div class="decision-matter-banner">
-                <i class="bi bi-file-earmark-arrow-up"></i>
-                <div class="decision-matter-banner-body">
-                    <span>Matter corpus</span>
-                    <strong>@_documents.Count document(s)</strong>
+            <section class="pid2-corpus" aria-label="Matter corpus">
+                <div class="pid2-corpus-main">
+                    <span class="pid2-corpus-icon"><i class="bi bi-folder2-open" aria-hidden="true"></i></span>
+                    <div class="pid2-corpus-copy">
+                        <span class="pid2-corpus-eyebrow">Matter corpus</span>
+                        <strong>@_documents.Count @(_documents.Count == 1 ? "document" : "documents")</strong>
+                        <span>Manage the documents available for this matter.</span>
+                    </div>
+                    <div class="pid2-corpus-actions">
+                        <label class="pid2-corpus-upload @(_uploading ? "pid2-corpus-upload--disabled" : null)">
+                            <i class="bi bi-cloud-arrow-up" aria-hidden="true"></i>
+                            <span>Add documents</span>
+                            <InputFile OnChange="UploadDocumentAsync" disabled="@_uploading" multiple aria-label="Add documents to matter corpus" />
+                        </label>
+                        <button type="button" class="pid2-corpus-media" @onclick='() => _dfiTab = "Media & Machine Evidence"' title="Open the Media & Machine Evidence workspace">
+                            <i class="bi bi-camera-reels" aria-hidden="true"></i> Media &amp; Machine Evidence
+                        </button>
+                    </div>
                 </div>
-                <InputFile OnChange="UploadDocumentAsync" disabled="@_uploading" multiple class="form-control form-control-sm ms-auto" style="max-width: 320px" />
-                <button type="button" class="um-btn um-btn-light um-btn-sm" @onclick='() => _dfiTab = "Media & Machine Evidence"' title="Open the Media & Machine Evidence workspace">
-                    <i class="bi bi-camera-reels"></i> Media &amp; Machine Evidence
-                </button>
                 @if (_uploading)
                 {
-                    <span class="decision-chip">@(_uploadTotal > 1 ? $"Scanning and extracting {_uploadIndex}/{_uploadTotal}…" : "Scanning and extracting…")</span>
+                    <div class="pid2-corpus-progress" role="status" aria-live="polite">
+                        <span class="pid2-corpus-spinner" aria-hidden="true"></span>
+                        <div class="pid2-corpus-progress-body">
+                            <div class="pid2-corpus-progress-heading">
+                                <strong>@(_uploadIndex == 0 ? "Preparing document intake" : _uploadFinished < _uploadTotal ? "Uploading and preparing documents" : "Refreshing matter documents")</strong>
+                                @if (_uploadTotal > 0)
+                                {
+                                    <span>@_uploadFinished of @_uploadTotal file requests finished</span>
+                                }
+                            </div>
+                            @if (_uploadTotal > 0)
+                            {
+                                <progress class="pid2-corpus-progress-bar" value="@_uploadFinished" max="@_uploadTotal" aria-label="File intake requests finished"></progress>
+                            }
+                            <span class="pid2-corpus-progress-note">@(_uploadFinished < _uploadTotal && !string.IsNullOrEmpty(_uploadCurrentFile) ? $"Current file: {_uploadCurrentFile}" : "Please keep this page open while intake finishes.")</span>
+                        </div>
+                    </div>
                 }
-            </div>
+            </section>
             @if (_uploadStages is not null)
             {
-                <div class="intake-pipeline" role="list" aria-label="Document intake pipeline">
-                    <span class="intake-phase-label" aria-hidden="true"><i class="bi bi-cloud-arrow-up"></i> Prepared on upload</span>
-                    @for (var i = 0; i < _uploadStages.Count; i++)
-                    {
-                        var stage = _uploadStages[i];
-                        @if (i > 0 && _uploadStages[i - 1].Segment != stage.Segment)
-                        {
-                            <i class="bi bi-chevron-double-right intake-step-arrow intake-phase-divider" aria-hidden="true"></i>
-                            <span class="intake-phase-label intake-phase-activate" aria-hidden="true"><i class="bi bi-lightning-charge"></i> Activated on answer</span>
-                        }
-                        <div class="intake-step @UploadStageCss(stage.State)" role="listitem" title="@stage.Label">
-                            <span class="intake-step-icon">
-                                <i class="bi @UploadStageIcon(stage)"></i>
-                            </span>
-                            <span class="intake-step-label">@stage.Label</span>
+                <section class="pid2-intake-progress" aria-label="Document processing status" aria-live="polite">
+                    <div class="pid2-intake-progress-heading">
+                        <span class="pid2-intake-progress-mark"><i class="bi bi-folder2-open" aria-hidden="true"></i></span>
+                        <div><strong>Document readiness</strong><span>From intake to evidence review</span></div>
+                    </div>
+                    <div class="pid2-intake-progress-phases">
+                        <div class="pid2-intake-phase">
+                            <span class="pid2-intake-phase-number">01</span>
+                            <div><strong>Document intake</strong><span>@UploadPreparationStatus</span></div>
                         </div>
-                        @if (i < _uploadStages.Count - 1 && _uploadStages[i + 1].Segment == stage.Segment)
-                        {
-                            <i class="bi bi-chevron-right intake-step-arrow" aria-hidden="true"></i>
-                        }
-                    }
-                    @if (_uploadResult != UploadResult.None)
-                    {
-                        <i class="bi bi-chevron-right intake-step-arrow" aria-hidden="true"></i>
-                        <span class="intake-result @UploadResultCss(_uploadResult)" role="status" aria-live="polite">
-                            <i class="bi @UploadResultIcon(_uploadResult)"></i>
-                            <span>@UploadResultLabel(_uploadResult)</span>
-                        </span>
-                    }
-                </div>
+                        <div class="pid2-intake-phase">
+                            <span class="pid2-intake-phase-number">02</span>
+                            <div><strong>Evidence processing</strong><span>@UploadActivationStatus</span></div>
+                        </div>
+                    </div>
+                    <p class="pid2-intake-progress-note">Evidence processing is attempted when you start an analysis. Review the Evidence tab for derived items and their verification status.</p>
+                </section>
             }
             @if (!string.IsNullOrEmpty(_uploadOutcome))
             {
-                <div class="alert @(_uploadEnriched ? "alert-success" : "alert-warning") d-flex align-items-start gap-2 mt-2" role="status">
-                    <i class="bi @(_uploadEnriched ? "bi-check-circle-fill" : "bi-exclamation-triangle-fill")"></i>
-                    <div>
-                        <strong>@(_uploadEnriched ? "Upload complete — here's what happened" : "Upload stored — but not yet in the reasoning engine")</strong>
-                        <div>@_uploadOutcome</div>
+                <section class="pid2-intake-result" data-state="@(_uploadResult == UploadResult.Warn ? "warning" : _uploadEnriched ? "success" : "info")" role="status" aria-live="polite">
+                    <div class="pid2-intake-result-icon" aria-hidden="true"><i class="bi @(_uploadResult == UploadResult.Warn ? "bi-exclamation-triangle" : _uploadEnriched ? "bi-check2-circle" : "bi-file-earmark-check")"></i></div>
+                    <div class="pid2-intake-result-content">
+                        <span class="pid2-intake-result-eyebrow">Document workspace</span>
+                        <div class="pid2-intake-result-heading">
+                            <h3>@(_uploadResult == UploadResult.Warn ? "Document intake completed with issues" : "Document intake update")</h3>
+                            <span class="pid2-intake-result-badge">@(_uploadResult == UploadResult.Warn ? "Review needed" : _uploadEnriched ? "Processing complete" : "Intake update")</span>
+                        </div>
+                        <p>@_uploadOutcome</p>
+                        <p><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> <strong>Proceed with analysis:</strong> Select <strong>Let’s Go</strong> to initiate evidence processing and the complete matter analysis. Once the run is complete, review the <strong>Evidence</strong> tab for processing results, verification status, and any items requiring attention.</p>
                     </div>
-                    <button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _uploadOutcome = null" title="Dismiss"><i class="bi bi-x-lg"></i></button>
-                </div>
+                    <button type="button" class="pid2-intake-result-dismiss" @onclick="() => _uploadOutcome = null" title="Dismiss intake update" aria-label="Dismiss intake update"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                </section>
             }
         }
 
@@ -600,9 +618,38 @@
                 </label>
                 <label class="poloxi-toggle"><input type="checkbox" @bind="_usePoloxiEngine" /><span></span><strong>POLOXI Engine</strong></label>
                 <label class="poloxi-toggle" title="Use the matter's configured Domain Pack to guide the hierarchy discovery. Off = standard behavior."><input type="checkbox" @bind="_useDomainPack" /><span></span><strong>Use Domain Pack</strong></label>
-                <button class="um-btn poloxi-launch-btn" @onclick="SearchAsync" disabled="@(_loading||string.IsNullOrWhiteSpace(_query))"><span>Let's Go</span><i class="bi bi-arrow-right-circle-fill poloxi-launch-arrow"></i></button>
+                <button class="um-btn pid2-launch-btn" @onclick="SearchAsync" disabled="@(_loading||_checkingDocuments||_uploading||string.IsNullOrWhiteSpace(_query))"><span>Let's Go</span><i class="bi bi-arrow-right-circle-fill poloxi-launch-arrow"></i></button>
             </div>
         </section>
+        }
+
+        @if (_showNoDocumentsConfirm)
+        {
+            <div class="um-modal-backdrop pid2-intake-backdrop" @onclick="() => _showNoDocumentsConfirm = false">
+                <div class="pid2-intake-dialog" role="dialog" aria-modal="true" aria-labelledby="no-documents-title" aria-describedby="no-documents-description" @onclick:stopPropagation="true">
+                    <div class="pid2-intake-header">
+                        <span class="pid2-intake-icon" aria-hidden="true">
+                            <svg viewBox="0 0 32 32" fill="none">
+                                <path d="M8.5 4.5h10l5 5v17a1 1 0 0 1-1 1h-14a1 1 0 0 1-1-1v-21a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                                <path d="M18.5 4.5v5h5M11.5 14h8M11.5 18h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                                <circle cx="23" cy="23" r="5" fill="#fff" stroke="currentColor" stroke-width="1.5" />
+                                <path d="M23 20.8v2.7m0 1.8v.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                            </svg>
+                        </span>
+                        <span class="pid2-intake-eyebrow">Evidence readiness check</span>
+                        <h3 id="no-documents-title">Your matter has no uploaded documents</h3>
+                        <p id="no-documents-description">You can run the analysis now, but this run cannot examine document passages or establish document-backed evidence.</p>
+                    </div>
+                    <div class="pid2-intake-body">
+                        <div class="pid2-intake-status"><i class="bi bi-shield-exclamation" aria-hidden="true"></i><span><strong>Document intake: 0 files</strong><small>Findings based on matter information still require independent evidence review.</small></span></div>
+                        <p>For a fuller review, upload relevant records before proceeding. Otherwise, continue with this evidence limitation in mind.</p>
+                    </div>
+                    <div class="pid2-intake-actions">
+                        <button type="button" class="um-btn um-btn-secondary" @onclick="() => _showNoDocumentsConfirm = false"><i class="bi bi-cloud-arrow-up" aria-hidden="true"></i> Upload documents first</button>
+                        <button type="button" class="um-btn um-btn-primary" @onclick="ContinueWithoutDocumentsAsync">Continue without documents <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
+                    </div>
+                </div>
+            </div>
         }
 
         @if (_loading && _dfiTab != "Citations")
@@ -2696,6 +2743,8 @@
     internal bool _uploading;
     internal int _uploadTotal;
     internal int _uploadIndex;
+    private int _uploadFinished;
+    private string? _uploadCurrentFile;
     private string? _uploadOutcome;
     private bool _uploadEnriched;
 
@@ -2738,24 +2787,23 @@
         }
     }
 
-    private static string UploadStageCss(UploadStageState state) => state switch
-    {
-        UploadStageState.Active => "is-active",
-        UploadStageState.Done => "is-done",
-        UploadStageState.Skipped => "is-skipped",
-        UploadStageState.Failed => "is-failed",
-        UploadStageState.Queued => "is-queued",
-        _ => "is-pending"
-    };
+    private string UploadPreparationStatus => _uploading
+        ? (_uploadIndex == 0 ? "Preparing intake" : _uploadFinished < _uploadTotal ? $"Preparing file {_uploadIndex} of {_uploadTotal}" : "Refreshing matter documents")
+        : _uploadResult switch
+        {
+            UploadResult.Pass => "Intake requests completed",
+            UploadResult.Warn => "Some files need attention",
+            UploadResult.Fail => "Intake needs attention",
+            _ => "No upload activity in this session"
+        };
 
-    private static string UploadStageIcon(UploadStage stage) => stage.State switch
+    private string UploadActivationStatus => _uploadStages?.FirstOrDefault(s => s.Key == "propositions")?.State switch
     {
-        UploadStageState.Done => "bi-check-circle-fill",
-        UploadStageState.Active => "bi-arrow-repeat intake-spin",
-        UploadStageState.Skipped => "bi-slash-circle",
-        UploadStageState.Failed => "bi-x-circle-fill",
-        UploadStageState.Queued => "bi-hourglass-split",
-        _ => stage.Icon
+        UploadStageState.Active => "Processing document evidence",
+        UploadStageState.Done => "Processing finished; review evidence",
+        UploadStageState.Skipped or UploadStageState.Failed => "Incomplete or unavailable; review details",
+        UploadStageState.Queued => "Pending the next analysis",
+        _ => "Status not available"
     };
 
     private void SetUploadResult(UploadResult result)
@@ -2763,30 +2811,6 @@
         _uploadResult = result;
         StateHasChanged();
     }
-
-    private static string UploadResultCss(UploadResult result) => result switch
-    {
-        UploadResult.Pass => "is-pass",
-        UploadResult.Warn => "is-warn",
-        UploadResult.Fail => "is-fail",
-        _ => string.Empty
-    };
-
-    private static string UploadResultIcon(UploadResult result) => result switch
-    {
-        UploadResult.Pass => "bi-check2-all",
-        UploadResult.Warn => "bi-exclamation-triangle-fill",
-        UploadResult.Fail => "bi-x-octagon-fill",
-        _ => "bi-dash-circle"
-    };
-
-    private static string UploadResultLabel(UploadResult result) => result switch
-    {
-        UploadResult.Pass => "Prepared — activates on Disambiguate & Answer",
-        UploadResult.Warn => "Stored — no propositions were derived yet (semantic enrichment disabled or CHAT route unavailable)",
-        UploadResult.Fail => "Failed",
-        _ => string.Empty
-    };
 
     // ── Document Intelligence workspace (matter-scoped evidence ↔ proposition graph, DB-backed) ──
     internal Legal.Application.Features.Intelligence.Decision.LegalMatterEvidenceGraphDto? _evidenceGraph;
@@ -3022,6 +3046,8 @@
             var files = args.GetMultipleFiles(maximumFileCount: 50);
             _uploadTotal = files.Count;
             _uploadIndex = 0;
+            _uploadFinished = 0;
+            _uploadCurrentFile = null;
             SetUploadStage("upload", UploadStageState.Active);
 
             // Open one upload batch for this "add evidence" action so provenance occurrences and the
@@ -3065,6 +3091,7 @@
             foreach (var file in files)
             {
                 _uploadIndex++;
+                _uploadCurrentFile = file.Name;
                 StateHasChanged();
                 try
                 {
@@ -3080,6 +3107,11 @@
                 catch (Exception ex)
                 {
                     failures.Add($"{file.Name}: {ex.Message}");
+                }
+                finally
+                {
+                    _uploadFinished++;
+                    StateHasChanged();
                 }
             }
             // The intake endpoint is synchronous and prepare-only: on a successful response the server
@@ -3116,11 +3148,11 @@
                 // Prepare-only: documents are stored and text-extracted. Atomic propositions and CDC are
                 // activated when the user clicks Disambiguate & Answer, using the answer-time model.
                 _uploadEnriched = false;
-                SetUploadResult(UploadResult.Pass);
+                SetUploadResult(failures.Count == 0 ? UploadResult.Pass : UploadResult.Warn);
                 _uploadOutcome =
-                    $"{succeeded} document(s) prepared. Each was scanned, stored, and its text extracted into passages. " +
-                    "Atomic propositions and the decision re-check (CDC) run automatically when you click Disambiguate & Answer, " +
-                    "so they enrich the corpus using the model you select for the answer. Review the Evidence Graph below after answering.";
+                    $"{succeeded} document intake request(s) completed" +
+                    (failures.Count > 0 ? $"; {failures.Count} file(s) could not be processed." : ".") +
+                    " Evidence processing is attempted when you start an analysis. Review the Evidence tab for the results and any unresolved issues.";
             }
             if (failures.Count > 0)
                 _error = $"{succeeded} uploaded, {failures.Count} failed: {string.Join("; ", failures)}";
@@ -3135,6 +3167,8 @@
             _uploading = false;
             _uploadTotal = 0;
             _uploadIndex = 0;
+            _uploadFinished = 0;
+            _uploadCurrentFile = null;
             StateHasChanged();
         }
     }
@@ -8490,7 +8524,9 @@
             return string.Join(" · ", parts);
         }
     }
-    private string DfiPracticeAreaLabel => (_matter?.PracticeAreaCode ?? "PERSONAL INJURY").Replace('_', ' ').ToUpperInvariant();
+    private string DfiPracticeAreaLabel => (_matter?.MatterTypeCode ?? _matter?.PracticeAreaCode ?? (IsRealPropertyRoute ? "REAL_PROPERTY" : "PERSONAL_INJURY")).Replace('_', ' ').ToUpperInvariant();
+    private bool IsRealPropertyRoute => Navigation.ToAbsoluteUri(Navigation.Uri).AbsolutePath.Equals("/legal/realproperty_decision",StringComparison.OrdinalIgnoreCase);
+    private string CurrentDecisionPath => IsRealPropertyRoute ? "/legal/realproperty_decision" : "/legal/personalinjury_decision2";
     internal string? DfiJurisdictionTag
     {
         get
@@ -9038,7 +9074,7 @@
                     vulns,
                     c.EstimatedResolutionLabel,
                     c.EstimatedCostBand,
-                    c.BranchScores.Take(8).ToArray())
+                    c.BranchScores.ToArray())
                     { Narrative = OvNarrativeFor(c.DisplayName), FullNarrative = OvFullNarrativeFor(c.DisplayName), EvidenceCoverage = c.EvidenceCoverage, EvidenceConfidence = c.EvidenceConfidence, ScoreMargin = top.Count > 1 ? c.CompositeScore - top[1 - i].CompositeScore : null, MappedOutcomes = OvMappedOutcomesFor(c.DisplayName), Lifecycle = OvLifecycleFor(c.DisplayName, OvAssessmentStateFor(c, i == 0 && hasCredibleSupport)), DependencyInventoryAvailable = sum is not null && total > 0 });
             }
             return outcomes;
@@ -9046,6 +9082,28 @@
     }
 
     // Union of branch dimensions across the compared outcomes, used as the radar/table axes.
+    internal CompetingOutcomeComparison? OvComparisonFor(string title)
+    {
+        if (_response is null || !OvCompetitionValid) return null;
+        var comparisons = _response.CompetingOutcomeComparisons ?? CompetingOutcomeComparisonProjector.Project(_response);
+        return comparisons.FirstOrDefault(c => string.Equals(c.CandidateName, title, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal IReadOnlyList<CompetingOutcomeFactorComparison> OvLeaderFactorsFor(string title)
+    {
+        if (_response is null || !OvCompetitionValid) return [];
+        var matches = _response.Candidates.Where(c => string.Equals(c.DisplayName, title, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length != 1) return [];
+        return CompetingOutcomeComparisonProjector.ProjectCandidate(matches[0], _response.Candidates, _response.DecisionInspector?.FactorInventory);
+    }
+
+    internal CandidateChallengeAssessment? OvChallengeFor(string title)
+    {
+        if (_response is null) return null;
+        var matches = _response.Candidates.Where(c => string.Equals(c.DisplayName, title, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return matches.Length == 1 ? CandidateChallengeProjector.Project(matches[0], _response.Candidates, _response.DecisionInspector?.FactorInventory) : null;
+    }
+
     internal IReadOnlyList<string> OvComparisonDimensions =>
         OvOutcomes.SelectMany(o => o.BranchScores.Select(b => b.BranchDisplayName))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -9206,7 +9264,12 @@
     // Next best actions: decision-directed actions composed server-side (NextBestActionService). POLOXI
     // selects the unresolved high-value propositions, the Domain Pack supplies domain-appropriate actions,
     // and a deterministic eligibility gate selects the winners. Presentation-only — no scoring happens here.
-    internal sealed record OvAction(string Title, string? Context, decimal Adv, string ImpactLabel, string ImpactTone, IReadOnlyList<string> HierarchyPath);
+    internal sealed record OvAction(string Title, string? Context, decimal Adv, string ImpactLabel, string ImpactTone, IReadOnlyList<string> HierarchyPath)
+    {
+        public string? TargetProposition { get; init; }
+        public string? SelectionContext { get; init; }
+        public ResolutionRequirement? Basis { get; init; }
+    }
     internal IReadOnlyList<OvAction> OvNextBestActions
     {
         get
@@ -9220,7 +9283,7 @@
                     a.Adv,
                     a.ImpactLabel,
                     a.ImpactTone,
-                    a.HierarchyPath ?? []))
+                    a.HierarchyPath ?? []) { TargetProposition = a.TargetProposition, SelectionContext = a.Context, Basis = a.Basis })
                 .ToList();
         }
     }
@@ -9421,11 +9484,9 @@
         }
     }
 
-    // True when the brief is rendering the live LLM-composed landscape reasoning (vs. the deterministic
-    // fallback). Lets the UI badge the brief as model-reasoned when real prose is present.
-    internal bool OvBriefIsLlmReasoned =>
-        !string.IsNullOrWhiteSpace(_response?.CandidateLandscape?.ExecutiveSynthesis)
-        || !string.IsNullOrWhiteSpace(OvCandidateMatch(OvOutcomes.FirstOrDefault()?.Title ?? string.Empty)?.OverviewNarrative);
+    internal DecisionBriefProjection OvDecisionBrief => DecisionBriefProjector.Project(
+        OvCandidateMatch(OvOutcomes.FirstOrDefault()?.Title ?? string.Empty),
+        _response?.Evidence ?? [], _response?.ExternalKnowledge ?? [], _response?.ProposedLegalAuthorities ?? []);
 
     // The LLM composer's principal discriminators — the few questions/dimensions that actually separate the
     // competing outcomes. Rendered as reasoned chips beneath the brief. Empty when the landscape is absent.
@@ -9438,16 +9499,18 @@
     // actually measure (operative claims, motion evidence, authoritative legal support, candidate
     // dependencies) and whether it is Established or still Unresolved, with the grounding count.
     internal sealed record OvBriefDisclosure(string Icon, string Title, string Status, string StatusTone, string Detail);
+    internal MatterIntegrityAssessment? OvMatterIntegrity => _response?.MatterIntegrity;
+    internal DomainPackConceptCoverage? OvDomainPackConceptCoverage => _response?.DomainPackConceptCoverage;
 
     // True only when every gating category is satisfied; otherwise the section openly states the decision
     // is not yet attorney-ready. Mirrors the authoritative DfiDecisionReady / DfiReviewRequired predicate.
     internal bool OvAttorneyReady =>
         DfiDecisionReady
         && OvConfidenceValue >= 0.6m
-        && OvAttorneyReadyDisclosures.All(d => d.StatusTone == "ok");
+        && OvAttorneyReadyDisclosures.Where(d => d.Title != "Matter integrity").All(d => d.StatusTone == "ok");
 
     internal string OvAttorneyReadyHeadline => OvAttorneyReady
-        ? "Attorney-ready: every gating condition is satisfied for this snapshot."
+        ? "Existing decision gates are satisfied; the partial matter-integrity assessment still requires attorney review."
         : "Not yet attorney-ready — this is a provisional working decision. Operative claims, motion evidence, authoritative legal support and candidate dependencies remain unresolved below.";
 
     internal IReadOnlyList<OvBriefDisclosure> OvAttorneyReadyDisclosures
@@ -9503,6 +9566,7 @@
 
             return
             [
+                new("bi-shield-exclamation", "Matter integrity", "Review required", "warn", OvMatterIntegrity is null ? "No matter-integrity assessment was saved with this run." : $"Assessment status: {OvMatterIntegrity.Status}. The current checks do not cover every legal or factual prerequisite."),
                 new("bi-journal-text", "Operative claims", claimsResolved ? "Established" : "Unresolved", claimsResolved ? "ok" : "warn", claimsDetail),
                 new("bi-folder-check", "Motion evidence", evidenceResolved ? "Admitted" : "Unresolved", evidenceResolved ? "ok" : "warn", evidenceDetail),
                 new("bi-bank", "Authoritative legal support", authorityResolved ? "Verified" : "Unresolved", authorityResolved ? "ok" : "warn", authorityDetail),
@@ -9935,7 +9999,10 @@
     private bool DfiDecisionReady =>
         _response is not null && TotalEvidenceCount > 0 && !DfiReviewRequired;
 
-    internal bool DfiReviewRequired => _response is null || TotalEvidenceCount == 0 || _response.StatusCode == "USER_CLARIFICATION_REQUIRED" || !DfiDecisionContractComplete || !DfiCoreEvaluationReady;
+    private bool DfiMatterIntegrityReviewRequired => _response is not null &&
+        (_response.MatterIntegrity?.RequiresReview ?? (_response.MatterContext is not null || EffectiveMatterId is { } matterId && matterId != Guid.Empty));
+    internal bool DfiReviewRequired => _response is null || TotalEvidenceCount == 0 || _response.StatusCode == "USER_CLARIFICATION_REQUIRED" || !DfiDecisionContractComplete || !DfiCoreEvaluationReady || DfiMatterIntegrityReviewRequired || _response.PropositionProvenancePersistenceFailed == true;
+    internal bool OvProvenancePersistenceFailed => _response?.PropositionProvenancePersistenceFailed == true;
     internal bool DfiShowIntegrityAlert => _response is not null && TotalEvidenceCount == 0;
     private string DfiIntegrityMessage =>
         "Candidate dependencies require validation. No independently verified evidence was admitted in the referenced execution.";
@@ -9947,6 +10014,8 @@
             if (_response is null) return "Not established";
             if (_response.StatusCode == "USER_CLARIFICATION_REQUIRED") return "Clarification needed";
             if (TotalEvidenceCount == 0) return "Not established";
+            if (_response.PropositionProvenancePersistenceFailed == true) return "Provisional";
+            if (DfiMatterIntegrityReviewRequired) return "Provisional";
             return (_response.DecisionConfidence ?? _response.FinalConfidence) >= 0.6m ? "Established" : "Provisional";
         }
     }
@@ -10445,6 +10514,8 @@
     {
         _savedRunError = null;
         _savedRun = null;
+        _response = null;
+        _nextBestActions = null;
         _loadedRunId = savedRunId;
         try
         {
@@ -10520,7 +10591,7 @@
             // identical URL is a harmless no-op; a changed URL re-enters OnParametersSetAsync which repeats
             // the same switch safely.
             if (EffectiveMatterId is { } matterId && matterId != Guid.Empty)
-                Navigation.NavigateTo($"/legal/personalinjury_decision2?matterId={matterId}&runId={runId}&readonly=1");
+                Navigation.NavigateTo($"{CurrentDecisionPath}?matterId={matterId}&runId={runId}&readonly=1");
         }
         finally
         {
@@ -10531,7 +10602,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        Breadcrumbs.SetCrumbs(new("Home", "/"), new("Intelligence", "/intelligence"), new("Personal Injury Decision 2", "/legal/personalinjury_decision2"));
+        Breadcrumbs.SetCrumbs(new("Home", "/"), new("Intelligence", "/intelligence"), new(IsRealPropertyRoute ? "Real Property Decision" : "Personal Injury Decision 2", CurrentDecisionPath));
 
         // Honor a deep-linked starting tab (?tab=) when it matches a known cockpit tab.
         if (!string.IsNullOrWhiteSpace(InitialTab))
@@ -10904,7 +10975,50 @@
         await SearchAsync();
     }
 
+    private bool _showNoDocumentsConfirm;
+    private bool _checkingDocuments;
+
     private async Task SearchAsync()
+    {
+        if (_loading || _checkingDocuments || _showNoDocumentsConfirm || string.IsNullOrWhiteSpace(_query) || _query.Trim().Length < 2) return;
+        if (_query.Trim().Length > 4000) { _error = "Your question is too long (maximum 4000 characters). Please shorten it and try again."; return; }
+        if (_uploading) { _error = "Wait for the document upload to finish before starting the analysis."; return; }
+
+        if (EffectiveMatterId is { } matterId && matterId != Guid.Empty)
+        {
+            _checkingDocuments = true;
+            try
+            {
+                _documents = await Api.GetLegalMatterDocumentsAsync(matterId);
+                if (_documents.Count == 0)
+                {
+                    _error = null;
+                    _showNoDocumentsConfirm = true;
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                _error = $"Unable to verify the matter document intake: {ex.Message}. Please try again before starting the analysis.";
+                return;
+            }
+            finally
+            {
+                _checkingDocuments = false;
+            }
+        }
+
+        await ExecuteSearchAsync();
+    }
+
+    private async Task ContinueWithoutDocumentsAsync()
+    {
+        if (!_showNoDocumentsConfirm || _loading || _uploading) return;
+        _showNoDocumentsConfirm = false;
+        await ExecuteSearchAsync();
+    }
+
+    private async Task ExecuteSearchAsync()
     {
         if (string.IsNullOrWhiteSpace(_query) || _query.Trim().Length < 2) return;
         // Query is capped at 4000 chars server-side (WideSearchRequest.Query / Legal_WideExecution.QueryText).
@@ -11079,7 +11193,14 @@
 
             await LoadEvidenceGraphAsync();
             var final = await Api.GetLegalMatterCorpusStatusAsync(matterId, _searchCancellation?.Token ?? default);
-            if (final is null || final.PendingVersions <= 0)
+            if (final is null)
+            {
+                SetUploadStage("propositions", UploadStageState.Skipped);
+                SetUploadStage("cdc", UploadStageState.Skipped);
+                _activationFailed = true;
+                _activationNotice = "Document processing status could not be verified. Review the Evidence tab and retry if needed.";
+            }
+            else if (final.PendingVersions <= 0)
             {
                 SetUploadStage("propositions", UploadStageState.Done);
                 SetUploadStage("cdc", UploadStageState.Done);
@@ -11124,7 +11245,8 @@
         }
         catch (OperationCanceledException)
         {
-            // Answer was cancelled during activation — leave stage state as-is.
+            SetUploadStage("propositions", UploadStageState.Skipped);
+            SetUploadStage("cdc", UploadStageState.Skipped);
         }
         catch (Exception ex)
         {

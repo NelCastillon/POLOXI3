@@ -80,58 +80,32 @@ public partial class LegalPersonalInjuryDecision2
     internal static string OvCitationSearchUrl(string authorityName)
         => $"https://www.google.com/search?q={Uri.EscapeDataString(authorityName)}";
 
-    // Matches the run's proposed legal authorities to a single candidate by checking whether the authority
-    // name (or its distinctive tokens) genuinely appears in that candidate's narrative / full analysis /
-    // branch / detail text. Pure projection over persisted values — empty when nothing matches, never
-    // fabricated and never duplicated.
+    private IReadOnlyList<(WideCandidateFactorRelationDto Relation, WideFactorDto Factor)> OvFactorEdges(string title)
+    {
+        var factors = DfiFactors.ToDictionary(f => f.FactorId, StringComparer.OrdinalIgnoreCase);
+        return DfiRelations.Where(r => string.Equals(r.CandidateTitle, title, StringComparison.OrdinalIgnoreCase)
+                && r.IsValidatedRelation && factors.ContainsKey(r.FactorId))
+            .Select(r => (r, factors[r.FactorId])).ToArray();
+    }
+
+    // Only the saved candidate→factor→authority graph can associate an authority with an outcome.
+    // A name in narrative text alone is not a verified legal application.
     private IReadOnlyList<OvCitation> OvCitationsForCandidate(OvOutcome o)
     {
         var authorities = DaAuthorities;
         if (authorities.Count == 0) return [];
-
-        // Assemble the candidate-specific text corpus from persisted values only.
-        var corpus = new System.Text.StringBuilder();
-        void AddText(string? text) { if (!string.IsNullOrWhiteSpace(text)) corpus.Append(' ').Append(text); }
-        AddText(o.Title);
-        AddText(o.Detail);
-        AddText(o.CardText);
-        AddText(o.Narrative);
-        foreach (var seg in o.FullNarrative)
-        {
-            AddText(seg.Label);
-            AddText(seg.Text);
-        }
-        foreach (var b in o.BranchScores)
-            AddText(b.BranchDisplayName);
-
-        var haystack = corpus.ToString();
-        if (string.IsNullOrWhiteSpace(haystack)) return [];
-
         var matched = new List<OvCitation>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var a in authorities)
+        foreach (var (_, factor) in OvFactorEdges(o.Title))
         {
-            if (string.IsNullOrWhiteSpace(a.Name) || !seen.Add(a.Name)) continue;
-            if (!OvAuthorityAppearsInText(a.Name, haystack)) continue;
-            matched.Add(new OvCitation(a.Name, a.Kind, a.VerificationStatus, OvCitationSearchUrl(a.Name)));
+            foreach (var reference in factor.References.Where(r => string.Equals(r.KindCode, "LEGAL_AUTHORITY", StringComparison.OrdinalIgnoreCase)))
+            {
+                var authority = authorities.FirstOrDefault(a => string.Equals(a.Name, reference.Label, StringComparison.OrdinalIgnoreCase));
+                if (authority is null || !seen.Add(authority.Name)) continue;
+                matched.Add(new OvCitation(authority.Name, authority.Kind, authority.VerificationStatus, OvCitationSearchUrl(authority.Name)));
+            }
         }
         return matched;
-    }
-
-    // True when an authority name genuinely appears in the candidate text: either the full name is present,
-    // or every distinctive token (length >= 4, numbers kept) of the authority appears. This avoids matching
-    // on common filler words while remaining resilient to citation punctuation differences.
-    private static bool OvAuthorityAppearsInText(string authorityName, string haystack)
-    {
-        if (haystack.Contains(authorityName, StringComparison.OrdinalIgnoreCase)) return true;
-
-        var tokens = authorityName
-            .Split([' ', ',', '.', ';', ':', '(', ')', '§', '-', '/', '\t', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries)
-            .Where(t => t.Length >= 4 || t.Any(char.IsDigit))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (tokens.Length == 0) return false;
-        return tokens.All(t => haystack.Contains(t, StringComparison.OrdinalIgnoreCase));
     }
 
     // The assembled candidate assessment across EVERY relevant L1→Ln branch, one row per decision candidate.
@@ -396,7 +370,7 @@ public partial class LegalPersonalInjuryDecision2
                     : "Proposed outcome";
                 var scopeTone = competitionValid ? (o.IsLeader ? "ok" : "info") : "muted";
 
-                var synthesis = BuildCandidateSynthesis(o, competitionValid, supporting.Count, opposing.Count, questions.Count);
+                var synthesis = BuildCandidateSynthesis(o, competitionValid, questions.Count);
 
                 var citations = OvCitationsForCandidate(o);
 
@@ -422,18 +396,25 @@ public partial class LegalPersonalInjuryDecision2
     }
 
     // Readable, grounded synthesis sentence for one candidate — built only from persisted run values.
-    private string BuildCandidateSynthesis(OvOutcome o, bool competitionValid, int supportingCount, int opposingCount, int questionCount)
+    private string BuildCandidateSynthesis(OvOutcome o, bool competitionValid, int questionCount)
     {
-        if (!string.IsNullOrWhiteSpace(o.Narrative))
-            return o.Narrative!;
-
         var lead = competitionValid
-            ? (o.IsLeader ? "leads the field" : "competes")
-            : "is proposed";
-        var supportText = competitionValid ? $" with outcome score {o.ScorePct}/100" : string.Empty;
-        return $"{o.Title} {lead}{supportText} with {o.ViabilityLabel.ToLowerInvariant()}. "
-            + $"{supportingCount} supporting condition(s), {opposingCount} opposing condition(s), "
-            + $"and {questionCount} unresolved question(s) across all relevant branches.";
+            ? (o.IsLeader ? "leads the scored comparison" : "remains a competing pathway")
+            : "is a proposed pathway, not a scored determination";
+        var edges = OvFactorEdges(o.Title);
+        var grounded = edges.Where(e => e.Relation.RelationType is "SUPPORTS" or "REQUIRED"
+                && e.Factor.CountsTowardEvidenceScore && e.Factor.BindingAdmissibility == "ADMITTED"
+                && e.Factor.VerificationStatus == "VERIFIED").ToArray();
+        var gaps = edges.Count(e => e.Relation.IsRequired &&
+            (e.Factor.VerificationStatus != "VERIFIED" || e.Factor.BindingAdmissibility != "ADMITTED"));
+        var contrary = edges.Count(e => e.Relation.RelationType == "DEFEATS" || e.Factor.Contradictions.Count > 0);
+        var authorityCount = OvCitationsForCandidate(o).Count;
+        var score = competitionValid ? $" Score {o.ScorePct}/100 is a ranking heuristic, not a probability; evidence confidence {o.EvidenceConfidencePct}%." : string.Empty;
+        var proof = edges.Count == 0
+            ? " No validated candidate-to-factor source graph is available for this outcome."
+            : $" {grounded.Length} verified admitted factor link(s), {gaps} required proof gap(s), and {contrary} contrary or conflicted relation(s) are recorded.";
+        return $"{o.Title} {lead}.{score}{proof} {authorityCount} related statutory/case authority reference(s) are attached through factors; relevance alone does not establish legal application. "
+            + $"{questionCount} decision-material question(s) remain. Attorney review is required.";
     }
 
     // Resolve this candidate's required-dependency summary by title (candidate identity — never an L1 node).
@@ -441,44 +422,24 @@ public partial class LegalPersonalInjuryDecision2
         DfiCandidateDependencySummaries.FirstOrDefault(s =>
             string.Equals(s.CandidateTitle, title, StringComparison.OrdinalIgnoreCase));
 
-    // Gathers THIS candidate's proof layer for the "Evidence and sources" facet: the Factor Inventory rows
-    // whose candidate mapping is this candidate (or shared "All outcomes") plus the admitted document /
-    // legal-authority sources. Read-only projection over the restored run — never fabricates evidence; an
-    // empty list renders as the honest UNVERIFIED empty-state summary.
+    // Trace saved candidate→factor→source edges without attributing shared references to every outcome.
     private IReadOnlyList<string> OvEvidenceAndFactorsFor(string title)
     {
         var items = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1) Factor Inventory rows mapped to this candidate (or shared across all outcomes).
-        foreach (var f in DfiFactors)
+        // Join only validated candidate-specific factor edges; shared sources are not automatically
+        // evidence for every competing outcome.
+        foreach (var (relation, f) in OvFactorEdges(title))
         {
-            var cand = DfiFactorCandidate(f);
-            var sharedOrMine = string.Equals(cand, title, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(cand, "All outcomes", StringComparison.OrdinalIgnoreCase);
-            if (!sharedOrMine) continue;
-
-            var relation = DfiFactorRelation(f);
-            var label = $"{f.FactorName} · {f.NodeKind} · {relation} · {f.Availability}/{f.VerificationStatus}";
+            var label = $"{f.FactorName} · {relation.RelationType} · {f.EvidenceAdmissionState}/{f.VerificationStatus}";
             if (seen.Add(label))
                 items.Add(label);
-            if (items.Count >= 8) break;
-        }
-
-        // 2) Admitted document / legal-authority sources (same admitted set the Evidence panel shows).
-        var retrieved = (_response?.ExternalKnowledge ?? (IReadOnlyCollection<WideExternalKnowledgeSnippet>)Array.Empty<WideExternalKnowledgeSnippet>())
-            .Where(DfiIsAdmitted)
-            .GroupBy(DfiSourceKey)
-            .Select(g => g.OrderByDescending(s => s.PropositionSupportScore).ThenByDescending(s => s.Score).First())
-            .OrderByDescending(s => s.PropositionSupportScore)
-            .Take(6);
-        foreach (var snip in retrieved)
-        {
-            var titleText = string.IsNullOrWhiteSpace(snip.Title) ? (snip.Url ?? "(untitled source)") : snip.Title;
-            var kind = string.IsNullOrWhiteSpace(snip.AuthorityKind) ? "Admitted" : snip.AuthorityKind;
-            var label = $"{titleText} · {kind} · support {snip.PropositionSupportScore:P0}";
-            if (seen.Add(label))
-                items.Add(label);
+            foreach (var reference in f.References)
+            {
+                var source = $"{f.FactorName} → {reference.Label} · {reference.KindCode} · {reference.VerificationState}";
+                if (seen.Add(source)) items.Add(source);
+            }
         }
 
         return items;

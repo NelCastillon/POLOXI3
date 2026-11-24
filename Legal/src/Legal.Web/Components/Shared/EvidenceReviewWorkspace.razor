@@ -1,0 +1,190 @@
+@using Legal.Application.Features.Intelligence.Decision
+
+<section class="ew-workspace" aria-label="Evidence review workspace">
+    <header class="ew-header"><div><span class="ew-eyebrow">Judz · Record intelligence</span><h3>Evidence workspace</h3><p>What the record shows. What cuts against it. What remains to be proved.</p></div><button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise"></i> Refresh</button></header>
+    <p class="ew-boundary"><i class="bi bi-shield-check"></i> Human review is advisory. Source authentication, evidence admission and POLOXI scoring remain separate.</p>
+    @if (_data is not null)
+    {
+        <div class="pc-kpi-strip">
+            @foreach (var filter in Options("FILTER"))
+            {
+                <button type="button" class="pc-kpi-card @(_filter == filter.Code ? "pc-kpi-card--active" : null)" title="@filter.Description" @onclick="() => SetFilterAsync(filter.Code)"><i class="bi @filter.Icon"></i><strong>@Count(filter.Code)</strong><span>@filter.Name</span></button>
+            }
+        </div>
+        <div class="ew-search">
+            <input class="form-control" aria-label="Search evidence or ask a record question" maxlength="500" placeholder="Search source text, names, notes, Bates or ask a record question…" @bind="_search" @bind:event="oninput" />
+            <button type="button" class="um-btn um-btn-primary" @onclick="() => SearchAsync()" disabled="@_busy"><i class="bi bi-search"></i> Search record</button>
+            <select class="form-select" aria-label="Saved evidence views" @onchange="RestoreViewAsync"><option value="">Saved views</option>@foreach (var saved in _data.SavedViews) { <option value="@saved.SavedViewId">@saved.Name</option> }</select>
+            <button type="button" class="um-btn um-btn-ghost" @onclick="OpenView"><i class="bi bi-bookmark-plus"></i> Save view</button>
+        </div>
+    }
+    @if (_loadError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+    @if (_message is not null) { <div class="um-toast um-toast-danger" role="status">@_message</div> }
+    @if (_data is null)
+    {
+        <div class="ew-empty">@(_busy ? "Loading authoritative evidence…" : "The evidence workspace is unavailable. Run evidence and existing traceability remain below.")</div>
+    }
+    else
+    {
+        <nav class="ew-views" aria-label="Evidence views">@foreach (var view in Options("VIEW")) { <button type="button" class="@(_view == view.Code ? "is-active" : null)" title="@view.Description" @onclick="() => SetViewAsync(view.Code)"><i class="bi @view.Icon"></i> @view.Name</button> }</nav>
+        <details class="ew-intake"><summary><i class="bi bi-stars"></i> Analyze selected evidence · @_analysisPassages.Count passages</summary>
+            <p class="ew-hint">Select exact passages from the source pane. AI analysis is advisory, costs a configured model call only when requested, and never admits evidence or changes scoring.</p>
+            <label>Question<textarea class="form-control" maxlength="2000" @bind="_question" aria-label="Evidence analysis question"></textarea></label>
+            <button type="button" class="um-btn um-btn-primary" disabled="@(_busy || _analysisPassages.Count == 0 || string.IsNullOrWhiteSpace(_question))" @onclick="AnalyzeAsync">Analyze selected sources</button>
+            @if (_analysis is not null)
+            {
+                @foreach (var claim in _analysis.Claims)
+                {
+                    <article class="ew-issue"><p>@claim.Analysis</p>@foreach (var citation in claim.Citations)
+                    {
+                        var source = _analysis.Sources.Single(s => s.PassageId == citation.PassageId);
+                        <button type="button" class="ew-edge" @onclick="() => OpenAnalysisSourceAsync(source)"><strong>@source.FileName @(source.PageNumber is { } page ? $"· PDF p. {page}" : "· page not recorded")</strong><blockquote>@citation.Quote</blockquote></button>
+                    }</article>
+                }
+                <h5>Attorney review questions</h5>@foreach (var question in _analysis.ReviewQuestions) { <p>@question</p> }
+                <small>Analysis scope: @_analysis.Sources.Count selected passages · @_analysis.CorrelationId. Exact quotation checks do not prove semantic support or authenticity.</small>
+            }
+        </details>
+        <EvidenceMediaTimeline MatterId="MatterId" Options="_data.Options" />
+        <details class="ew-intake"><summary><i class="bi bi-cloud-arrow-up"></i> Add original records</summary><div class="ew-upload-fields"><label>Collection source<select class="form-select" @bind="_sourceType">@foreach (var option in Options("SOURCE_TYPE")) { <option value="@option.Code">@option.Name</option> }</select></label><label>Custodian<input class="form-control" @bind="_custodian" maxlength="300" /></label><label>Production reference<input class="form-control" @bind="_production" maxlength="160" /></label><label>Bates start<input class="form-control" @bind="_batesStart" maxlength="120" /></label><label>Bates end<input class="form-control" @bind="_batesEnd" maxlength="120" /></label><InputFile OnChange="UploadAsync" multiple disabled="@_busy" aria-label="Upload original evidence files" /></div><small>Originals enter the existing secure intake pipeline. Upload does not establish admissibility.</small></details>
+        @if (_results is not null)
+        {
+            <section class="ew-results"><h4>@_results.TotalCount passage matches · @_results.DocumentScopeCount selected sources</h4><p>Deterministic record search, not a generated legal answer. Attorney-note matches are labeled separately; no inference is substituted for source text.</p>@foreach (var hit in _results.Hits) { <button type="button" class="ew-hit" @onclick="() => OpenHitAsync(hit)"><span>@hit.MatchKind · @hit.FileName @(hit.PageNumber is { } page ? $"· PDF p. {page}" : "· page not recorded")</span><p>@hit.PassageText</p></button> }<div class="ew-actions"><button type="button" class="um-btn um-btn-ghost" disabled="@(_results.PageNumber <= 1 || _busy)" @onclick="() => SearchAsync(_results.PageNumber - 1)">Previous</button><span>Page @_results.PageNumber</span><button type="button" class="um-btn um-btn-ghost" disabled="@((long)_results.PageNumber * _results.PageSize >= _results.TotalCount || _busy)" @onclick="() => SearchAsync(_results.PageNumber + 1)">Next</button></div></section>
+        }
+        <nav class="ew-mobile-tabs" aria-label="Evidence panes"><button type="button" @onclick='() => _mobilePane = "list"'>Records</button><button type="button" @onclick='() => _mobilePane = "source"'>Source</button><button type="button" @onclick='() => _mobilePane = "details"'>Details</button></nav>
+        <div class="ew-panes" data-mobile-pane="@_mobilePane">
+            <aside class="ew-list">
+                @if (_view is "ISSUE" or "CONFLICT")
+                {
+                    <h4>@(_view == "CONFLICT" ? "Conflicts & proof gaps" : "Proof by issue")</h4><p class="ew-hint">Affirmative contrary evidence is not missing proof. A human review link does not replace the corpus support graph.</p>
+                    @foreach (var issue in Issues)
+                    {
+                        <article class="ew-issue"><button type="button" class="ew-record @(_issue?.LegalFactPropositionId == issue.LegalFactPropositionId ? "is-active" : null)" @onclick="() => _issue = issue"><strong>@issue.PropositionText</strong><span>@issue.FactStateCode · @issue.PropositionKindCode · @(issue.IsDecisionAuthoritative ? "decision-authoritative" : "issue-only")</span></button>
+                            @if (IsConflict(issue)) { <span class="ew-tag ew-tag--danger">Material contrary evidence</span> } @if (IsGap(issue)) { <span class="ew-tag">Proof gap / follow-up</span> }
+                            @foreach (var support in issue.Support)
+                            {
+                                var evidence = _data.Graph.Evidence.FirstOrDefault(e => e.LegalEvidenceItemId == support.LegalEvidenceItemId);
+                                @if (evidence is not null) { <button type="button" class="ew-edge" @onclick="async () => { _issue = issue; await SelectEvidenceAsync(evidence); }"><strong>@support.RelationshipTypeCode</strong><span>@evidence.DocumentFileName @(evidence.PageNumber is { } pg ? $"· PDF p. {pg}" : "")</span><p>@evidence.Summary</p></button> }
+                            }
+                            @foreach (var link in _data.PassageReviews.Where(r => r.Review.LegalFactPropositionId == issue.LegalFactPropositionId)) { <button type="button" class="ew-edge" @onclick="async () => { _issue = issue; await SelectReviewAsync(link); }"><strong>Human link · @Label("RELATIONSHIP", link.Review.RelationshipCode)</strong><span>@Label("LINK_REVIEW", link.Review.ReviewCode) · @link.FileName</span><p>@link.Review.QuotedText</p></button> }
+                            <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenTask(issue: issue)"><i class="bi bi-list-task"></i> Assign proof follow-up</button>
+                        </article>
+                    }
+                    @foreach (var link in _data.PassageReviews.Where(r => r.Review.LegalFactPropositionId is null && (r.Review.IsMaterial || !string.IsNullOrWhiteSpace(r.Review.ProofGap)))) { <button type="button" class="ew-record" @onclick="() => SelectReviewAsync(link)"><strong>@link.FileName</strong><span>@link.Review.ProofGap</span><span>@link.Review.Assessment</span></button> }
+                }
+                else if (_view == "CHRONOLOGY")
+                {
+                    <h4>Source-linked chronology</h4><p class="ew-hint">Event dates and document dates are not interchangeable.</p>
+                    @foreach (var item in _data.Events.Where(e => Matches(e.Title + " " + e.Accounts)))
+                    {
+                        var link = _data.PassageReviews.FirstOrDefault(r => r.PassageReviewId == item.PassageReviewId);
+                        <button type="button" class="ew-record" @onclick="async () => { if (link is not null) await SelectReviewAsync(link); }"><time>@item.EventDateUtc.ToString("yyyy-MM-dd HH:mm") UTC</time><strong>@item.Title</strong><span>Document date: @(item.DocumentDateUtc?.ToString("yyyy-MM-dd") ?? "not recorded")</span>@if (item.IsDateDisputed) { <span class="ew-tag ew-tag--danger">Date disputed</span> }<p>@item.Accounts</p><span>@link?.FileName</span></button>
+                    }
+                    @if (_data.Events.Count == 0) { <div class="ew-empty">No reviewed source-linked events. Select an excerpt review and add an event with its actual date.</div> }
+                }
+                else if (_view == "PACKET")
+                {
+                    <h4>Exhibits & work product</h4><button type="button" class="um-btn um-btn-primary" @onclick="OpenPacket"><i class="bi bi-plus-lg"></i> New reviewed packet</button>
+                    @foreach (var packet in _data.Packets) { <button type="button" class="ew-record @(packet.PacketId == _packetId ? "is-active" : null)" @onclick="() => { _packetId = packet.PacketId; _preview = null; }"><strong>@packet.Title</strong><span>@Label("PACKET_TYPE", packet.PacketTypeCode) · @packet.Items.Count excerpts</span><span>@packet.SubjectName</span></button> }
+                    @if (Packet is not null)
+                    {
+                        <div class="ew-actions"><button type="button" class="um-btn um-btn-ghost" @onclick="PreviewAsync" disabled="@_busy">Exact preview</button><button type="button" class="um-btn um-btn-primary" @onclick="ExportAsync" disabled="@_busy">Export / drafting handoff</button></div>
+                        @foreach (var item in Packet.Items.OrderBy(i => i.SortOrder))
+                        {
+                            var source = _data.PassageReviews.FirstOrDefault(r => r.PassageReviewId == item.PassageReviewId);
+                            <article class="ew-issue"><button type="button" class="ew-record" @onclick="async () => { if (source is not null) await SelectReviewAsync(source); }"><strong>@(item.ExhibitLabel ?? source?.FileName)</strong><span>@source?.Review.QuotedText</span><span>@item.Notes</span></button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => _remove = item" @onclick:stopPropagation="true">Remove excerpt</button></article>
+                        }
+                    }
+                }
+                else
+                {
+                    <h4>@Label("VIEW", _view) · @Documents.Count() records</h4>
+                    @foreach (var document in Documents)
+                    {
+                        var review = _data.DocumentReviews.FirstOrDefault(r => r.LegalDocumentId == document.LegalDocumentId);
+                        <button type="button" class="ew-record @(document.LegalDocumentId == _document?.LegalDocumentId ? "is-active" : null)" @onclick="() => SelectDocumentAsync(document)"><strong><i class="bi bi-file-earmark-text"></i> @(review?.Review.Title ?? document.FileName)</strong><span>@document.FileName</span><span>@Label("DOCUMENT_REVIEW", review?.Review.ReviewCode ?? Default("DOCUMENT_REVIEW")) · @document.StatusCode · @document.Versions.Count versions</span><p>@review?.Review.Summary</p>@if (review?.Review.IsPotentialPrivilege == true || review?.Review.IsRestricted == true) { <span class="ew-tag ew-tag--danger">Restricted / privilege flag</span> }</button>
+                    }
+                    @if (!Documents.Any()) { <div class="ew-empty">No records match this view. Missing proof can exist without an uploaded record; use Proof by Issue.</div> }
+                }
+                <details class="ew-run" open><summary>Run evidence · @RunEvidence.Count items</summary><p class="ew-hint">Actual run evidence, separate from proposed legal authorities and human source review.</p>@foreach (var evidence in RunEvidence.Where(e => Matches(e.Title + " " + e.Excerpt))) { <button type="button" class="ew-record" @onclick="() => SelectRunAsync(evidence)"><strong>@evidence.Title</strong><span>@evidence.ModuleCode · @evidence.EntityTypeCode · rank @evidence.RankNumber</span><p>@evidence.Excerpt</p><span>@(evidence.LegalDocumentVersionId is null ? "No corpus source version recorded" : evidence.LegalDocumentFileName)</span></button> }</details>
+            </aside>
+            <main class="ew-source">
+                @if (_compareDocument is not null) { <div class="ew-compare-head"><strong>Source comparison</strong><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => { _compareDocument = null; _compareVersion = null; _comparePassage = null; }">Close comparison</button></div> }
+                <div class="@(_compareDocument is not null ? "ew-compare" : null)">@if (_compareDocument is not null) { <EvidenceSourceViewer Document="_compareDocument" Version="_compareVersion" Passage="_comparePassage" /> }<EvidenceSourceViewer Document="_document" Version="_version" Passage="_passage" PropositionText="_issue?.PropositionText" OnExcerptSelected="OpenLink" /></div>
+                @if (_preview is not null) { <section class="ew-preview"><h4>Exact export preview</h4><iframe title="Reviewed excerpt packet export preview" sandbox="" srcdoc="@_preview"></iframe></section> }
+            </main>
+            <aside class="ew-details">
+                <h4>Evidence details</h4>
+                @if (_document is not null)
+                {
+                    <div class="ew-actions"><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenDocumentForm">Review source</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="PinComparison">Pin for comparison</button></div>
+                    <label>Preserved version<select class="form-select" value="@_version?.LegalDocumentVersionId" @onchange="VersionChangedAsync">@foreach (var version in _document.Versions.OrderByDescending(v => v.VersionNumber)) { <option value="@version.LegalDocumentVersionId">Version @version.VersionNumber · @version.CreatedDateUtc.ToString("yyyy-MM-dd") · @version.ProcessingStatusCode</option> }</select></label>
+                    <label>Extracted passage<select class="form-select" value="@_passage?.LegalDocumentPassageId" @onchange="PassageChanged"><option value="">Select passage</option>@foreach (var passage in _passages) { <option value="@passage.LegalDocumentPassageId">@(passage.PageNumber is { } page ? $"PDF p. {page}" : "No page recorded") · @passage.SectionPath · passage @passage.SequenceNumber</option> }</select></label>
+                    @if (_passage is not null)
+                    {
+                        <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => ToggleAnalysisPassage(_passage.LegalDocumentPassageId)">@(_analysisPassages.Contains(_passage.LegalDocumentPassageId) ? "Remove from AI analysis scope" : "Select passage for AI analysis")</button>
+                    }
+                    <dl><dt>Document date</dt><dd>@(DocumentReview?.Review.DocumentDateUtc?.ToString("yyyy-MM-dd HH:mm") ?? "Not recorded")</dd><dt>Received date</dt><dd>@(DocumentReview?.Review.ReceivedDateUtc?.ToString("yyyy-MM-dd HH:mm") ?? "See collection occurrences")</dd><dt>Author / sender / recipient</dt><dd>@DocumentReview?.Review.AuthorName / @DocumentReview?.Review.SenderName / @DocumentReview?.Review.RecipientName</dd><dt>Source / reviewer</dt><dd>@DocumentReview?.Review.SourceName · @_data.Members.FirstOrDefault(m => m.UserId == DocumentReview?.Review.AssignedToUserId)?.Name</dd><dt>Quality</dt><dd>@Label("QUALITY", DocumentReview?.Review.QualityCode)</dd><dt>Handling</dt><dd>Confidential: @(DocumentReview?.Review.IsConfidential == true) · Privilege: @(DocumentReview?.Review.IsPotentialPrivilege == true) · Work product: @(DocumentReview?.Review.IsWorkProduct == true) · Redaction needed: @(DocumentReview?.Review.NeedsRedaction == true) · Export approved: @(DocumentReview?.Review.AllowExport == true)</dd></dl>
+                    @foreach (var occurrence in _data.Occurrences.Where(o => o.LegalDocumentId == _document.LegalDocumentId)) { <details><summary>Collection · @Label("SOURCE_TYPE", occurrence.SourceTypeCode)</summary><dl><dt>Custodian / produced by</dt><dd>@occurrence.Custodian / @occurrence.ProducedBy</dd><dt>Production / Bates</dt><dd>@occurrence.ProductionId · @occurrence.BatesStart – @occurrence.BatesEnd</dd><dt>Received / collected</dt><dd>@occurrence.ReceivedDateUtc · @occurrence.CreatedDateUtc</dd><dt>Original path / family</dt><dd>@occurrence.OriginalPath · @occurrence.LegalDocumentFamilyId</dd><dt>SHA-256</dt><dd class="ew-hash">@occurrence.Sha256Hash</dd></dl></details> }
+                    <details><summary>Foundation, objections & stipulations</summary><p>@DocumentReview?.Review.FoundationNotes</p><p>@DocumentReview?.Review.ObjectionNotes</p><p>@DocumentReview?.Review.StipulationNotes</p></details>
+                    <h5>Human passage reviews</h5>@foreach (var link in DocumentLinks) { <button type="button" class="ew-record" @onclick="() => SelectReviewAsync(link)"><strong>@Label("RELATIONSHIP", link.Review.RelationshipCode)</strong><span>@Label("LINK_REVIEW", link.Review.ReviewCode)</span><p>@link.Review.QuotedText</p></button> }
+                    @if (_review is not null)
+                    {
+                        <section class="ew-assessment"><h5>Attorney assessment</h5><p>@_review.Review.Assessment</p><dl><dt>Underlying statement / recorder</dt><dd>@_review.Review.AttributedTo / @_review.Review.RecordedBy</dd><dt>Proof gap</dt><dd>@_review.Review.ProofGap</dd><dt>Next action</dt><dd>@_review.Review.NextAction</dd><dt>Human correction (original unchanged)</dt><dd>@_review.Review.CorrectedText</dd><dt>Reviewed by / date</dt><dd>@_data.Members.FirstOrDefault(m => m.UserId == _review.ReviewedByUserId)?.Name · @_review.ReviewedDateUtc UTC</dd></dl><textarea class="form-control" readonly aria-label="Copyable source citation" value="@EvidenceWorkspacePolicy.Citation(_review)"></textarea><div class="ew-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="EditLink">Edit review</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenTask(_review)">Assign follow-up</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenEvent">Add dated event</button><button type="button" class="um-btn um-btn-primary um-btn-sm" disabled="@(Packet is null)" @onclick="OpenItem">Add to selected packet</button></div></section>
+                    }
+                    <details><summary>Review history · @_data.Audit.Count(a => a.EntityId == _document.LegalDocumentId || DocumentLinks.Any(r => r.PassageReviewId == a.EntityId))</summary>@foreach (var audit in _data.Audit.Where(a => a.EntityId == _document.LegalDocumentId || DocumentLinks.Any(r => r.PassageReviewId == a.EntityId))) { <details><summary>@audit.CreatedDateUtc UTC · @audit.ActionCode</summary><pre>@audit.DetailJson</pre></details> }</details>
+                }
+                else { <p class="ew-hint">Select a record or proposition-linked passage. Exact quotes, source locators and human assessments will appear here.</p> }
+                <h5>Assigned proof follow-ups · @_data.Tasks.Count</h5>@foreach (var task in _data.Tasks) { <article class="ew-task"><strong>@task.Title</strong><span>@_data.Members.FirstOrDefault(m => m.UserId == task.AssignedToUserId)?.Name · due @(task.DueDateUtc?.ToString("yyyy-MM-dd") ?? "not set")</span><span>@Label("TASK_STATUS", task.StatusCode) · @Label("TASK_PRIORITY", task.PriorityCode)</span><p>@task.RequiredAction</p></article> }
+            </aside>
+        </div>
+    }
+</section>
+
+@if (_showForm)
+{
+    <div class="ew-modal-backdrop"><div class="um-modal ew-modal" role="dialog" aria-modal="true" aria-label="Evidence review form">
+        <div class="um-modal-header"><i class="bi bi-journal-check"></i><span>@(_formKind switch { "document" => "Review source & handling", "link" => "Review exact passage", "task" => "Assign proof follow-up", "event" => "Source-linked chronology event", "view" => "Save evidence view", "packet" => "Create reviewed work product", _ => "Add reviewed excerpt" })</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _showForm = false"><i class="bi bi-x-lg"></i></button></div>
+        <EditForm Model="@(_formKind switch { "document" => (object)_docForm, "link" => _linkForm, "task" => _taskForm, "event" => _eventForm, "view" => _viewForm, "packet" => _packetForm, _ => _itemForm })" OnValidSubmit="SaveAsync"><DataAnnotationsValidator />
+            <div class="um-modal-body"><div class="um-form-grid">
+                @if (_formKind == "document")
+                {
+                    <label>Readable title<InputText class="form-control" @bind-Value="_docForm.Title" /><ValidationMessage For="() => _docForm.Title" class="text-danger" /></label>
+                    <label>Summary<InputTextArea class="form-control" @bind-Value="_docForm.Summary" /><ValidationMessage For="() => _docForm.Summary" class="text-danger" /></label>
+                    <label>Source name<InputText class="form-control" @bind-Value="_docForm.SourceName" /><ValidationMessage For="() => _docForm.SourceName" class="text-danger" /></label>
+                    <label>Author<InputText class="form-control" @bind-Value="_docForm.AuthorName" /><ValidationMessage For="() => _docForm.AuthorName" class="text-danger" /></label>
+                    <label>Sender<InputText class="form-control" @bind-Value="_docForm.SenderName" /><ValidationMessage For="() => _docForm.SenderName" class="text-danger" /></label>
+                    <label>Recipient<InputText class="form-control" @bind-Value="_docForm.RecipientName" /><ValidationMessage For="() => _docForm.RecipientName" class="text-danger" /></label>
+                    <label>Document date (UTC)<InputDate class="form-control" @bind-Value="_docForm.DocumentDateUtc" /></label><label>Received date (UTC)<InputDate class="form-control" @bind-Value="_docForm.ReceivedDateUtc" /></label>
+                    <label>Review status<InputSelect class="form-select" @bind-Value="_docForm.ReviewCode">@foreach (var option in Options("DOCUMENT_REVIEW")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label><label>Quality issue<InputSelect class="form-select" @bind-Value="_docForm.QualityCode">@foreach (var option in Options("QUALITY")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label>
+                    <label>Assigned reviewer<InputSelect class="form-select" @bind-Value="_docForm.AssignedToUserId"><option value="">Unassigned</option>@foreach (var member in _data!.Members) { <option value="@member.UserId">@member.Name</option> }</InputSelect></label>
+                    <label><InputCheckbox @bind-Value="_docForm.IsConfidential" /> Confidential</label><label><InputCheckbox @bind-Value="_docForm.IsPotentialPrivilege" /> Potential privilege</label><label><InputCheckbox @bind-Value="_docForm.IsWorkProduct" /> Work product</label><label><InputCheckbox @bind-Value="_docForm.NeedsRedaction" /> Needs redaction</label><label><InputCheckbox @bind-Value="_docForm.IsRestricted" /> Restricted to privileged users / assigned reviewer</label><label><InputCheckbox @bind-Value="_docForm.AllowExport" /> Approve reviewed excerpt export</label>
+                    <label>Foundation notes<InputTextArea class="form-control" @bind-Value="_docForm.FoundationNotes" /><ValidationMessage For="() => _docForm.FoundationNotes" class="text-danger" /></label><label>Objection notes<InputTextArea class="form-control" @bind-Value="_docForm.ObjectionNotes" /><ValidationMessage For="() => _docForm.ObjectionNotes" class="text-danger" /></label><label>Stipulation notes<InputTextArea class="form-control" @bind-Value="_docForm.StipulationNotes" /><ValidationMessage For="() => _docForm.StipulationNotes" class="text-danger" /></label>
+                }
+                else if (_formKind == "link")
+                {
+                    <blockquote>@_linkForm.QuotedText</blockquote><p class="ew-hint">Immutable quote at offsets @_linkForm.StartOffset–@_linkForm.EndOffset. Correction and assessment never replace extracted text.</p>
+                    <label>Proposition<InputSelect class="form-select" @bind-Value="_linkForm.LegalFactPropositionId"><option value="">Unlinked excerpt</option>@foreach (var issue in _data!.Graph.Propositions) { <option value="@issue.LegalFactPropositionId">@issue.PropositionText</option> }</InputSelect></label>
+                    <label>Relationship<InputSelect class="form-select" @bind-Value="_linkForm.RelationshipCode">@foreach (var option in Options("RELATIONSHIP")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label><label>Human link review<InputSelect class="form-select" @bind-Value="_linkForm.ReviewCode">@foreach (var option in Options("LINK_REVIEW")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label><label><InputCheckbox @bind-Value="_linkForm.IsMaterial" /> Material to the decision</label>
+                    <label>Underlying statement attributed to<InputText class="form-control" @bind-Value="_linkForm.AttributedTo" /><ValidationMessage For="() => _linkForm.AttributedTo" class="text-danger" /></label><label>Recorded by<InputText class="form-control" @bind-Value="_linkForm.RecordedBy" /><ValidationMessage For="() => _linkForm.RecordedBy" class="text-danger" /></label>
+                    <label>Attorney assessment / why accounts differ<InputTextArea class="form-control" @bind-Value="_linkForm.Assessment" /><ValidationMessage For="() => _linkForm.Assessment" class="text-danger" /></label><label>Proof gap<InputTextArea class="form-control" @bind-Value="_linkForm.ProofGap" /><ValidationMessage For="() => _linkForm.ProofGap" class="text-danger" /></label><label>Next action<InputTextArea class="form-control" @bind-Value="_linkForm.NextAction" /><ValidationMessage For="() => _linkForm.NextAction" class="text-danger" /></label><label>Human correction (retained separately)<InputTextArea class="form-control" @bind-Value="_linkForm.CorrectedText" /><ValidationMessage For="() => _linkForm.CorrectedText" class="text-danger" /></label>
+                }
+                else if (_formKind == "task")
+                {
+                    <label>Follow-up title<InputText class="form-control" @bind-Value="_taskForm.Title" /></label><label>Missing proof / detail<InputTextArea class="form-control" @bind-Value="_taskForm.Detail" /><ValidationMessage For="() => _taskForm.Detail" class="text-danger" /></label><label>Required action<InputTextArea class="form-control" @bind-Value="_taskForm.RequiredAction" /><ValidationMessage For="() => _taskForm.RequiredAction" class="text-danger" /></label><label>Assigned to<InputSelect class="form-select" @bind-Value="_taskForm.AssignedToUserId"><option value="">Choose member</option>@foreach (var member in _data!.Members) { <option value="@member.UserId">@member.Name</option> }</InputSelect></label><label>Due date (UTC)<InputDate class="form-control" @bind-Value="_taskForm.DueDateUtc" /></label><label>Status<InputSelect class="form-select" @bind-Value="_taskForm.StatusCode">@foreach (var option in Options("TASK_STATUS")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label><label>Priority<InputSelect class="form-select" @bind-Value="_taskForm.PriorityCode">@foreach (var option in Options("TASK_PRIORITY")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label>
+                }
+                else if (_formKind == "event")
+                {
+                    <label>Event title<InputText class="form-control" @bind-Value="_eventForm.Title" /></label><label>Actual event date (UTC)<InputDate class="form-control" @bind-Value="_eventForm.EventDateUtc" /></label><label>Document date (UTC)<InputDate class="form-control" @bind-Value="_eventForm.DocumentDateUtc" /></label><label><InputCheckbox @bind-Value="_eventForm.IsDateDisputed" /> Event date disputed</label><label>Separate accounts / date explanation<InputTextArea class="form-control" @bind-Value="_eventForm.Accounts" /><ValidationMessage For="() => _eventForm.Accounts" class="text-danger" /></label>
+                }
+                else if (_formKind == "view") { <label>Saved view name<InputText class="form-control" @bind-Value="_viewForm.Name" /></label><p>Retains the current database view, filter, search and selected document.</p> }
+                else if (_formKind == "packet")
+                {
+                    <label>Packet title<InputText class="form-control" @bind-Value="_packetForm.Title" /></label><label>Work product type<InputSelect class="form-select" @bind-Value="_packetForm.PacketTypeCode">@foreach (var option in Options("PACKET_TYPE")) { <option value="@option.Code">@option.Name</option> }</InputSelect></label><label>Subject / deponent<InputText class="form-control" @bind-Value="_packetForm.SubjectName" /><ValidationMessage For="() => _packetForm.SubjectName" class="text-danger" /></label>
+                }
+                else { <label>Exhibit label<InputText class="form-control" @bind-Value="_itemForm.ExhibitLabel" /><ValidationMessage For="() => _itemForm.ExhibitLabel" class="text-danger" /></label><label>Order<InputNumber class="form-control" @bind-Value="_itemForm.SortOrder" /><ValidationMessage For="() => _itemForm.SortOrder" class="text-danger" /></label><label>Drafting / examination notes<InputTextArea class="form-control" @bind-Value="_itemForm.Notes" /><ValidationMessage For="() => _itemForm.Notes" class="text-danger" /></label> }
+            </div></div><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _showForm = false">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_busy">Save</button></div>
+        </EditForm>
+    </div></div>
+}
+@if (_remove is not null) { <div class="ew-modal-backdrop"><div class="um-confirm-dialog" role="dialog" aria-modal="true"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-exclamation-triangle"></i></div><h4>Remove excerpt from this packet?</h4><p>The original source and review history remain unchanged.</p><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _remove = null">Cancel</button><button type="button" class="um-btn um-btn-primary" disabled="@_busy" @onclick="RemoveAsync">Confirm removal</button></div></div></div> }

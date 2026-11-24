@@ -85,7 +85,32 @@ public sealed class LegalMediaEvidenceController(
     {
         var (denied, _) = await CapabilityGate.EnforceAsync(executionService, User, CapabilityCode, matterId, null, cancellationToken);
         if (denied is not null) return denied;
+        var asset = await mediaRepository.GetAssetAsync(TenantId, assetId, cancellationToken);
+        if (asset?.DecisionMatterId != matterId) return NotFound();
         return Ok(await mediaRepository.GetVersionsAsync(TenantId, assetId, cancellationToken));
+    }
+
+    [HttpGet("matters/{matterId:guid}/versions/{versionId:guid}/timeline")]
+    [Authorize(Policy = IntelligencePolicies.Search)]
+    public async Task<IActionResult> Timeline(Guid matterId, Guid versionId, CancellationToken token)
+    {
+        var (denied, _) = await CapabilityGate.EnforceAsync(executionService, User, CapabilityCode, matterId, null, token);
+        if (denied is not null) return denied;
+        var version = await mediaRepository.GetVersionAsync(TenantId, versionId, token);
+        var asset = version is null ? null : await mediaRepository.GetAssetAsync(TenantId, version.MediaAssetId, token);
+        if (asset?.DecisionMatterId != matterId) return NotFound();
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await mediaRepository.GetTimelineAsync(TenantId, matterId, versionId, token));
+    }
+
+    [HttpPost("matters/{matterId:guid}/versions/{versionId:guid}/timeline/{linkId:guid}/review")]
+    [Authorize(Policy = IntelligencePolicies.Review)]
+    public async Task<IActionResult> ReviewTimeline(Guid matterId, Guid versionId, Guid linkId, MediaTimelineReviewRequest request, CancellationToken token)
+    {
+        var (denied, _) = await CapabilityGate.EnforceAsync(executionService, User, CapabilityCode, matterId, null, token);
+        if (denied is not null) return denied;
+        try { await mediaRepository.ReviewTimelineAsync(TenantId, ActorUserId, matterId, versionId, linkId, request, token); return NoContent(); }
+        catch (InvalidOperationException ex) { return Problem(statusCode: 409, detail: ex.Message); }
     }
 
     // Authorized, range-capable preview/playback of a stored asset version. The tenant is verified against

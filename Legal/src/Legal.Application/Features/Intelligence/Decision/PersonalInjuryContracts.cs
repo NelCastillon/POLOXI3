@@ -15,6 +15,7 @@ namespace Legal.Application.Features.Intelligence.Decision;
 public sealed record PersonalInjuryProfileDto(
     Guid DecisionMatterId)
 {
+    public IReadOnlyDictionary<string, string?> SupplementalFacts { get; init; } = new Dictionary<string, string?>();
     public string? IncidentTypeCode { get; init; }
     public DateOnly? IncidentDate { get; init; }
     public TimeOnly? IncidentTime { get; init; }
@@ -200,6 +201,7 @@ public sealed record PersonalInjuryWitnessDto
 // ── PI Matter save request (manual wizard writes the whole PI profile + children) ──
 public sealed record PersonalInjuryProfileSaveRequest
 {
+    public IReadOnlyDictionary<string, string?>? SupplementalFacts { get; init; }
     [StringLength(60)] public string? IncidentTypeCode { get; init; }
     public DateOnly? IncidentDate { get; init; }
     public TimeOnly? IncidentTime { get; init; }
@@ -234,6 +236,7 @@ public sealed record PersonalInjuryProfileSaveRequest
 // ── DB-backed PI option sets for the wizard/dashboard/decision dropdowns ──
 public sealed record PersonalInjuryOptionsDto
 {
+    public IReadOnlyList<PersonalInjuryProfileFieldDto> ProfileFields { get; init; } = [];
     public IReadOnlyCollection<string> IncidentTypes { get; init; } = [];
     public IReadOnlyCollection<string> BodyAreas { get; init; } = [];
     public IReadOnlyCollection<string> InjurySeverities { get; init; } = [];

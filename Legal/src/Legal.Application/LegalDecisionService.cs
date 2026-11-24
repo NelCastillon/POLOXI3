@@ -39,7 +39,8 @@ public sealed partial class LegalDecisionService(
     Abstractions.Intelligence.IAiProviderRouter aiProviderRouter,
     Features.Intelligence.Decision.Channels.IChannelContributionProjectionService channelProjectionService,
     Abstractions.Intelligence.IAnalysisRunLedgerWriter analysisRunLedgerWriter,
-    ILogger<LegalDecisionService> logger) : ILegalDecisionService
+    ILogger<LegalDecisionService> logger,
+    IRealPropertyRepository? realPropertyRepository = null) : ILegalDecisionService
 {
     private const string DiscoveryPromptCode = "DECISION_DISCOVERY";
     // Feature code used to route query-embedding generation for hybrid matter-corpus retrieval; must match
@@ -1218,11 +1219,23 @@ public sealed partial class LegalDecisionService(
         var timer = Stopwatch.StartNew();
         var sessionId = Guid.NewGuid();
         LegalAuthorityScope? matterAuthorityContext=null;
+        string? realPropertyContext=null;
+        string? realPropertyDecisionContract=null;
+        var isRealPropertyMatter=false;
         if (request.MatterId is { } authorityMatterId)
         {
             var authorityMatter = await repository.GetMatterAsync(request.TenantId, authorityMatterId, cancellationToken);
             if (authorityMatter is not null)
             {
+                isRealPropertyMatter=string.Equals(authorityMatter.MatterTypeCode,"REAL_PROPERTY",StringComparison.OrdinalIgnoreCase);
+                if(isRealPropertyMatter)
+                {
+                    var profile=await (realPropertyRepository??throw new InvalidOperationException("Real Property context repository is unavailable.")).GetProfileAsync(request.TenantId,authorityMatterId,cancellationToken);
+                    realPropertyDecisionContract=profile?.DecisionContractCode;
+                    if(string.IsNullOrWhiteSpace(realPropertyDecisionContract))throw new InvalidOperationException("Select and save a Real Property decision question before analysis.");
+                    realPropertyContext=MatterContextSnapshotBuilder.Build(request.TenantId,request.Query,authorityMatter,null,profile).ToPromptBlock();
+                    request=request with { DomainPackCode="REAL_PROPERTY", PersonalInjuryProfile=null };
+                }
                 request = request with
                 {
                     Jurisdiction = ResolveMatterJurisdiction(authorityMatter, null),
@@ -1271,6 +1284,8 @@ public sealed partial class LegalDecisionService(
         var hasClarification = !string.IsNullOrWhiteSpace(request.ClarificationAnswer);
         var hasCounterfactual = !string.IsNullOrWhiteSpace(request.CounterfactualAssumption);
         var effectiveQuery = request.Query;
+        if(realPropertyContext is not null)
+            effectiveQuery+="\n\nSELECTED REAL PROPERTY MATTER (SUPPLIED; NOT VERIFIED EVIDENCE):\n"+realPropertyContext;
         var currentClarification = hasClarification && parentSession is not null
             ? BuildClarificationPersistence(request, sessionId, parentSession)
             : null;
@@ -1293,14 +1308,26 @@ public sealed partial class LegalDecisionService(
         if (!string.IsNullOrWhiteSpace(request.DomainPackCode))
         {
             domainPack = await repository.GetDomainPackAsync(request.TenantId, request.DomainPackCode, cancellationToken);
+            if(isRealPropertyMatter&&domainPack is null)
+                throw new InvalidOperationException("ATTENTION: Real Property domain configuration is unavailable.");
             DecisionMatterDto? domainMatter = null;
             if (request.MatterId is { } domainMatterId)
                 domainMatter = await repository.GetMatterAsync(request.TenantId, domainMatterId, cancellationToken);
-            domainMatterTypeCode = domainMatter?.MatterTypeCode;
+            domainMatterTypeCode = isRealPropertyMatter ? domainMatter?.DomainPackMatterTypeCode : domainMatter?.MatterTypeCode;
+            if(isRealPropertyMatter&&domainPack is not null)
+            {
+                if(!domainPack.DecisionContracts.Any(c=>c.ContractCode==realPropertyDecisionContract))throw new InvalidOperationException("Selected Real Property decision question is unavailable.");
+                var outcomes=domainPack.OutcomeCandidates.Where(o=>o.DecisionContractCode==realPropertyDecisionContract&&RealPropertyScope.MatchesSubtype(o.MatterTypeCode,domainMatterTypeCode)).ToArray();
+                if(outcomes.Length<2)throw new InvalidOperationException("Selected Real Property question lacks applicable competing outcomes.");
+                var codes=outcomes.Select(o=>o.OutcomeCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                domainPack=domainPack with { DecisionContracts=domainPack.DecisionContracts.Where(c=>c.ContractCode==realPropertyDecisionContract).ToArray(), OutcomeCandidates=outcomes,
+                    OutcomeCandidateDimensions=domainPack.OutcomeCandidateDimensions.Where(d=>codes.Contains(d.OutcomeCode)).ToArray(),
+                    OutcomeCandidateEvidenceRequirements=domainPack.OutcomeCandidateEvidenceRequirements.Where(e=>codes.Contains(e.OutcomeCode)).ToArray() };
+            }
 
             applicableDomainConcepts = (domainPack?.Concepts ?? [])
                 .Where(concept => DomainApplicabilityMatches(concept.JurisdictionCode, request.Jurisdiction)
-                    && DomainApplicabilityMatches(concept.MatterTypeCode, domainMatter?.MatterTypeCode))
+                    && (isRealPropertyMatter ? RealPropertyScope.MatchesSubtype(concept.MatterTypeCode,domainMatterTypeCode) : DomainApplicabilityMatches(concept.MatterTypeCode, domainMatterTypeCode)))
                 .GroupBy(concept => concept.ConceptCode, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group
                     .OrderByDescending(concept => ApplicabilitySpecificity(concept.JurisdictionCode, concept.MatterTypeCode))
@@ -1315,7 +1342,7 @@ public sealed partial class LegalDecisionService(
                 .Where(relation => applicableCodes.Contains(relation.SourceConceptCode)
                     && applicableCodes.Contains(relation.TargetConceptCode)
                     && DomainApplicabilityMatches(relation.JurisdictionCode, request.Jurisdiction)
-                    && DomainApplicabilityMatches(relation.MatterTypeCode, domainMatter?.MatterTypeCode))
+                    && (isRealPropertyMatter ? RealPropertyScope.MatchesSubtype(relation.MatterTypeCode,domainMatterTypeCode) : DomainApplicabilityMatches(relation.MatterTypeCode, domainMatterTypeCode)))
                 .OrderBy(relation => relation.SortOrder)
                 .ToArray();
         }
@@ -1423,12 +1450,10 @@ public sealed partial class LegalDecisionService(
                     .Replace("{{CONTEXT}}", contextCode)
                 + "\n\n──────── ORIGINAL_PROMPT (exact stored text, unchanged) ────────\n"
                 + discoveryUser
-                // Domain Pack mode ONLY: serialize the COMPLETE active pack configuration (Dimensions,
-                // EvidenceTypes, VerificationProfiles, MatterTypes, OutcomeCandidates, Concepts, Relations)
-                // as SELECTED_DOMAIN_PACK. This never runs in the original (unchecked) path.
-                + BuildDomainPackModeConfiguration(domainPack, applicableDomainConcepts, applicableDomainRelations, domainMatterTypeCode);
+                + "\nDiscovery source definitions are a task-specific slice. An omitted source type is unassessed, not inapplicable or absent.\n"
+                + BuildDomainPackModeConfiguration(DomainPackStageSlices.ForDiscovery(domainPack, applicableDomainConcepts, matterContext.Items.Select(i => i.DocumentTypeCode), domainMatterTypeCode), applicableDomainConcepts, applicableDomainRelations, domainMatterTypeCode);
         }
-        if (domainPack is not null && applicableDomainConcepts.Count > 0)
+        if (request.DiscoveryMode != DecisionDiscoveryMode.DomainPack && domainPack is not null && applicableDomainConcepts.Count > 0)
             discoveryUser += BuildDomainGuardrailProposalContext(domainPack, applicableDomainConcepts, applicableDomainRelations);
         if (matterContext.Items.Count > 0)
             discoveryUser += BuildMatterContextProposalContext(matterContext);

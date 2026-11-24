@@ -57,20 +57,21 @@ public sealed record MatterContextSnapshot(
     IReadOnlyList<MatterContextField> Facts,
     IReadOnlyList<MatterContextField> Evidence)
 {
+    public IReadOnlyList<MatterContextField> RealPropertyProfile { get; init; } = [];
     public static readonly MatterContextSnapshot Empty = new(
         Guid.Empty, Guid.Empty, string.Empty, null, null, [], [], [], [], []);
 
     public bool HasAnyContext =>
         Decision.Any(f => f.HasValue) || LegalScope.Any(f => f.HasValue) ||
         PersonalInjuryProfile.Any(f => f.HasValue) || Facts.Any(f => f.HasValue) ||
-        Evidence.Any(f => f.HasValue);
+        Evidence.Any(f => f.HasValue) || RealPropertyProfile.Any(f => f.HasValue);
 
     // Total number of populated fields across all groups — used for DEV diagnostics/logging so we can
     // confirm how many saved matter fields actually reach the query contract.
     public int FieldCount =>
         Decision.Count(f => f.HasValue) + LegalScope.Count(f => f.HasValue) +
         PersonalInjuryProfile.Count(f => f.HasValue) + Facts.Count(f => f.HasValue) +
-        Evidence.Count(f => f.HasValue);
+        Evidence.Count(f => f.HasValue) + RealPropertyProfile.Count(f => f.HasValue);
 
     // Material matter facts eligible to be projected as branch-attributed enterprise evidence. Only the
     // substantive PI-profile status/stage fields, alleged fact summaries, and the available-evidence
@@ -79,6 +80,7 @@ public sealed record MatterContextSnapshot(
     // fact-binding gate can classify it; this method performs NO inference and promotes nothing.
     public IReadOnlyList<MatterContextField> MaterialFacts() =>
         PersonalInjuryProfile.Where(f => f.HasValue)
+            .Concat(RealPropertyProfile.Where(f => f.HasValue))
             .Concat(Facts.Where(f => f.HasValue))
             .Concat(Evidence.Where(f => f.HasValue))
             .ToArray();
@@ -102,6 +104,7 @@ public sealed record MatterContextSnapshot(
         AppendGroup(sb, "MATTER DECISION", Decision);
         AppendGroup(sb, "MATTER LEGAL CONTEXT", LegalScope);
         AppendGroup(sb, "PERSONAL INJURY CONTEXT", PersonalInjuryProfile);
+        AppendGroup(sb, "REAL PROPERTY CONTEXT (SUPPLIED; NOT VERIFIED EVIDENCE)", RealPropertyProfile);
         AppendGroup(sb, "FACT AND EVIDENCE STATUS", Facts);
         AppendGroup(sb, "AVAILABLE EVIDENCE", Evidence);
         return sb.ToString().TrimEnd();
@@ -129,7 +132,8 @@ public static class MatterContextSnapshotBuilder
         Guid tenantId,
         string originalQuestion,
         DecisionMatterDto matter,
-        PersonalInjuryProfileDto? profile)
+        PersonalInjuryProfileDto? profile,
+        RealPropertyProfileDto? realProperty = null)
     {
         ArgumentNullException.ThrowIfNull(matter);
 
@@ -188,6 +192,8 @@ public static class MatterContextSnapshotBuilder
             facts.Add(Supplied("Injury Summary (alleged)", profile.InjurySummary));
             facts.Add(Supplied("Treatment Summary (alleged)", profile.TreatmentSummary));
             facts.Add(Supplied("Damages Summary (alleged)", profile.DamagesSummary));
+            foreach (var pair in profile.SupplementalFacts.OrderBy(p => p.Key))
+                facts.Add(Supplied($"PI supplemental {pair.Key} (supplied, not verified)", pair.Value));
 
             // Evidence inventory — counts of structured child records available for research/verify.
             AddCount(evidence, "Insurance Policies on file", profile.InsurancePolicies.Count);
@@ -248,7 +254,38 @@ public static class MatterContextSnapshotBuilder
             legalScope,
             piProfile,
             facts,
-            evidence);
+            evidence)
+        {
+            RealPropertyProfile = ProjectRealProperty(tenantId, matter.DecisionMatterId, realProperty)
+        };
+    }
+
+    private static IReadOnlyList<MatterContextField> ProjectRealProperty(Guid tenantId, Guid matterId, RealPropertyProfileDto? profile)
+    {
+        if (profile is null) return [];
+        if (profile.TenantId != tenantId || profile.MatterId != matterId)
+            throw new InvalidOperationException("Real Property context does not belong to the selected tenant and matter.");
+        var fields = new List<MatterContextField> { Supplied("Real Property summary", profile.Summary) };
+        if(!string.IsNullOrWhiteSpace(profile.DecisionContractCode)) fields.Add(Supplied("Selected Real Property decision question contract",profile.DecisionContractCode));
+        foreach (var record in profile.Records.Where(r => !r.IsDeleted))
+        {
+            if (record.TenantId != tenantId || record.ProfileId != profile.ProfileId)
+                throw new InvalidOperationException("Real Property record scope mismatch.");
+            var label = $"Real Property {record.SectionCode} [{record.RecordId}]";
+            if(record.RequiresScopeReview)
+                fields.Add(Supplied(label+" applicability review",$"Section subtype {record.SectionSubtypeCode ?? "unknown"}; applicability to the selected matter is unresolved. Retained context, not an admitted applicable fact; review before candidate attribution."));
+            fields.Add(Supplied(label + " title", record.Title));
+            fields.Add(Supplied(label + " source-reference note (not verified provenance)", record.SourceReference));
+            if(record.SourceVersionId.HasValue)
+                fields.Add(Supplied(label+" linked source association (not verified provenance)",$"Document version {record.SourceVersionId}; passage {record.SourcePassageId?.ToString() ?? "whole version"}. Link identifies the supplied source only; authenticity and proposition support require independent verification."));
+            foreach (var value in record.Values.Where(v => !v.IsDeleted))
+            {
+                if (value.TenantId != tenantId || value.RecordId != record.RecordId)
+                    throw new InvalidOperationException("Real Property field scope mismatch.");
+                fields.Add(Supplied(label + " / " + value.FieldCode, value.DisplayValue));
+            }
+        }
+        return fields;
     }
 
     private static MatterContextField Supplied(string label, string? value)

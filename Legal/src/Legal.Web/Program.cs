@@ -195,6 +195,20 @@ app.MapGet("/documents/versions/{documentVersionId:guid}/content",
 }).RequireAuthorization();
 
 // ── Clio Manage OAuth endpoints (connect / callback / disconnect) ───────────
+app.MapGet("/media/versions/{versionId:guid}/content", async (Guid versionId, HttpContext http, ApiClient api, CancellationToken token) =>
+{
+    using var upstream = await api.GetMediaContentResponseAsync(versionId, http.Request.Headers.Range.ToString(), token);
+    http.Response.StatusCode = (int)upstream.StatusCode;
+    http.Response.Headers.CacheControl = "no-store";
+    if (!upstream.IsSuccessStatusCode) return;
+    http.Response.ContentType = upstream.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
+    if (upstream.Content.Headers.ContentLength is { } length) http.Response.ContentLength = length;
+    if (upstream.Content.Headers.ContentRange is { } range) http.Response.Headers.ContentRange = range.ToString();
+    if (upstream.Headers.AcceptRanges.Count > 0) http.Response.Headers.AcceptRanges = string.Join(", ", upstream.Headers.AcceptRanges);
+    await using var stream = await upstream.Content.ReadAsStreamAsync(token);
+    await stream.CopyToAsync(http.Response.Body, token);
+}).RequireAuthorization();
+
 app.MapClioOAuth();
 
 app.MapRazorComponents<Legal.Web.App>()

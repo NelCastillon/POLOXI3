@@ -23,6 +23,7 @@ public sealed record ChatJudzRequest(
 public sealed record ChatJudzResponse(string? Reply, string? ModelCode = null, Guid ConversationId = default)
 {
     public string? Notice { get; init; }
+    public Guid? EvidenceGraphId { get; init; }
 }
 
 // One persisted turn, oldest-first, used to reopen a saved conversation.

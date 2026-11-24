@@ -1,0 +1,155 @@
+@using Legal.Application.Features.Intelligence.Decision
+@inject ApiClient Api
+@inject IJSRuntime JS
+@inject ILogger<EvidenceSourceViewer> Logger
+@implements IAsyncDisposable
+
+<div class="esv-root">
+    <div class="esv-toolbar">
+        <div><strong>@(Document?.FileName ?? "Source viewer")</strong><small>@(Version is null ? "Select a source record" : $"Version {Version.VersionNumber} · original preserved")</small></div>
+        @if (Version is not null)
+        {
+            <a class="um-btn um-btn-ghost um-btn-sm" href="@ContentUrl" target="_blank" rel="noopener" title="Open authenticated original"><i class="bi bi-box-arrow-up-right"></i></a>
+        }
+    </div>
+    @if (Document is null || Version is null)
+    {
+        <div class="esv-empty"><i class="bi bi-file-earmark-richtext"></i><h4>Read the original, not just the summary</h4><p>Select a record or proposition link to inspect its exact source and surrounding context.</p></div>
+    }
+    else
+    {
+        @if (_error is not null)
+        {
+            <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_error</div>
+        }
+        @if (IsPdf)
+        {
+            <div class="esv-navigation">
+                <label>PDF page <input type="number" min="1" max="@_pages" @bind="_page" /></label>
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="JumpAsync" disabled="@(_pages == 0)">Go</button>
+                <span>@(_pages > 0 ? $"of {_pages}" : "Loading pages")</span>
+                @if (Passage is not null && Passage.PageNumber is null) { <small>Source page not recorded; browsing the original.</small> }
+            </div>
+            <div class="esv-original">
+                @if (_thumbnails.Count > 0)
+                {
+                    <nav class="esv-thumbnails" aria-label="Page thumbnails">
+                        @foreach (var thumb in _thumbnails)
+                        {
+                            <button type="button" class="@(_page == thumb.Page ? "is-active" : null)" title="@($"PDF page {thumb.Page}")" @onclick="() => JumpAsync(thumb.Page)"><img src="@thumb.Image" alt="@($"Page {thumb.Page}")" /><span>@thumb.Page</span></button>
+                        }
+                    </nav>
+                }
+                <div class="esv-canvas" id="@_hostId" aria-label="Original document with source passage highlighted"></div>
+                @if (_loading) { <div class="esv-loading" role="status"><i class="bi bi-hourglass-split"></i> Rendering original…</div> }
+            </div>
+        }
+        else if (Document.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+        {
+            <div class="esv-image"><img src="@ContentUrl" alt="@Document.FileName" /></div>
+        }
+        else if (Document.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
+        {
+            <video class="esv-media" controls preload="metadata" src="@ContentUrl"></video>
+        }
+        else if (Document.ContentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
+        {
+            <audio class="esv-media" controls preload="metadata" src="@ContentUrl"></audio>
+        }
+        else
+        {
+            <div class="esv-empty esv-empty--small"><i class="bi bi-file-earmark-text"></i><p>This source format is available through the original-file link. Extracted passages are shown below when available.</p></div>
+        }
+        @if (Passage is not null)
+        {
+            <section class="esv-transcript">
+                <div class="esv-text-head"><strong><i class="bi bi-quote"></i> Exact extracted passage</strong><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="SelectExcerptAsync" disabled="@(!OnExcerptSelected.HasDelegate)"><i class="bi bi-highlighter"></i> Review selection</button></div>
+                <div class="esv-locators">
+                    @if (Passage.PageNumber is { } pg) { <span>PDF p. @pg</span> }
+                    @if (!string.IsNullOrWhiteSpace(Passage.SectionPath)) { <span>@Passage.SectionPath</span> }
+                    <span>@Passage.ExtractionMethodCode</span>
+                    @if (Passage.ExtractionConfidence is { } quality) { <span>Extraction quality @quality.ToString("P0")</span> }
+                </div>
+                <p class="esv-caution">Extraction quality is not source authentication or an attorney assessment. Select text below to create a source-anchored excerpt; the original is never edited.</p>
+                <div class="esv-source-text" id="@_textId">@Passage.Text</div>
+            </section>
+        }
+        else
+        {
+            <p class="esv-caution">Choose a passage from the details pane. No passage, page-line range, or timestamp is inferred from this file.</p>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public LegalDocumentDto? Document { get; set; }
+    [Parameter] public LegalDocumentVersionDto? Version { get; set; }
+    [Parameter] public LegalDocumentPassageDto? Passage { get; set; }
+    [Parameter] public string? PropositionText { get; set; }
+    [Parameter] public string? RelationshipReason { get; set; }
+    [Parameter] public string? EvidenceSummary { get; set; }
+    [Parameter] public EventCallback<TextSelection> OnExcerptSelected { get; set; }
+    private readonly string _hostId = $"ews-original-{Guid.NewGuid():N}";
+    private readonly string _textId = $"ews-source-{Guid.NewGuid():N}";
+    private IJSObjectReference? _module;
+    private string? _renderedIdentity, _error;
+    private bool _loading, _disposed;
+    private int _page = 1, _pages;
+    private IReadOnlyList<Thumbnail> _thumbnails = [];
+    private bool IsPdf => string.Equals(Document?.ContentType, "application/pdf", StringComparison.OrdinalIgnoreCase);
+    private string? ContentUrl => Version is null ? null : Api.LegalDocumentVersionContentUrl(Version.LegalDocumentVersionId);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var identity = $"{Version?.LegalDocumentVersionId}:{Passage?.LegalDocumentPassageId}:{PropositionText}:{RelationshipReason}";
+        if (_disposed || _renderedIdentity == identity) return;
+        _renderedIdentity = identity;
+        _error = null; _pages = 0; _thumbnails = [];
+        if (!IsPdf || Version is null) return;
+        _page = Passage?.PageNumber ?? 1;
+        _loading = true;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/evidence-workspace.js");
+            var result = await _module.InvokeAsync<RenderResult>("render", _hostId, ContentUrl, new { pageNumber = _page, passageText = Passage?.Text, evidenceText = EvidenceSummary, propositionText = PropositionText, reasonText = RelationshipReason, boundingRegionJson = Passage?.BoundingRegionJson });
+            if (identity != _renderedIdentity || _disposed) return;
+            if (!result.Ok) _error = result.Detail ?? result.Error ?? "The original could not be rendered.";
+            else { _pages = result.Pages ?? 0; _thumbnails = await _module.InvokeAsync<Thumbnail[]>("thumbnails", _hostId); }
+        }
+        catch (Exception ex) { _error = $"Source preview failed: {ex.Message}"; }
+        finally { _loading = false; if (!_disposed) await InvokeAsync(StateHasChanged); }
+    }
+    private Task JumpAsync() => JumpAsync(_page);
+    private async Task JumpAsync(int page)
+    {
+        if (_module is null || page < 1 || page > _pages) return;
+        _page = page;
+        try { await _module.InvokeVoidAsync("jump", _hostId, page); }
+        catch (Exception ex) { _error = $"Page navigation failed: {ex.Message}"; }
+    }
+    private async Task SelectExcerptAsync()
+    {
+        if (Passage is null) return;
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/evidence-workspace.js");
+            var selection = await _module.InvokeAsync<TextSelection?>("selection", _textId);
+            if (selection is null || !EvidenceWorkspacePolicy.IsExactExcerpt(Passage.Text, selection.Start, selection.End, selection.Quote))
+            { _error = "Select an exact excerpt within the extracted passage first."; return; }
+            _error = null;
+            await OnExcerptSelected.InvokeAsync(selection);
+        }
+        catch (Exception ex) { _error = $"Excerpt selection failed: {ex.Message}"; }
+    }
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        if (_module is null) return;
+        try { await _module.InvokeVoidAsync("dispose", _hostId); await _module.DisposeAsync(); }
+        catch (Exception ex) when (ex is JSDisconnectedException or TaskCanceledException or ObjectDisposedException) { Logger.LogDebug(ex, "Evidence source viewer disconnected during disposal."); }
+    }
+    public sealed record TextSelection(string Quote, int Start, int End);
+    private sealed record Thumbnail(int Page, string Image);
+    private sealed record RenderResult(bool Ok, int? Pages, int? Page, string? Error, string? Detail);
+}

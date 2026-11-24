@@ -177,14 +177,6 @@ public interface ILegalDocumentCorpusRepository
         Guid matterId,
         CancellationToken cancellationToken = default);
 
-    // evidence items → fact propositions → support edges) for a matter so the Document
-    // Intelligence workspace renders real DB-backed content. Idempotent: no-op if documents exist.
-    Task<int> GenerateRandomTestCorpusAsync(
-        Guid tenantId,
-        Guid userId,
-        Guid matterId,
-        CancellationToken cancellationToken = default);
-
     Task<IReadOnlyCollection<LegalMatterContextItem>> SearchMatterContextAsync(
         Guid tenantId,
         Guid userId,

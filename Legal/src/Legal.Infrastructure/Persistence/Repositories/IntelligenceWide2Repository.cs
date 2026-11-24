@@ -1089,10 +1089,11 @@ VALUES(@WidePropositionLinkId,@WideExecutionId,@CanonicalWideBranchId,@LinkedPar
         const string sql="""
 INSERT POLOXI.Legal_WidePropositionAnchor(WidePropositionAnchorId,WideExecutionId,WideBranchId,LegalDocumentPassageId,TenantId,PageNumber,Quote,AnchorRoleCode,PassageContentHash,CreatedDateUtc,CreatedByUserId,IsDeleted)
 SELECT @WidePropositionAnchorId,@WideExecutionId,@WideBranchId,@LegalDocumentPassageId,@TenantId,@PageNumber,@Quote,@AnchorRoleCode,@PassageContentHash,SYSUTCDATETIME(),@UserId,0
-WHERE EXISTS(SELECT 1 FROM POLOXI.Legal_DocumentPassage WHERE LegalDocumentPassageId=@LegalDocumentPassageId AND IsDeleted=0);
+WHERE EXISTS(SELECT 1 FROM POLOXI.Legal_DocumentPassage WHERE LegalDocumentPassageId=@LegalDocumentPassageId AND TenantId=@TenantId AND IsDeleted=0);
 """;
         using var connection=await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(sql,anchors.Select(a=>new{a.WidePropositionAnchorId,a.WideExecutionId,a.WideBranchId,a.LegalDocumentPassageId,a.TenantId,a.PageNumber,a.Quote,a.AnchorRoleCode,a.PassageContentHash,UserId=userId}),cancellationToken:cancellationToken));
+        var inserted=await connection.ExecuteAsync(new CommandDefinition(sql,anchors.Select(a=>new{a.WidePropositionAnchorId,a.WideExecutionId,a.WideBranchId,a.LegalDocumentPassageId,a.TenantId,a.PageNumber,a.Quote,a.AnchorRoleCode,a.PassageContentHash,UserId=userId}),cancellationToken:cancellationToken));
+        if(inserted!=anchors.Count)throw new InvalidOperationException($"Only {inserted} of {anchors.Count} proposition anchors were persisted; one or more source passages were unavailable for the tenant.");
     }
 
     // V3.0: persists one adaptive-narrowing evaluation with its full transition provenance (never deleted).

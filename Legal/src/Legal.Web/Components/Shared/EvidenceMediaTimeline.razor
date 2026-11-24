@@ -1,0 +1,87 @@
+@using Legal.Application.Features.Intelligence.Decision
+@using Legal.Application.Features.Intelligence.Decision.Media
+@inject ApiClient Api
+@inject IJSRuntime JS
+
+<details class="emt-root"><summary><i class="bi bi-play-circle"></i> Time-linked media review · @_assets.Count assets</summary>
+    <p>Original audio/video intervals are media-relative, not event dates. Link review never accepts a proposition or changes scores.</p>
+    @if (_loadError is not null) { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div> }
+    <div class="emt-layout"><aside>@foreach (var asset in _assets) { <button type="button" class="um-btn um-btn-ghost" @onclick="() => SelectAssetAsync(asset)">@asset.OriginalFileName · @asset.AssetType</button> }</aside><section>
+        @if (_asset is not null)
+        {
+            <label>Immutable version<select class="form-select" value="@_version?.MediaAssetVersionId" @onchange="VersionChangedAsync">@foreach (var version in _versions) { <option value="@version.MediaAssetVersionId">Version @version.VersionNumber · @version.IngestedAtUtc.ToString("yyyy-MM-dd")</option> }</select></label>
+            @if (_version is not null)
+            {
+                @if (_asset.AssetType == MediaAssetType.Video) { <video id="@_playerId" controls preload="metadata" src="@($"/media/versions/{_version.MediaAssetVersionId}/content")"></video> }
+                else if (_asset.AssetType == MediaAssetType.Audio) { <audio id="@_playerId" controls preload="metadata" src="@($"/media/versions/{_version.MediaAssetVersionId}/content")"></audio> }
+                <p>Duration: @(_version.DurationMs?.ToString() ?? "not recorded") ms · Asserted capture: @_version.CaptureAssertedAtUtc · Ingested: @_version.IngestedAtUtc</p><small>SHA-256: @_version.ContentHash</small>
+                @foreach (var entry in _entries)
+                {
+                    <article><button type="button" class="um-btn um-btn-ghost" disabled="@(entry.StartMs is null || entry.EndMs is null)" @onclick="() => PlayAsync(entry)"><i class="bi bi-play-fill"></i> @entry.StartMs–@entry.EndMs ms</button><p>@entry.PropositionText</p><small>Speaker: @(entry.SpeakerLabel ?? "not attributed") · Segment: @entry.TranscriptSegmentRef · @entry.ReviewStatus</small><div><select class="form-select" aria-label="Media link review status" value="@entry.ReviewStatus" @onchange="e => ReviewAsync(entry, e.Value?.ToString())">@foreach (var option in Options.Where(o => o.CategoryCode == "MEDIA_REVIEW")) { <option value="@option.Code">@option.Name</option> }</select></div></article>
+                }
+                @if (_entries.Count == 0) { <p>No persisted anchored proposals for this version. Use the existing media annotation workflow to create a validated interval.</p> }
+                <a class="um-btn um-btn-primary" href="@($"/legal/media-evidence?matterId={MatterId}")">Open media annotation workspace</a>
+            }
+        }
+        else { <p>Select a registered audio or video source. No timestamps or transcript segments are fabricated.</p> }
+    </section></div>
+</details>
+@if (_pending is not null)
+{
+    <div class="emt-backdrop"><div class="um-confirm-dialog" role="dialog" aria-modal="true"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-exclamation-triangle"></i></div><h4>Reject this media evidence link?</h4><p>The source, interval and proposal remain in history.</p><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _pending = null">Cancel</button><button type="button" class="um-btn um-btn-primary" @onclick="ConfirmRejectAsync">Confirm rejection</button></div></div></div>
+}
+@code {
+    [Parameter] public Guid MatterId { get; set; }
+    [Parameter] public IReadOnlyList<EvidenceWorkspaceOption> Options { get; set; } = [];
+    private Guid _loaded;
+    private IReadOnlyList<MediaAsset> _assets = [];
+    private IReadOnlyList<MediaAssetVersion> _versions = [];
+    private IReadOnlyList<MediaTimelineEntry> _entries = [];
+    private MediaAsset? _asset;
+    private MediaAssetVersion? _version;
+    private MediaTimelineEntry? _pending;
+    private string? _loadError;
+    private readonly string _playerId = $"media-review-{Guid.NewGuid():N}";
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loaded == MatterId) return;
+        _loaded = MatterId; _asset = null; _version = null; _entries = [];
+        try { _assets = (await Api.GetMediaAssetsAsync(MatterId)).Where(a => a.AssetType is MediaAssetType.Audio or MediaAssetType.Video).ToArray(); }
+        catch (Exception ex) { _loadError = $"Media load failed: {ex.Message}"; }
+    }
+    private async Task SelectAssetAsync(MediaAsset asset)
+    {
+        _asset = asset; _entries = []; _loadError = null;
+        try { _versions = await Api.GetMediaAssetVersionsAsync(MatterId, asset.MediaAssetId); _version = _versions.FirstOrDefault(); await LoadTimelineAsync(); }
+        catch (Exception ex) { _loadError = $"Media version load failed: {ex.Message}"; }
+    }
+    private async Task VersionChangedAsync(ChangeEventArgs e)
+    {
+        if (Guid.TryParse(e.Value?.ToString(), out var id)) { _version = _versions.FirstOrDefault(v => v.MediaAssetVersionId == id); await LoadTimelineAsync(); }
+    }
+    private async Task LoadTimelineAsync()
+    {
+        _entries = [];
+        if (_version is null) return;
+        try { _entries = await Api.GetMediaTimelineAsync(MatterId, _version.MediaAssetVersionId); }
+        catch (Exception ex) { _loadError = $"Timeline load failed: {ex.Message}"; }
+    }
+    private async Task PlayAsync(MediaTimelineEntry entry)
+    {
+        try { var module = await JS.InvokeAsync<IJSObjectReference>("import", "./js/evidence-workspace.js"); await module.InvokeVoidAsync("playInterval", _playerId, entry.StartMs, entry.EndMs); await module.DisposeAsync(); }
+        catch (Exception ex) { _loadError = $"Interval playback failed: {ex.Message}"; }
+    }
+    private async Task ReviewAsync(MediaTimelineEntry entry, string? status)
+    {
+        if (status == "Rejected") { _pending = entry; return; }
+        if (status is null || _version is null) return;
+        try { await Api.ReviewMediaTimelineAsync(MatterId, _version.MediaAssetVersionId, entry.LinkId, new(status, entry.RowVersion)); await LoadTimelineAsync(); }
+        catch (Exception ex) { _loadError = $"Media review failed: {ex.Message}"; }
+    }
+    private async Task ConfirmRejectAsync()
+    {
+        if (_pending is null || _version is null) return;
+        try { await Api.ReviewMediaTimelineAsync(MatterId, _version.MediaAssetVersionId, _pending.LinkId, new("Rejected", _pending.RowVersion)); _pending = null; await LoadTimelineAsync(); }
+        catch (Exception ex) { _loadError = $"Media review failed: {ex.Message}"; }
+    }
+}

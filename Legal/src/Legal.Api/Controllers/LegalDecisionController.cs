@@ -18,7 +18,7 @@ namespace Legal.Api.Controllers;
 // (/legal/decision). Evolves independently from the Intelligence Wide (/legal/search) controller.
 [ApiController]
 [Route("api/legal_decision")]
-public sealed class LegalDecisionController(ILegalDecisionService service,IIntelligenceExecutionService executionService,ILegalDocumentCorpusRepository documentCorpusRepository,IAttorneyDecisionInputRepository attorneyDecisionInputRepository,IAttorneyDecisionInputService attorneyDecisionInputService,ILegalDecisionContractService decisionContractService,ILegalDocumentIntakeService documentIntakeService,ILegalMatterCorpusActivationService corpusActivationService,IDecisionIntegrityRepository integrityRepository,IMatterPropositionInformationValueService propositionInformationValueService,INextBestActionService nextBestActionService,IWhatToResolveNextService whatToResolveNextService,IPropositionIntegrationService propositionIntegrationService,IRetrievalPropositionReviewService retrievalReviewService,IRetrievalOrchestrationService retrievalOrchestrationService,ILegalAuthorityOrchestrationService legalAuthorityOrchestrationService,IDecisionRevisionResolver decisionRevisionResolver,Legal.Application.Features.Intelligence.Decision.Channels.IChannelScoringLpiService channelScoringLpiService,Legal.Application.Features.Intelligence.Decision.Channels.IMatterScoringTraceReader matterScoringTraceReader,ILegalDocumentBinaryStore documentBinaryStore,IOptions<DocumentIntelligenceOptions> documentOptions,ILogger<LegalDecisionController> logger) : ControllerBase
+public sealed class LegalDecisionController(ILegalDecisionService service,IIntelligenceExecutionService executionService,ILegalDocumentCorpusRepository documentCorpusRepository,IAttorneyDecisionInputRepository attorneyDecisionInputRepository,IAttorneyDecisionInputService attorneyDecisionInputService,ILegalDecisionContractService decisionContractService,ILegalDocumentIntakeService documentIntakeService,ILegalMatterCorpusActivationService corpusActivationService,IDecisionIntegrityRepository integrityRepository,IMatterPropositionInformationValueService propositionInformationValueService,INextBestActionService nextBestActionService,IWhatToResolveNextService whatToResolveNextService,IPropositionIntegrationService propositionIntegrationService,IRetrievalPropositionReviewService retrievalReviewService,IRetrievalOrchestrationService retrievalOrchestrationService,ILegalAuthorityOrchestrationService legalAuthorityOrchestrationService,IDecisionRevisionResolver decisionRevisionResolver,Legal.Application.Features.Intelligence.Decision.Channels.IChannelScoringLpiService channelScoringLpiService,Legal.Application.Features.Intelligence.Decision.Channels.IMatterScoringTraceReader matterScoringTraceReader,ILegalDocumentBinaryStore documentBinaryStore,IOptions<DocumentIntelligenceOptions> documentOptions,ILogger<LegalDecisionController> logger,IEvidenceWorkspaceRepository evidenceWorkspaceRepository) : ControllerBase
 {
     private const string CapabilityCode = JudzCapabilities.LegalDecision;
     private Guid TenantId => AuthenticatedRequestContext.GetTenantId(User) ?? throw new UnauthorizedAccessException("An authenticated tenant context is required.");
@@ -141,6 +141,9 @@ public sealed class LegalDecisionController(ILegalDecisionService service,IIntel
 
         var (denied, _) = await CapabilityGate.EnforceAsync(executionService, User, CapabilityCode, lookup.MatterId, null, cancellationToken);
         if (denied is not null) return denied;
+        if (!await evidenceWorkspaceRepository.CanReadVersionAsync(TenantId, ActorUserId, documentVersionId, EvidenceWorkspaceController.CanReadRestricted(User), cancellationToken))
+            return Forbid();
+        Response.Headers.CacheControl = "no-store";
 
         // Only block preview when the AV scan found a threat or is still pending. Both CLEAN and
         // NOT_DETECTED are safe outcomes ("no malware detected"); treat them as previewable.
@@ -571,13 +574,16 @@ public sealed class LegalDecisionController(ILegalDecisionService service,IIntel
     [HttpGet("matters/{matterId:guid}/documents")]
     [Authorize(Policy = IntelligencePolicies.Search)]
     public async Task<IActionResult> MatterDocuments(Guid matterId, CancellationToken cancellationToken)
-        => Ok(await documentCorpusRepository.GetMatterDocumentsAsync(TenantId, matterId, cancellationToken));
+    {
+        var ids = await evidenceWorkspaceRepository.GetReadableDocumentIdsAsync(TenantId, ActorUserId, matterId, EvidenceWorkspaceController.CanReadRestricted(User), cancellationToken);
+        return Ok((await documentCorpusRepository.GetMatterDocumentsAsync(TenantId, matterId, cancellationToken)).Where(d => ids.Contains(d.LegalDocumentId)).ToArray());
+    }
 
     // Matter-scoped evidence ↔ proposition graph for the Document Intelligence workspace.
     [HttpGet("matters/{matterId:guid}/evidence-graph")]
     [Authorize(Policy = IntelligencePolicies.Search)]
     public async Task<IActionResult> MatterEvidenceGraph(Guid matterId, CancellationToken cancellationToken)
-        => Ok(await documentCorpusRepository.GetMatterEvidenceGraphAsync(TenantId, matterId, cancellationToken));
+        => Ok((await evidenceWorkspaceRepository.GetAsync(TenantId, ActorUserId, matterId, EvidenceWorkspaceController.CanReadRestricted(User), cancellationToken)).Graph);
 
     // Appends an immutable, hash-verified source anchor (POLOXI.Legal_SourceAssertion) that pins an
     // evidence item and/or proposition-support edge to an exact character span in a document passage.
@@ -868,12 +874,30 @@ public sealed class LegalDecisionController(ILegalDecisionService service,IIntel
     public async Task<IActionResult> MatterWhatToResolveNext(Guid matterId, Guid sessionId, CancellationToken cancellationToken)
         => Ok(await whatToResolveNextService.GetAsync(TenantId, matterId, sessionId, ActorUserId, cancellationToken));
 
-    // Generates a randomized, source-traceable test corpus for a matter (used by "Generate Test Matter").
-    // Idempotent: returns the number of documents created (0 when the matter already has documents).
+    // Insert explicitly synthetic UI/repository fixtures; never promote evidence.
     [HttpPost("matters/{matterId:guid}/generate-test-corpus")]
     [Authorize(Policy = IntelligencePolicies.Search)]
-    public async Task<IActionResult> GenerateTestCorpus(Guid matterId, CancellationToken cancellationToken)
-        => Ok(new { DocumentsCreated = await documentCorpusRepository.GenerateRandomTestCorpusAsync(TenantId, ActorUserId, matterId, cancellationToken) });
+    public async Task<IActionResult> GenerateTestCorpus(Guid matterId, [FromServices] ILegalSampleCorpusService samples, CancellationToken cancellationToken)
+    {
+        var (denied, _) = await CapabilityGate.EnforceAsync(executionService, User, CapabilityCode, matterId, null, cancellationToken);
+        if (denied is not null) return denied;
+        try
+        {
+            var report = await samples.GenerateAsync(TenantId, ActorUserId, matterId, cancellationToken);
+            return report.State == "ATTENTION" ? Conflict(report) : Ok(report);
+        }
+        catch (KeyNotFoundException ex) { return NotFound(new { Error = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { Error = ex.Message }); }
+    }
+
+    [HttpGet("matters/{matterId:guid}/sample-corpus/legacy-report")]
+    [Authorize(Policy = IntelligencePolicies.Search)]
+    public async Task<IActionResult> SampleCorpusLegacyReport(Guid matterId, [FromServices] ILegalSampleCorpusService samples, CancellationToken cancellationToken)
+    {
+        var (denied, _) = await CapabilityGate.EnforceAsync(executionService, User, CapabilityCode, matterId, null, cancellationToken);
+        if (denied is not null) return denied;
+        return Ok(await samples.InspectLegacyAsync(TenantId, matterId, cancellationToken));
+    }
 
     // ── Continuous Decision Integrity — Decision Change Review workspace ─────────────────────────
     // Tenant-wide list of matters with change activity (workspace landing list).
@@ -1042,7 +1066,10 @@ public sealed class LegalDecisionController(ILegalDecisionService service,IIntel
     [HttpGet("matters/{matterId:guid}/evidence-occurrences")]
     [Authorize(Policy = IntelligencePolicies.Search)]
     public async Task<IActionResult> MatterEvidenceOccurrences(Guid matterId, CancellationToken cancellationToken)
-        => Ok(await documentCorpusRepository.GetEvidenceOccurrencesAsync(TenantId, matterId, cancellationToken));
+    {
+        var ids = await evidenceWorkspaceRepository.GetReadableDocumentIdsAsync(TenantId, ActorUserId, matterId, EvidenceWorkspaceController.CanReadRestricted(User), cancellationToken);
+        return Ok((await documentCorpusRepository.GetEvidenceOccurrencesAsync(TenantId, matterId, cancellationToken)).Where(o => ids.Contains(o.LegalDocumentId)).ToArray());
+    }
 
     // Declares how many files a batch expects to process, so the dashboard shows discovered-vs-accepted.
     [HttpPut("matters/{matterId:guid}/upload-batches/{batchId:guid}/discovered")]
@@ -1182,6 +1209,8 @@ public sealed class LegalDecisionController(ILegalDecisionService service,IIntel
     {
         var matterId = await documentCorpusRepository.GetDocumentMatterIdAsync(TenantId, documentVersionId, cancellationToken);
         if (matterId is null) return NotFound();
+        if (!await evidenceWorkspaceRepository.CanReadVersionAsync(TenantId, ActorUserId, documentVersionId, EvidenceWorkspaceController.CanReadRestricted(User), cancellationToken))
+            return Forbid();
         return Ok(await documentCorpusRepository.GetDocumentPassagesAsync(TenantId, documentVersionId, cancellationToken));
     }
 

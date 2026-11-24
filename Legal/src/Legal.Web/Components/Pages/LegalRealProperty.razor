@@ -1,0 +1,25 @@
+@page "/legal/realproperty"
+@using Legal.Application.Features.Intelligence.Decision
+@inject ApiClient Api
+
+<LegalWorkspace>
+<div class="intel-page rp-command">
+    <header class="intel-header"><div><span><i class="bi bi-buildings"></i> LEGAL DECISION INTELLIGENCE · REAL PROPERTY</span><h1>Real Property Command Center</h1><p>Review parcels, competing interests and source-grounded decision questions across your property matters.</p></div><div class="um-header-actions"><button type="button" class="um-btn um-btn-ghost" disabled="@_loading" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise"></i> Refresh</button><a class="um-btn um-btn-primary" href="/legal/matters?matterType=REAL_PROPERTY"><i class="bi bi-plus-lg"></i> New property matter</a></div></header>
+    <div class="rp-filter"><input class="form-control" placeholder="Search property matter titles, jurisdiction and descriptions…" aria-label="Search property matters" @bind="_search" @bind:event="oninput" /><select class="form-select" aria-label="Filter subtype" @bind="_subtype"><option value="">All property subtypes</option>@foreach(var subtype in _subtypes){<option value="@subtype.Code">@subtype.Name</option>}</select></div>
+    @if(_loadError is not null){<div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>}
+    <div class="rp-subtypes"><button type="button" class="rp-subtype @(_subtype=="" ? "rp-active" : null)" @onclick='() => _subtype = ""'><strong>All Real Property</strong><span>@_matters.Count matters</span></button>@foreach(var subtype in _subtypes){<button type="button" class="rp-subtype @(_subtype==subtype.Code ? "rp-active" : null)" title="@subtype.Description" @onclick="() => _subtype=subtype.Code"><strong>@subtype.Name</strong><span>@_matters.Count(m => m.DomainPackMatterTypeCode==subtype.Code) matters</span></button>}</div>
+    @if(_loading){<div class="rp-empty">Loading tenant property matters…</div>}
+    else if(!Filtered.Any()){<div class="rp-empty"><i class="bi bi-buildings"></i><h2>No matching property matters</h2><p>Create a Real Property matter and select its database-backed subtype to begin building its dossier.</p></div>}
+    else{<div class="rp-matters">@foreach(var matter in Filtered){<a class="rp-matter" href="@($"/legal/matters/{matter.DecisionMatterId}")"><div class="rp-matter-top"><i class="bi bi-folder2-open"></i><span>@matter.StatusCode</span></div><h2>@matter.Title</h2><p>@(matter.DomainPackMatterTypeName ?? matter.Subtype ?? "Subtype not recorded")</p><small>@(matter.Jurisdiction ?? "Jurisdiction not recorded")</small><footer><span>Updated @((matter.ModifiedDateUtc ?? matter.CreatedDateUtc).ToLocalTime().ToString("MMM d, yyyy"))</span><strong>Open dossier <i class="bi bi-arrow-right"></i></strong></footer></a>}</div>}
+</div>
+</LegalWorkspace>
+@code{
+    private bool _loading=true;
+    private string? _loadError;
+    private string _search="",_subtype="";
+    private List<DecisionMatterDto> _matters=[];
+    private List<MatterSubtypeDto> _subtypes=[];
+    private IEnumerable<DecisionMatterDto> Filtered=>_matters.Where(m=>(string.IsNullOrEmpty(_subtype)||m.DomainPackMatterTypeCode==_subtype)&&(string.IsNullOrWhiteSpace(_search)||m.Title.Contains(_search,StringComparison.OrdinalIgnoreCase)||(m.Jurisdiction?.Contains(_search,StringComparison.OrdinalIgnoreCase)??false)||(m.Description?.Contains(_search,StringComparison.OrdinalIgnoreCase)??false)));
+    protected override Task OnInitializedAsync()=>LoadAsync();
+    private async Task LoadAsync(){_loading=true;_loadError=null;try{_subtypes=(await Api.GetLegalDecisionMatterSubtypesAsync()).Where(s=>s.MatterTypeCode=="REAL_PROPERTY").OrderBy(s=>s.SortOrder).ToList();_matters=(await Api.GetLegalDecisionMattersAsync()).Where(m=>string.Equals(m.MatterTypeCode,"REAL_PROPERTY",StringComparison.OrdinalIgnoreCase)).OrderByDescending(m=>m.ModifiedDateUtc??m.CreatedDateUtc).ToList();}catch(Exception ex){_loadError=ex.Message;}finally{_loading=false;}}
+}
