@@ -1,0 +1,38 @@
+-- Uses existing insured/policy/configuration records; all test writes are rolled back.
+SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON; SET NUMERIC_ROUNDABORT OFF; SET XACT_ABORT ON;
+BEGIN TRAN;
+DECLARE @Tenant UNIQUEIDENTIFIER,@Policy UNIQUEIDENTIFIER,@Endorsement UNIQUEIDENTIFIER,@Account UNIQUEIDENTIFIER,@Carrier UNIQUEIDENTIFIER,@Term UNIQUEIDENTIFIER=NEWID(),@Positive UNIQUEIDENTIFIER=NEWID(),@Negative UNIQUEIDENTIFIER=NEWID(),@Invoice UNIQUEIDENTIFIER=NEWID(),@CreditInvoice UNIQUEIDENTIFIER=NEWID(),@Allocation UNIQUEIDENTIFIER=NEWID(),@Status INT;
+SELECT TOP 1 @Tenant=p.TenantId,@Policy=p.PolicyId,@Endorsement=e.EndorsementId,@Account=p.AccountId,@Carrier=p.CarrierId FROM Submissions.BoundPolicy p JOIN Policy.PolicyEndorsement e ON e.TenantId=p.TenantId AND e.PolicyId=p.PolicyId WHERE p.IsDeleted=0 AND e.IsDeleted=0 AND EXISTS(SELECT 1 FROM Accounting.PolicyAccountingOption o WHERE o.TenantId=p.TenantId AND o.OptionCode=N'UnappliedCredit' AND o.IsActive=1 AND o.IsDeleted=0);
+IF @Policy IS NULL THROW 52600,N'Test requires an existing policy, endorsement and accounting settings.',1;
+UPDATE Accounting.PolicyAccountingState SET IsDeleted=1 WHERE TenantId=@Tenant AND PolicyId=@Policy;
+INSERT Accounting.PolicyAccountingState(PolicyAccountingStateId,TenantId,PolicyId,PolicyTermId,PolicyCreatedEventId,BillingTypeCode,PremiumAmount,CommissionRatePct) VALUES(NEWID(),@Tenant,@Policy,@Term,NEWID(),N'AgencyBill',1000,10);
+UPDATE Accounting.PolicyAccountingOption SET NumericValue=3 WHERE TenantId=@Tenant AND OptionGroupCode=N'Installment' AND OptionCode=N'DefaultCount' AND IsDeleted=0;
+UPDATE Policy.PolicyEndorsement SET CommissionImpactCode=N'RecalculateCommission' WHERE TenantId=@Tenant AND EndorsementId=@Endorsement;
+SELECT @Status=s.StatusCodeId FROM Master.StatusCode s JOIN Master.StatusCategory c ON c.StatusCategoryId=s.StatusCategoryId WHERE c.CategoryCode=N'INVOICE' AND s.StatusCode=N'FINALIZED';
+INSERT Billing.Invoice(InvoiceId,TenantId,AccountId,InvoiceNumber,InvoiceDate,DueDate,InvoiceStatusCodeId,CurrencyCode,TotalAmount,BalanceAmount,PolicyId,SourceEventId,BillingTypeCode,StatusCode)
+VALUES(@Invoice,@Tenant,@Account,CONCAT(N'TEST-',@Positive),CONVERT(date,SYSUTCDATETIME()),CONVERT(date,SYSUTCDATETIME()),@Status,N'USD',110.01,110.01,@Policy,@Positive,N'AgencyBill',N'Open'),(@CreditInvoice,@Tenant,@Account,CONCAT(N'TEST-',@Negative),CONVERT(date,SYSUTCDATETIME()),CONVERT(date,SYSUTCDATETIME()),@Status,N'USD',-55,-55,@Policy,@Negative,N'AgencyBill',N'Open');
+EXEC Accounting.PostEndorsement @Tenant,@Positive,@Endorsement,@Policy,@Invoice,N'USD',100,5,5.01,110.01,N'Invoice';
+EXEC Accounting.PostEndorsement @Tenant,@Positive,@Endorsement,@Policy,@Invoice,N'USD',100,5,5.01,110.01,N'Invoice';
+EXEC Accounting.PostEndorsement @Tenant,@Negative,@Endorsement,@Policy,@CreditInvoice,N'USD',-50,-2,-3,-55,N'Refund';
+IF (SELECT COUNT(*) FROM Finance.JournalEntry WHERE TenantId=@Tenant AND SourceEventId=@Positive)<>1 THROW 52601,N'Retry created duplicate journal.',1;
+IF EXISTS(SELECT 1 FROM Finance.JournalEntry j JOIN Finance.JournalEntryLine l ON l.JournalEntryId=j.JournalEntryId WHERE j.SourceEventId IN(@Positive,@Negative) GROUP BY j.JournalEntryId,j.TotalDebit,j.TotalCredit HAVING SUM(l.DebitAmount)<>SUM(l.CreditAmount) OR SUM(l.DebitAmount)<>j.TotalDebit OR SUM(l.CreditAmount)<>j.TotalCredit) THROW 52602,N'Journal is not balanced.',1;
+DECLARE @Receivable UNIQUEIDENTIFIER=(SELECT AgencyBillReceivableId FROM Billing.AgencyBillReceivable WHERE TenantId=@Tenant AND SourceEventId=@Positive),@Installment UNIQUEIDENTIFIER,@Credit UNIQUEIDENTIFIER=(SELECT CreditId FROM Billing.EndorsementCredit WHERE TenantId=@Tenant AND SourceEventId=@Negative);
+IF (SELECT SUM(InstallmentAmount) FROM Billing.AgencyBillInstallment WHERE TenantId=@Tenant AND AgencyBillReceivableId=@Receivable)<>110.01 THROW 52603,N'Installment rounding lost value.',1;
+IF (SELECT AppliedAmount FROM Billing.EndorsementCredit WHERE CreditId=@Credit)<>0 THROW 52604,N'Credit was automatically allocated.',1;
+SELECT TOP 1 @Installment=AgencyBillInstallmentId FROM Billing.AgencyBillInstallment WHERE TenantId=@Tenant AND AgencyBillReceivableId=@Receivable ORDER BY InstallmentNumber;
+EXEC Billing.ApplyEndorsementCredit @Tenant,@Allocation,@Credit,@Installment,20,NULL,N'Rollback-only integration test',0;
+EXEC Billing.ApplyEndorsementCredit @Tenant,@Allocation,@Credit,@Installment,20,NULL,N'Rollback-only integration test',0;
+IF (SELECT BalanceAmount FROM Billing.EndorsementCredit WHERE CreditId=@Credit)<>35 OR (SELECT BalanceAmount FROM Billing.Invoice WHERE InvoiceId=@Invoice)<>90.01 THROW 52605,N'Partial allocation or retry balance failed.',1;
+IF (SELECT BalanceAmount FROM Billing.Invoice WHERE InvoiceId=@CreditInvoice)<>-35 THROW 52610,N'Credit memo balance did not follow allocation.',1;
+EXEC Billing.ApplyEndorsementCredit @Tenant,@Allocation,@Credit,@Installment,20,NULL,N'Reverse integration test',1;
+EXEC Billing.ApplyEndorsementCredit @Tenant,@Allocation,@Credit,@Installment,20,NULL,N'Reverse retry test',1;
+IF (SELECT BalanceAmount FROM Billing.EndorsementCredit WHERE CreditId=@Credit)<>55 OR (SELECT BalanceAmount FROM Billing.Invoice WHERE InvoiceId=@Invoice)<>110.01 THROW 52606,N'Reversal did not restore balances.',1;
+IF NOT EXISTS(SELECT 1 FROM Billing.EndorsementCreditAllocation WHERE AllocationId=@Allocation AND ReversalJournalEntryId IS NOT NULL) THROW 52607,N'Reversal link is missing.',1;
+DECLARE @Direct UNIQUEIDENTIFIER=NEWID();
+UPDATE Accounting.PolicyAccountingState SET BillingTypeCode=N'DirectBill' WHERE TenantId=@Tenant AND PolicyId=@Policy AND IsDeleted=0;
+UPDATE Accounting.PolicyAccountingOption SET IsDefault=CASE WHEN OptionCode=N'CommissionOnly' THEN 1 ELSE 0 END WHERE TenantId=@Tenant AND OptionGroupCode=N'EndorsementDirectBill' AND IsDeleted=0;
+EXEC Accounting.PostEndorsement @Tenant,@Direct,@Endorsement,@Policy,NULL,N'USD',-100,0,0,-100,N'Refund';
+IF EXISTS(SELECT 1 FROM Billing.EndorsementCredit WHERE SourceEventId=@Direct) OR EXISTS(SELECT 1 FROM Billing.AgencyBillReceivable WHERE SourceEventId=@Direct) THROW 52608,N'Carrier-owned premium created agency billing.',1;
+IF NOT EXISTS(SELECT 1 FROM Finance.JournalEntry WHERE SourceEventId=@Direct AND TotalDebit=10 AND TotalCredit=10) THROW 52609,N'Direct-bill commission reversal failed.',1;
+ROLLBACK;
+PRINT N'PASS: balanced additional/return premium, retry idempotency, exact installments, unapplied credits, partial allocation and linked reversal, direct-bill commission-only. All test writes rolled back.';

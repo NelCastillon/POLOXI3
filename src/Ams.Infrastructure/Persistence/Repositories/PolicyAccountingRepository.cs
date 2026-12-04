@@ -59,6 +59,7 @@ COMMIT; SELECT @JournalEntryId;
     {
         const string sql = """
 SET XACT_ABORT ON;
+SET ARITHABORT ON;
 SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
 BEGIN TRANSACTION;
 
@@ -67,13 +68,14 @@ DECLARE @PolicyNumber NVARCHAR(80),@BillingTypeCode NVARCHAR(50),@PaymentPlan NV
 DECLARE @AccountId UNIQUEIDENTIFIER,@CarrierId UNIQUEIDENTIFIER,@ProducerId UNIQUEIDENTIFIER,@CommissionTransactionId UNIQUEIDENTIFIER;
 DECLARE @EffectiveDate DATE,@ExpirationDate DATE,@Premium DECIMAL(18,2),@Fees DECIMAL(18,2),@Taxes DECIMAL(18,2),@InvoiceTotal DECIMAL(18,2),@CommissionRate DECIMAL(9,4),@CommissionAmount DECIMAL(18,2),@CarrierPayable DECIMAL(18,2);
 DECLARE @InvoiceId UNIQUEIDENTIFIER,@ReceivableId UNIQUEIDENTIFIER,@CarrierPayableId UNIQUEIDENTIFIER,@ExpectedReceivableId UNIQUEIDENTIFIER,@JournalEntryId UNIQUEIDENTIFIER,@StateId UNIQUEIDENTIFIER;
-DECLARE @InstallmentCount INT,@GraceDays INT,@InsuredDueDays INT,@CarrierDueDays INT,@TrustRequired BIT,@Now DATETIME2=SYSUTCDATETIME();
+DECLARE @InstallmentCount INT,@GraceDays INT,@InsuredDueDays INT,@CarrierDueDays INT,@InvoiceStatusId INT,@TrustRequired BIT,@Now DATETIME2=SYSUTCDATETIME();
 DECLARE @ArAccount UNIQUEIDENTIFIER,@PremiumPayableAccount UNIQUEIDENTIFIER,@FeeRevenueAccount UNIQUEIDENTIFIER,@TaxPayableAccount UNIQUEIDENTIFIER,@CommissionReceivableAccount UNIQUEIDENTIFIER,@CommissionRevenueAccount UNIQUEIDENTIFIER;
 
 SELECT @PolicyId=e.PolicyId,@PolicyTermId=e.PolicyTermId,@PolicyBindTransactionId=e.PolicyBindTransactionId,@CreatedByUserId=e.CreatedByUserId
 FROM Accounting.PolicyCreatedEvent e WITH(UPDLOCK,HOLDLOCK)
 WHERE e.PolicyCreatedEventId=@EventId AND e.TenantId=@TenantId AND e.StatusCode=N'Processing' AND e.IsDeleted=0;
 IF @PolicyId IS NULL THROW 52300,N'PolicyCreated accounting event is not actively claimed.',1;
+IF EXISTS(SELECT 1 FROM Accounting.PolicyAccountingState WHERE TenantId=@TenantId AND PolicyCreatedEventId=@EventId AND StatusCode=N'Synchronized' AND IsDeleted=0) BEGIN COMMIT; RETURN; END;
 
 SELECT @PolicyNumber=bp.PolicyNumber,@AccountId=bp.AccountId,@CarrierId=bp.CarrierId,
        @EffectiveDate=pt.EffectiveDate,@ExpirationDate=pt.ExpirationDate,@Premium=COALESCE(pt.WrittenPremium,pt.AnnualizedPremium,0),
@@ -90,7 +92,8 @@ FROM Submissions.PolicyBindTransaction pbt
 LEFT JOIN Submissions.BinderReview br ON br.TenantId=pbt.TenantId AND br.PolicyBindTransactionId=pbt.PolicyBindTransactionId AND br.IsDeleted=0
 WHERE pbt.TenantId=@TenantId AND pbt.PolicyBindTransactionId=@PolicyBindTransactionId AND pbt.IsDeleted=0;
 SET @CommissionRate=COALESCE(@CommissionRate,0); SET @CommissionAmount=COALESCE(@CommissionAmount,ROUND(@Premium*@CommissionRate/100,2));
-SET @CarrierPayable=CASE WHEN @Premium-@CommissionAmount<0 THEN 0 ELSE @Premium-@CommissionAmount END;
+IF @Premium<0 OR @Fees<0 OR @Taxes<0 OR @CommissionAmount<0 OR @CommissionAmount>@Premium THROW 52303,N'Policy amounts must be nonnegative and commission cannot exceed premium.',1;
+SET @CarrierPayable=@Premium-@CommissionAmount;
 SET @InvoiceTotal=@Premium+@Fees+@Taxes;
 SELECT @AccountName=AccountName FROM Client.Account WHERE TenantId=@TenantId AND AccountId=@AccountId AND IsDeleted=0;
 SELECT @CarrierName=CarrierName FROM Agency.Carrier WHERE TenantId=@TenantId AND CarrierId=@CarrierId AND IsDeleted=0;
@@ -105,14 +108,16 @@ SET @GraceDays=COALESCE(@GraceDays,10); SET @InstallmentCount=COALESCE(@Installm
 SET @InstallmentCount=CASE WHEN @PaymentPlan LIKE N'%12%' OR @PaymentPlan LIKE N'%Monthly%' THEN 12 WHEN @PaymentPlan LIKE N'%Quarter%' OR @PaymentPlan LIKE N'%4%' THEN 4 WHEN @PaymentPlan LIKE N'%Semi%' OR @PaymentPlan LIKE N'%2%' THEN 2 WHEN @PaymentPlan LIKE N'%Annual%' OR @PaymentPlan LIKE N'%Full%' THEN 1 ELSE @InstallmentCount END;
 SET @InstallmentCount=CASE WHEN @InstallmentCount<1 THEN 1 WHEN @InstallmentCount>120 THEN 120 ELSE @InstallmentCount END;
 
-SELECT @CommissionTransactionId=TransactionId FROM Commission.CommissionTransaction WHERE TenantId=@TenantId AND SourceEntityName=N'Policy' AND SourceEntityId=@PolicyId AND IsDeleted=0 ORDER BY CreatedDateUtc;
+SELECT TOP 1 @CommissionTransactionId=TransactionId FROM Commission.CommissionTransaction WHERE TenantId=@TenantId AND SourceEntityName=N'Policy' AND SourceEntityId=@PolicyId AND IsDeleted=0 ORDER BY CreatedDateUtc,TransactionId;
 
 IF @BillingTypeCode=N'AgencyBill'
 BEGIN
     SELECT @InvoiceId=InvoiceId FROM Billing.Invoice WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND SourceEventId=@EventId AND IsDeleted=0;
-    IF @InvoiceId IS NULL BEGIN SET @InvoiceId=NEWID(); INSERT Billing.Invoice(InvoiceId,TenantId,InvoiceNumber,AccountId,PolicyId,PolicyTermId,SourceEventId,InvoiceDate,DueDate,TotalAmount,BalanceAmount,CurrencyCode,BillingTypeCode,StatusCode,InvoiceStatusCodeId,CreatedDateUtc,CreatedByUserId,IsDeleted) VALUES(@InvoiceId,@TenantId,CONCAT(N'INV-',REPLACE(@PolicyNumber,N' ',N'')),@AccountId,@PolicyId,@PolicyTermId,@EventId,@EffectiveDate,DATEADD(day,@InsuredDueDays,@EffectiveDate),@InvoiceTotal,@InvoiceTotal,N'USD',N'AgencyBill',N'Open',N'Open',@Now,@CreatedByUserId,0); END;
-    INSERT Billing.InvoiceLine(InvoiceLineId,TenantId,InvoiceId,PolicyId,PolicyTermId,SourceEventId,LineOrder,LineTypeCode,ItemCode,Description,Amount,IsCarrierMoney,RevenueRecognitionCode,CreatedDateUtc,CreatedByUserId,IsDeleted)
-    SELECT NEWID(),@TenantId,@InvoiceId,@PolicyId,@PolicyTermId,@EventId,v.LineOrder,v.LineTypeCode,v.ItemCode,v.Description,v.Amount,v.IsCarrierMoney,v.RevenueCode,@Now,@CreatedByUserId,0 FROM (VALUES(1,N'Premium',N'PREMIUM',N'Policy premium',@Premium,CONVERT(bit,1),N'CarrierMoney'),(2,N'AgencyFee',N'AGENCY_FEE',N'Agency fee',@Fees,CONVERT(bit,0),N'AgencyRevenue'),(3,N'Tax',N'PREMIUM_TAX',N'Premium and regulatory taxes',@Taxes,CONVERT(bit,1),N'TaxLiability'))v(LineOrder,LineTypeCode,ItemCode,Description,Amount,IsCarrierMoney,RevenueCode) WHERE v.Amount<>0 AND NOT EXISTS(SELECT 1 FROM Billing.InvoiceLine x WHERE x.TenantId=@TenantId AND x.SourceEventId=@EventId AND x.LineTypeCode=v.LineTypeCode AND x.IsDeleted=0);
+    SELECT @InvoiceStatusId=s.StatusCodeId FROM Master.StatusCode s JOIN Master.StatusCategory c ON c.StatusCategoryId=s.StatusCategoryId WHERE c.CategoryCode=N'INVOICE' AND s.StatusCode=CASE WHEN @InvoiceTotal=0 THEN N'PAID' ELSE N'FINALIZED' END AND s.IsActive=1;
+    IF @InvoiceStatusId IS NULL THROW 52304,N'Configure active invoice lifecycle statuses before posting.',1;
+    IF @InvoiceId IS NULL BEGIN SET @InvoiceId=NEWID(); INSERT Billing.Invoice(InvoiceId,TenantId,InvoiceNumber,AccountId,PolicyId,PolicyTermId,SourceEventId,InvoiceDate,DueDate,TotalAmount,BalanceAmount,CurrencyCode,BillingTypeCode,StatusCode,InvoiceStatusCodeId,CreatedDateUtc,CreatedByUserId,IsDeleted) VALUES(@InvoiceId,@TenantId,CONCAT(N'INV-',REPLACE(@PolicyNumber,N' ',N'')),@AccountId,@PolicyId,@PolicyTermId,@EventId,@EffectiveDate,DATEADD(day,@InsuredDueDays,@EffectiveDate),@InvoiceTotal,@InvoiceTotal,N'USD',N'AgencyBill',CASE WHEN @InvoiceTotal=0 THEN N'Paid' ELSE N'Open' END,@InvoiceStatusId,@Now,@CreatedByUserId,0); END;
+    INSERT Billing.InvoiceLine(InvoiceLineId,TenantId,InvoiceId,PolicyId,PolicyTermId,SourceEventId,[LineNo],LineTypeCode,ItemCode,LineDescription,Quantity,UnitPrice,LineAmount,TaxAmount,Amount,IsCarrierMoney,RevenueRecognitionCode,CreatedByUserId,IsDeleted)
+    SELECT NEWID(),@TenantId,@InvoiceId,@PolicyId,@PolicyTermId,@EventId,v.LineOrder,v.LineTypeCode,v.ItemCode,v.Description,1,v.Amount,v.Amount,0,v.Amount,v.IsCarrierMoney,v.RevenueCode,@CreatedByUserId,0 FROM (VALUES(1,N'Premium',N'PREMIUM',N'Policy premium',@Premium,CONVERT(bit,1),N'CarrierMoney'),(2,N'AgencyFee',N'AGENCY_FEE',N'Agency fee',@Fees,CONVERT(bit,0),N'AgencyRevenue'),(3,N'Tax',N'PREMIUM_TAX',N'Premium and regulatory taxes',@Taxes,CONVERT(bit,1),N'TaxLiability'))v(LineOrder,LineTypeCode,ItemCode,Description,Amount,IsCarrierMoney,RevenueCode) WHERE v.Amount<>0 AND NOT EXISTS(SELECT 1 FROM Billing.InvoiceLine x WHERE x.TenantId=@TenantId AND x.SourceEventId=@EventId AND x.LineTypeCode=v.LineTypeCode AND x.IsDeleted=0);
     SELECT @ReceivableId=AgencyBillReceivableId FROM Billing.AgencyBillReceivable WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND SourceEventId=@EventId AND IsDeleted=0;
     IF @ReceivableId IS NULL BEGIN SET @ReceivableId=NEWID(); INSERT Billing.AgencyBillReceivable(AgencyBillReceivableId,TenantId,ReceivableNumber,SourceTypeCode,SourceInvoiceId,PolicyId,PolicyTermId,AccountId,CarrierId,BillingTypeCode,CurrencyCode,TransactionDate,DueDate,OriginalAmount,AllocatedAmount,AdjustedAmount,StatusCode,DelinquencyStageCode,Notes,CreatedDateUtc,CreatedByUserId,IsDeleted,SourceEventId) VALUES(@ReceivableId,@TenantId,CONCAT(N'AR-',REPLACE(@PolicyNumber,N' ',N'')),N'PolicyCreated',@InvoiceId,@PolicyId,@PolicyTermId,@AccountId,@CarrierId,N'AgencyBill',N'USD',@EffectiveDate,DATEADD(day,@InsuredDueDays,@EffectiveDate),@InvoiceTotal,0,0,N'Open',N'Current',N'Created from committed policy.',@Now,@CreatedByUserId,0,@EventId); END;
     ;WITH n AS(SELECT 1 i UNION ALL SELECT i+1 FROM n WHERE i<@InstallmentCount)
@@ -144,8 +149,8 @@ BEGIN
     END;
 END;
 
-SELECT @ArAccount=MAX(CASE WHEN o.OptionCode=N'AccountsReceivable' THEN a.GLAccountId END),@PremiumPayableAccount=MAX(CASE WHEN o.OptionCode=N'PremiumPayable' THEN a.GLAccountId END),@FeeRevenueAccount=MAX(CASE WHEN o.OptionCode=N'AgencyFeeRevenue' THEN a.GLAccountId END),@TaxPayableAccount=MAX(CASE WHEN o.OptionCode=N'PremiumTaxPayable' THEN a.GLAccountId END),@CommissionReceivableAccount=MAX(CASE WHEN o.OptionCode=N'CommissionReceivable' THEN a.GLAccountId END),@CommissionRevenueAccount=MAX(CASE WHEN o.OptionCode=N'CommissionRevenue' THEN a.GLAccountId END)
-FROM Accounting.PolicyAccountingOption o JOIN Finance.GLAccount a ON a.TenantId=o.TenantId AND a.AccountCode=o.TextValue AND a.IsDeleted=0 AND a.IsActive=1 WHERE o.TenantId=@TenantId AND o.OptionGroupCode=N'GLAccount' AND o.IsActive=1 AND o.IsDeleted=0;
+SELECT @ArAccount=MAX(CASE WHEN o.OptionCode=N'AccountsReceivable' THEN a.ChartOfAccountId END),@PremiumPayableAccount=MAX(CASE WHEN o.OptionCode=N'PremiumPayable' THEN a.ChartOfAccountId END),@FeeRevenueAccount=MAX(CASE WHEN o.OptionCode=N'AgencyFeeRevenue' THEN a.ChartOfAccountId END),@TaxPayableAccount=MAX(CASE WHEN o.OptionCode=N'PremiumTaxPayable' THEN a.ChartOfAccountId END),@CommissionReceivableAccount=MAX(CASE WHEN o.OptionCode=N'CommissionReceivable' THEN a.ChartOfAccountId END),@CommissionRevenueAccount=MAX(CASE WHEN o.OptionCode=N'CommissionRevenue' THEN a.ChartOfAccountId END)
+FROM Accounting.PolicyAccountingOption o JOIN Finance.ChartOfAccount a ON a.TenantId=o.TenantId AND a.AccountCode=o.TextValue AND a.IsDeleted=0 AND a.IsActive=1 AND a.IsPostable=1 WHERE o.TenantId=@TenantId AND o.OptionGroupCode=N'GLAccount' AND o.IsActive=1 AND o.IsDeleted=0;
 IF (@BillingTypeCode=N'AgencyBill' AND (@ArAccount IS NULL OR @PremiumPayableAccount IS NULL OR (@Fees<>0 AND @FeeRevenueAccount IS NULL) OR (@Taxes<>0 AND @TaxPayableAccount IS NULL) OR (@CommissionAmount<>0 AND @CommissionRevenueAccount IS NULL))) OR (@BillingTypeCode=N'DirectBill' AND @CommissionAmount<>0 AND (@CommissionReceivableAccount IS NULL OR @CommissionRevenueAccount IS NULL)) THROW 52302,N'Required tenant GL account mapping is missing.',1;
 SELECT @JournalEntryId=JournalEntryId FROM Finance.JournalEntry WHERE TenantId=@TenantId AND SourceEventId=@EventId AND EntryTypeCode=N'PolicyCreated' AND IsDeleted=0;
 IF @JournalEntryId IS NULL
@@ -154,16 +159,13 @@ BEGIN
     INSERT Finance.JournalEntry(JournalEntryId,TenantId,EntryNumber,EntryDate,Description,TotalDebit,TotalCredit,StatusCode,CreatedDateUtc,CreatedByUserId,IsDeleted,PolicyId,PolicyTermId,SourceEventId,EntryTypeCode) VALUES(@JournalEntryId,@TenantId,CONCAT(N'JE-POL-',RIGHT(REPLACE(CONVERT(NVARCHAR(36),@PolicyId),N'-',N''),12)),@EffectiveDate,CONCAT(N'Policy created accounting - ',@PolicyNumber),CASE WHEN @BillingTypeCode=N'AgencyBill' THEN @InvoiceTotal ELSE @CommissionAmount END,CASE WHEN @BillingTypeCode=N'AgencyBill' THEN @InvoiceTotal ELSE @CommissionAmount END,N'Posted',@Now,@CreatedByUserId,0,@PolicyId,@PolicyTermId,@EventId,N'PolicyCreated');
     IF @BillingTypeCode=N'AgencyBill'
     BEGIN
-        INSERT Finance.JournalEntryLine(LineId,JournalEntryId,GLAccountId,DebitAmount,CreditAmount,Description,LineOrder,TenantId,PolicyId,AccountingCategoryCode) VALUES(NEWID(),@JournalEntryId,@ArAccount,@InvoiceTotal,0,N'Accounts receivable',1,@TenantId,@PolicyId,N'AccountsReceivable');
-        IF @CarrierPayable<>0 INSERT Finance.JournalEntryLine VALUES(NEWID(),@JournalEntryId,@PremiumPayableAccount,0,@CarrierPayable,N'Carrier premium payable',2,@TenantId,@PolicyId,N'PremiumPayable');
-        IF @CommissionAmount<>0 INSERT Finance.JournalEntryLine VALUES(NEWID(),@JournalEntryId,@CommissionRevenueAccount,0,@CommissionAmount,N'Agency commission revenue',3,@TenantId,@PolicyId,N'CommissionRevenue');
-        IF @Fees<>0 INSERT Finance.JournalEntryLine VALUES(NEWID(),@JournalEntryId,@FeeRevenueAccount,0,@Fees,N'Agency fee revenue',4,@TenantId,@PolicyId,N'AgencyFeeRevenue');
-        IF @Taxes<>0 INSERT Finance.JournalEntryLine VALUES(NEWID(),@JournalEntryId,@TaxPayableAccount,0,@Taxes,N'Premium tax payable',5,@TenantId,@PolicyId,N'PremiumTaxPayable');
+        INSERT Finance.JournalEntryLine(JournalEntryLineId,JournalEntryId,ChartOfAccountId,DebitAmount,CreditAmount,Memo,[LineNo],TenantId,PolicyId,AccountingCategoryCode)
+        SELECT NEWID(),@JournalEntryId,v.AccountId,v.Debit,v.Credit,v.Memo,v.LineOrder,@TenantId,@PolicyId,v.Category FROM (VALUES(@ArAccount,@InvoiceTotal,CONVERT(decimal(18,2),0),N'Accounts receivable',1,N'AccountsReceivable'),(@PremiumPayableAccount,0,@CarrierPayable,N'Carrier premium payable',2,N'PremiumPayable'),(@CommissionRevenueAccount,0,@CommissionAmount,N'Agency commission revenue',3,N'CommissionRevenue'),(@FeeRevenueAccount,0,@Fees,N'Agency fee revenue',4,N'AgencyFeeRevenue'),(@TaxPayableAccount,0,@Taxes,N'Premium tax payable',5,N'PremiumTaxPayable'))v(AccountId,Debit,Credit,Memo,LineOrder,Category) WHERE v.Debit<>0 OR v.Credit<>0;
     END
     ELSE IF @CommissionAmount<>0
     BEGIN
-        INSERT Finance.JournalEntryLine VALUES(NEWID(),@JournalEntryId,@CommissionReceivableAccount,@CommissionAmount,0,N'Expected direct-bill commission',1,@TenantId,@PolicyId,N'CommissionReceivable');
-        INSERT Finance.JournalEntryLine VALUES(NEWID(),@JournalEntryId,@CommissionRevenueAccount,0,@CommissionAmount,N'Direct-bill commission revenue',2,@TenantId,@PolicyId,N'CommissionRevenue');
+        INSERT Finance.JournalEntryLine(JournalEntryLineId,JournalEntryId,ChartOfAccountId,DebitAmount,CreditAmount,Memo,[LineNo],TenantId,PolicyId,AccountingCategoryCode)
+        VALUES(NEWID(),@JournalEntryId,@CommissionReceivableAccount,@CommissionAmount,0,N'Expected direct-bill commission',1,@TenantId,@PolicyId,N'CommissionReceivable'),(NEWID(),@JournalEntryId,@CommissionRevenueAccount,0,@CommissionAmount,N'Direct-bill commission revenue',2,@TenantId,@PolicyId,N'CommissionRevenue');
     END;
 END;
 

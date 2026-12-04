@@ -105,12 +105,16 @@ public sealed class IntelligenceService(IIntelligenceRepository repository,IReco
         if(!request.UsePoloxiEngine)return await SearchWithoutPoloxiEngineAsync(request,capabilities,configuration,timer,cancellationToken);
         var signature=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedQuery)));
         var hierarchy=configuration.EnableHierarchyReuse?await repository.GetReusablePoloxiHierarchyAsync(request.TenantId,signature,cancellationToken):null;
+        if(hierarchy is not null&&capabilities.Any(capability=>!hierarchy.Branches.Any(branch=>branch.ValidationStatusCode=="VALID"&&string.Equals(branch.CapabilityCode,capability.CapabilityCode,StringComparison.OrdinalIgnoreCase))))hierarchy=null;
         var reused=hierarchy is not null;
         if(hierarchy is null)
         {
             var generated=await GeneratePoloxiProposalAsync(request,capabilities,configuration,cancellationToken);
-            var branches=ValidatePoloxiBranches(generated.Proposal,capabilities,configuration);
-            hierarchy=await repository.SavePoloxiHierarchyAsync(request.TenantId,request.UserId,signature,normalizedQuery,generated.Proposal,generated.ProviderCode,generated.ModelCode,DateTime.UtcNow.AddHours(configuration.HierarchyCacheHours),branches,cancellationToken);
+            var entryBranches=capabilities.Where(capability=>capability.ExecutionHandlerCode.Equals("AUTHORIZED_SEARCH_DOCUMENT",StringComparison.OrdinalIgnoreCase)).OrderBy(capability=>capability.SortOrder)
+                .Select(capability=>new PoloxiProposedBranch(capability.CapabilityCode,capability.DisplayName,"Search authorized enterprise records matching the query.",capability.CapabilityCode,request.Query,false,Math.Max(configuration.MinimumBranchConfidence,capability.MinimumConfidence),Array.Empty<PoloxiProposedBranch>())).ToArray();
+            var proposal=generated.Proposal with{Branches=entryBranches.Concat(generated.Proposal.Branches??[]).ToArray()};
+            var branches=ValidatePoloxiBranches(proposal,capabilities,configuration);
+            hierarchy=await repository.SavePoloxiHierarchyAsync(request.TenantId,request.UserId,signature,normalizedQuery,proposal,generated.ProviderCode,generated.ModelCode,DateTime.UtcNow.AddHours(configuration.HierarchyCacheHours),branches,cancellationToken);
         }
         var validBranches=hierarchy.Branches.Where(branch=>branch.ValidationStatusCode.Equals("VALID",StringComparison.OrdinalIgnoreCase)).Take(configuration.MaximumBranches).ToArray();
         var executionId=await repository.StartPoloxiExecutionAsync(new(request.TenantId,hierarchy.HierarchyId,request.UserId,request.Query,request.CorrelationId,reused,validBranches.Length,hierarchy.Branches.Count-validBranches.Length,hierarchy.Confidence),cancellationToken);

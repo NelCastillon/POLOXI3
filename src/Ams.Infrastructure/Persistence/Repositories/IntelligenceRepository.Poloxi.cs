@@ -73,18 +73,24 @@ COMMIT;SELECT @HierarchyId HierarchyId,@QuerySignature QuerySignature,@ConceptCo
 
     public async Task<IReadOnlyCollection<PoloxiEvidenceDto>> ExecutePoloxiBranchAsync(PoloxiSearchRequest request,PoloxiBranchRecord branch,PoloxiCapabilityDto capability,int maximumResults,CancellationToken cancellationToken=default)
     {
+        var patterns=await GetSearchIntentPatternsAsync(request.TenantId,cancellationToken);
+        var intent=IntelligenceSearchIntentInterpreter.Interpret(request.Query,patterns);
+        if(intent.EntityTypeCode is not null&&!intent.EntityTypeCode.Equals(capability.EntityTypeCode,StringComparison.OrdinalIgnoreCase))return [];
+        var searchText=intent.SearchText;
+        var isEntityList=intent.IsEntityList&&string.IsNullOrWhiteSpace(searchText);
+        var orderByRecency=branch.OrderByRecency&&intent.OrderByRecency;
         const string sql="""
 SELECT TOP(@MaximumResults) document.SearchDocumentId,document.EntityTypeCode,document.EntityId,document.ModuleCode,document.Title,LEFT(document.ContentText,2000) Excerpt,projection.NavigationRoute,
 CONVERT(decimal(9,6),CASE WHEN @OrderByRecency=1 THEN .70 WHEN document.Title LIKE N'%'+@SearchText+N'%' THEN .90 WHEN document.ContentText LIKE N'%'+@SearchText+N'%' OR document.Keywords LIKE N'%'+@SearchText+N'%' THEN .75 ELSE .50 END) RelevanceScore
 FROM AI.SearchDocument document
 LEFT JOIN Search.EntityProjection projection ON projection.TenantId=document.TenantId AND projection.EntityTypeCode=document.EntityTypeCode AND projection.EntityId=document.EntityId AND projection.IsActive=1 AND projection.IsDeleted=0
 WHERE document.TenantId=@TenantId AND document.EntityTypeCode=@EntityTypeCode AND document.ModuleCode=@ModuleCode AND document.IsDeleted=0
-AND (@OrderByRecency=1 OR @SearchText=N'' OR document.Title LIKE N'%'+@SearchText+N'%' OR document.ContentText LIKE N'%'+@SearchText+N'%' OR document.Keywords LIKE N'%'+@SearchText+N'%')
+AND (@IsEntityList=1 OR document.Title LIKE N'%'+@SearchText+N'%' OR document.ContentText LIKE N'%'+@SearchText+N'%' OR document.Keywords LIKE N'%'+@SearchText+N'%')
 AND EXISTS(SELECT 1 FROM AI.SearchPermission permission WHERE permission.TenantId=document.TenantId AND permission.SearchDocumentId=document.SearchDocumentId AND permission.PermissionCode=N'READ' AND permission.IsDeleted=0 AND ((permission.PrincipalTypeCode=N'USER' AND permission.PrincipalId=@UserId) OR (permission.PrincipalTypeCode=N'ROLE' AND EXISTS(SELECT 1 FROM IAM.UserRole userRole WHERE userRole.TenantId=@TenantId AND userRole.UserId=@UserId AND userRole.RoleId=permission.PrincipalId AND userRole.IsActive=1 AND userRole.IsDeleted=0))))
 ORDER BY CASE WHEN @OrderByRecency=1 THEN document.SourceCreatedDateUtc END DESC,RelevanceScore DESC,document.Title;
 """;
         using var connection=await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var rows=(await connection.QueryAsync<PoloxiEvidenceRow>(new CommandDefinition(sql,new{request.TenantId,request.UserId,capability.EntityTypeCode,capability.ModuleCode,SearchText=branch.SearchText??string.Empty,branch.OrderByRecency,MaximumResults=Math.Clamp(maximumResults,1,100)},cancellationToken:cancellationToken))).AsList();
+        var rows=(await connection.QueryAsync<PoloxiEvidenceRow>(new CommandDefinition(sql,new{request.TenantId,request.UserId,capability.EntityTypeCode,capability.ModuleCode,SearchText=searchText,IsEntityList=isEntityList,OrderByRecency=orderByRecency,MaximumResults=Math.Clamp(maximumResults,1,100)},cancellationToken:cancellationToken))).AsList();
         return rows.Select((row,index)=>new PoloxiEvidenceDto(branch.HierarchyBranchId,row.SearchDocumentId,row.EntityTypeCode,row.EntityId,row.ModuleCode,row.Title,row.Excerpt,row.NavigationRoute,row.RelevanceScore,index+1,[branch.DisplayName])).ToArray();
     }
 

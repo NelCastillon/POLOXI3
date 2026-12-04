@@ -282,15 +282,6 @@ BEGIN
 END;
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindValidationResult_Request') ALTER TABLE Submissions.BindValidationResult ADD CONSTRAINT FK_BindValidationResult_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindValidationResult_Requirement') ALTER TABLE Submissions.BindValidationResult ADD CONSTRAINT FK_BindValidationResult_Requirement FOREIGN KEY (BindRequirementId) REFERENCES Submissions.BindRequirement(BindRequirementId);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindStatusHistory_Request') ALTER TABLE Submissions.BindStatusHistory ADD CONSTRAINT FK_BindStatusHistory_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindApproval_Request') ALTER TABLE Submissions.BindApproval ADD CONSTRAINT FK_BindApproval_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindDocument_Request') ALTER TABLE Submissions.BindDocument ADD CONSTRAINT FK_BindDocument_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindCarrierMessage_Request') ALTER TABLE Submissions.BindCarrierMessage ADD CONSTRAINT FK_BindCarrierMessage_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
-IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindPackage_Request') ALTER TABLE Submissions.BindPackage ADD CONSTRAINT FK_BindPackage_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
-GO
-
 IF OBJECT_ID(N'Submissions.BindValidationResult', N'U') IS NULL
 BEGIN
 	CREATE TABLE Submissions.BindValidationResult
@@ -408,6 +399,15 @@ BEGIN
 		CONSTRAINT CK_BindCarrierMessage_Direction CHECK (DirectionCode IN (N'Outbound', N'Inbound'))
 	);
 END;
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindValidationResult_Request') ALTER TABLE Submissions.BindValidationResult ADD CONSTRAINT FK_BindValidationResult_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindValidationResult_Requirement') ALTER TABLE Submissions.BindValidationResult ADD CONSTRAINT FK_BindValidationResult_Requirement FOREIGN KEY (BindRequirementId) REFERENCES Submissions.BindRequirement(BindRequirementId);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindStatusHistory_Request') ALTER TABLE Submissions.BindStatusHistory ADD CONSTRAINT FK_BindStatusHistory_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindApproval_Request') ALTER TABLE Submissions.BindApproval ADD CONSTRAINT FK_BindApproval_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindDocument_Request') ALTER TABLE Submissions.BindDocument ADD CONSTRAINT FK_BindDocument_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindCarrierMessage_Request') ALTER TABLE Submissions.BindCarrierMessage ADD CONSTRAINT FK_BindCarrierMessage_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BindPackage_Request') ALTER TABLE Submissions.BindPackage ADD CONSTRAINT FK_BindPackage_Request FOREIGN KEY (PolicyBindTransactionId) REFERENCES Submissions.PolicyBindTransaction(PolicyBindTransactionId);
 GO
 
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_PolicyBindTransaction_Tenant_Status' AND object_id = OBJECT_ID(N'Submissions.PolicyBindTransaction')) CREATE INDEX IX_PolicyBindTransaction_Tenant_Status ON Submissions.PolicyBindTransaction(TenantId, BindStatusCode, IsDeleted) INCLUDE (SubmissionId, QuoteId, CarrierId, RequestedDateUtc);

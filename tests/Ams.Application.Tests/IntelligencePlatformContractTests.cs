@@ -17,6 +17,34 @@ namespace Ams.Application.Tests;
 
 public sealed class IntelligencePlatformContractTests
 {
+    [Theory]
+    [InlineData("velocity")]
+    [InlineData("nonoy")]
+    public void PoloxiEnterpriseSearch_PreservesUnclassifiedRecordSearchText(string query)
+    {
+        var intent=IntelligenceSearchIntentInterpreter.Interpret(query,[]);
+        Assert.Equal(query,intent.SearchText);
+        Assert.False(intent.IsEntityList);
+        Assert.Null(intent.EntityTypeCode);
+    }
+
+    [Fact]
+    public void PoloxiEnterpriseSearch_UsesQueryAndCanonicalIndexWithSourceLinks()
+    {
+        var root=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","..","..","..",".."));
+        var repository=File.ReadAllText(Path.Combine(root,"src","Ams.Infrastructure","Persistence","Repositories","IntelligenceRepository.Poloxi.cs"));
+        var service=File.ReadAllText(Path.Combine(root,"src","Ams.Application","IntelligenceService.cs"));
+        var worker=File.ReadAllText(Path.Combine(root,"Ams.Worker","Intelligence","IntelligenceWorkerService.cs"));
+        var page=File.ReadAllText(Path.Combine(root,"src","Ams.Web","Components","Pages","Intelligence","IntelligenceSearchPoloxi.razor"));
+        Assert.Contains("Interpret(request.Query,patterns)",repository);
+        Assert.DoesNotContain("SearchText=branch.SearchText",repository);
+        Assert.Contains("AI.SearchPermission",repository);
+        Assert.Contains("entryBranches.Concat",service);
+        Assert.Contains("RefreshProjectionsAsync",worker);
+        Assert.DoesNotContain("processor.SynchronizeSearchIndexAsync",worker);
+        Assert.Contains("href=\"@evidence.NavigationRoute\"",page);
+    }
+
     [Fact]
     public void IntelligentSearchUsingPoloxi_DefinesGovernedDatabaseApiAndUiFlow()
     {

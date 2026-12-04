@@ -280,6 +280,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IServiceManagerWorkbenchService, ServiceManagerWorkbenchService>();
         services.AddScoped<IAccountingWorkbenchRepository, AccountingWorkbenchRepository>();
         services.AddScoped<IPolicyAccountingRepository, PolicyAccountingRepository>();
+        services.AddScoped<Ams.Application.Features.Billing.IEndorsementAccountingRepository, EndorsementAccountingRepository>();
         services.AddScoped<IAccountingWorkbenchService, AccountingWorkbenchService>();
         services.AddScoped<IPolicyAccountingService, PolicyAccountingService>();
         services.AddScoped<IMarketingWorkbenchRepository, MarketingWorkbenchRepository>();

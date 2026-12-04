@@ -409,6 +409,10 @@ public sealed partial class DatabaseMigrator
         new("0353_Intelligence_Wide_Evidence_Support_Calibration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0163_IntelligenceWideEvidenceSupportCalibration.sql")),
         new("0354_Intelligence_Wide_Information_Criterion_Weights", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0164_IntelligenceWideInformationCriterionWeights.sql")),
         new("0355_Intelligence_Wide_Challenge_Round", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0165_IntelligenceWideChallengeRound.sql")),
+        new("0356_POLOXI_Lead_Contact_Capabilities", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0166_PoloxiLeadContactCapabilities.sql")),
+        new("0357_Endorsement_Accounting_Integration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0167_EndorsementAccountingIntegration.sql")),
+        new("0358_Existing_Policy_Accounting_Backfill", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0168_ExistingPolicyAccountingBackfill.sql")),
+        new("0359_Policy_Accounting_Source_Repairs", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0169_PolicyAccountingSourceRepairs.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

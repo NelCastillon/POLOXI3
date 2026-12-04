@@ -1,0 +1,147 @@
+@page "/billing/endorsement-credits"
+@page "/tenant/billing/endorsement-accounting"
+@using System.ComponentModel.DataAnnotations
+@using Ams.Application.Features.Billing
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+
+<PageTitle>Endorsement Accounting</PageTitle>
+<AppPageHeader Title="Endorsement Accounting" Subtitle="Unapplied return premium, invoice allocation and database-backed posting settings" Icon="bi bi-journal-check">
+    <Actions><button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise"></i> Refresh</button></Actions>
+</AppPageHeader>
+<div class="pc-kpi-strip">
+    <div class="pc-kpi-card @(!_unappliedOnly ? "pc-kpi-card--active" : "")" role="button" tabindex="0" @onclick="()=>_unappliedOnly=false" title="Show all credits"><div class="pc-kpi-value">@_credits.Count</div><div class="pc-kpi-label">All credits</div></div>
+    <div class="pc-kpi-card @(_unappliedOnly ? "pc-kpi-card--active" : "")" role="button" tabindex="0" @onclick="()=>_unappliedOnly=true" title="Show credits with available balances"><div class="pc-kpi-value">@_credits.Count(x=>x.BalanceAmount>0)</div><div class="pc-kpi-label">Unapplied credits</div></div>
+</div>
+<AppFilterPanel @bind-SearchValue="_search" OnSearch="SearchAsync" SearchPlaceholder="Search insured account or currency..." />
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
+<div class="um-grid-card ea-scroll">
+    <table class="ea-table"><thead><tr><th>Insured account</th><th>Currency</th><th>Original credit</th><th>Applied</th><th>Available</th><th>Created</th><th></th></tr></thead><tbody>
+    @foreach (var credit in Filtered)
+    {
+        <tr @onclick="()=>OpenCreditAsync(credit)"><td>@credit.AccountName</td><td>@credit.CurrencyCode</td><td>@credit.OriginalAmount.ToString("N2")</td><td>@credit.AppliedAmount.ToString("N2")</td><td>@credit.BalanceAmount.ToString("N2")</td><td>@credit.CreatedDateUtc.ToString("g")</td><td><button class="um-btn um-btn-ghost um-btn-sm" @onclick:stopPropagation="true" @onclick="()=>OpenCreditAsync(credit)">Allocate / History</button></td></tr>
+    }
+    @if (!Filtered.Any()) { <tr><td colspan="7">No matching endorsement credits.</td></tr> }
+    </tbody></table>
+</div>
+<h2 class="ea-heading">Posting settings</h2>
+<p>Return credits remain unapplied until an authorized user allocates them. Cash refunds are not issued by this page.</p>
+<div class="um-grid-card ea-scroll"><table class="ea-table"><thead><tr><th>Group</th><th>Setting</th><th>Configured value</th><th></th></tr></thead><tbody>
+@foreach (var option in _options)
+{
+    <tr @onclick="()=>OpenOption(option)"><td>@option.OptionGroupCode</td><td>@option.DisplayName</td><td>@(option.OptionGroupCode=="EndorsementDirectBill" ? (option.IsDefault ? "Selected" : "Not selected") : option.TextValue ?? option.NumericValue?.ToString("0"))</td><td><button class="um-btn um-btn-ghost um-btn-sm" @onclick:stopPropagation="true" @onclick="()=>OpenOption(option)">Configure</button></td></tr>
+}
+</tbody></table></div>
+
+<AppModal @bind-Visible="_showOption" Width="640px" IsModal="true" ShowCloseIcon="false"><DialogContent>
+    <div class="um-modal-header"><i class="bi bi-sliders"></i><span>Configure @(_option?.DisplayName)</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="()=>_showOption=false"><i class="bi bi-x-lg"></i></button></div>
+    <EditForm Model="_settingForm" OnValidSubmit="SaveOptionAsync"><DataAnnotationsValidator />
+    <div class="um-modal-body"><div class="um-form-grid"><div class="um-field um-field--full">
+    @if (_option?.OptionGroupCode=="GLAccount")
+    {
+        <label>Postable chart account</label><InputSelect @bind-Value="_settingForm.TextValue" class="um-input"><option value="">Select chart account</option>@foreach(var account in _chart){<option value="@account.AccountCode">@account.AccountCode — @account.AccountName</option>}</InputSelect>
+        <ValidationMessage For="()=>_settingForm.TextValue" class="text-danger" />
+    }
+    else if (_option?.OptionGroupCode=="EndorsementDirectBill")
+    {
+        <label>Direct-bill endorsement treatment</label><InputSelect @bind-Value="_settingForm.TreatmentId" class="um-input">@foreach(var treatment in _options.Where(x=>x.OptionGroupCode=="EndorsementDirectBill")){<option value="@treatment.PolicyAccountingOptionId">@treatment.DisplayName</option>}</InputSelect>
+    }
+    else
+    {
+        <label>@(_option?.DisplayName)</label><InputNumber @bind-Value="_settingForm.NumericValue" class="um-input" /><ValidationMessage For="()=>_settingForm.NumericValue" class="text-danger" />
+    }
+    </div></div></div><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="()=>_showOption=false">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_busy">Save setting</button></div></EditForm>
+</DialogContent></AppModal>
+
+<AppModal @bind-Visible="_showCredit" Width="880px" IsModal="true" ShowCloseIcon="false"><DialogContent>
+    <div class="um-modal-header"><i class="bi bi-wallet2"></i><span>Credit allocation — @_credit?.AccountName</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="()=>_showCredit=false"><i class="bi bi-x-lg"></i></button></div>
+    <EditForm Model="_allocationForm" OnValidSubmit="AllocateAsync"><DataAnnotationsValidator />
+    <div class="um-modal-body"><p>Available: <strong>@_credit?.BalanceAmount.ToString("N2") @_credit?.CurrencyCode</strong></p><div class="um-form-grid">
+        <div class="um-field um-field--full"><label>Invoice installment (same insured and currency)</label><InputSelect @bind-Value="_allocationForm.InstallmentId" class="um-input"><option value="@Guid.Empty">Select installment</option>@foreach(var target in _targets){<option value="@target.AgencyBillInstallmentId">@target.ReceivableNumber / #@target.InstallmentNumber — @target.DueDate.ToString("d") — @target.BalanceAmount.ToString("N2")</option>}</InputSelect></div>
+        <div class="um-field"><label>Amount</label><InputNumber @bind-Value="_allocationForm.Amount" class="um-input" /><ValidationMessage For="()=>_allocationForm.Amount" class="text-danger" /></div>
+        <div class="um-field um-field--full"><label>Notes</label><InputTextArea @bind-Value="_allocationForm.Notes" class="um-input" /><ValidationMessage For="()=>_allocationForm.Notes" class="text-danger" /></div>
+    </div><h3 class="ea-heading">Allocation history</h3><div class="ea-scroll"><table class="ea-table"><thead><tr><th>Date</th><th>Amount</th><th>Journal / linked reversal</th><th></th></tr></thead><tbody>@foreach(var allocation in _allocations){<tr><td>@allocation.CreatedDateUtc.ToString("g")</td><td>@allocation.Amount.ToString("N2")</td><td class="ea-id">@allocation.JournalEntryId @if(allocation.ReversalJournalEntryId is not null){<br /><span>Reversal: @allocation.ReversalJournalEntryId</span>}</td><td>@if(allocation.ReversalJournalEntryId is null){<button type="button" class="um-btn um-btn-ghost um-btn-sm text-danger" @onclick="()=>ConfirmReverse(allocation)">Reverse</button>}</td></tr>}</tbody></table></div></div>
+    <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="()=>_showCredit=false">Close</button><button type="submit" class="um-btn um-btn-primary" disabled="@(_busy || _credit?.BalanceAmount<=0 || _targets.Count==0)">Apply credit</button></div></EditForm>
+</DialogContent></AppModal>
+<AppModal @bind-Visible="_showReverse" Width="440px" IsModal="true" ShowCloseIcon="false"><DialogContent><div class="um-confirm-dialog"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-arrow-counterclockwise"></i></div><div class="um-confirm-title">Reverse credit allocation?</div><div class="um-confirm-body">Restore @_reverse?.Amount.ToString("N2") to the credit and invoice installment and post a linked compensating journal.</div><div class="um-modal-footer"><button class="um-btn um-btn-ghost" @onclick="()=>_showReverse=false">Cancel</button><button class="um-btn um-btn-danger" @onclick="ReverseAsync" disabled="@_busy">Confirm reversal</button></div></div></DialogContent></AppModal>
+<EnterpriseToast @ref="_toast" NewestOnTop="true" ShowProgressBar="true" />
+
+@code {
+    Guid _tenantId;
+    bool _busy, _showOption, _showCredit, _showReverse, _unappliedOnly=true;
+    string _search=string.Empty;
+    string? _loadError;
+    List<EndorsementCreditDto> _credits=[];
+    List<EndorsementAccountingOption> _options=[];
+    List<EndorsementChartAccountDto> _chart=[];
+    List<EndorsementCreditTargetDto> _targets=[];
+    List<EndorsementCreditAllocationDto> _allocations=[];
+    EndorsementCreditDto? _credit;
+    EndorsementAccountingOption? _option;
+    EndorsementCreditAllocationDto? _reverse;
+    SettingForm _settingForm=new();
+    AllocationForm _allocationForm=new();
+    Guid _allocationId;
+    EnterpriseToast _toast=default!;
+    IEnumerable<EndorsementCreditDto> Filtered=>_credits.Where(x=>(!_unappliedOnly || x.BalanceAmount>0) && (string.IsNullOrWhiteSpace(_search) || x.AccountName.Contains(_search,StringComparison.OrdinalIgnoreCase) || x.CurrencyCode.Contains(_search,StringComparison.OrdinalIgnoreCase)));
+    protected override async Task OnInitializedAsync()
+    {
+        try { _tenantId=(await CurrentUser.RequireAsync()).TenantId; await LoadAsync(); }
+        catch(Exception ex){_loadError=ex.Message;}
+    }
+    Task SearchAsync()=>Task.CompletedTask;
+    async Task LoadAsync()
+    {
+        _loadError=null;
+        try { _credits=await Api.GetEndorsementCreditsAsync(_tenantId); _options=await Api.GetEndorsementAccountingOptionsAsync(_tenantId); _chart=await Api.GetEndorsementChartAccountsAsync(_tenantId); }
+        catch(Exception ex){_loadError=ex.Message;}
+    }
+    void OpenOption(EndorsementAccountingOption option)
+    {
+        _option=option; _settingForm=new(){TextValue=option.TextValue,NumericValue=option.NumericValue,TreatmentId=_options.FirstOrDefault(x=>x.OptionGroupCode=="EndorsementDirectBill" && x.IsDefault)?.PolicyAccountingOptionId ?? option.PolicyAccountingOptionId}; _showOption=true;
+    }
+    async Task SaveOptionAsync()
+    {
+        _busy=true;
+        try { var id=_option!.OptionGroupCode=="EndorsementDirectBill" ? _settingForm.TreatmentId : _option.PolicyAccountingOptionId; await Api.UpdateEndorsementAccountingOptionAsync(id,new(_tenantId,_settingForm.TextValue,_settingForm.NumericValue,true)); _showOption=false; await LoadAsync(); await ToastAsync("Setting saved.",false); }
+        catch(Exception ex){await ToastAsync($"Save failed: {ex.Message}",true);}
+        finally{_busy=false;}
+    }
+    async Task OpenCreditAsync(EndorsementCreditDto credit)
+    {
+        try { _targets=await Api.GetEndorsementCreditTargetsAsync(_tenantId,credit.CreditId); _allocations=await Api.GetEndorsementCreditAllocationsAsync(_tenantId,credit.CreditId); _credit=credit; _allocationForm=new(); _allocationId=Guid.NewGuid(); _showCredit=true; }
+        catch(Exception ex){_loadError=ex.Message;await ToastAsync($"Load failed: {ex.Message}",true);}
+    }
+    async Task AllocateAsync()
+    {
+        _busy=true;
+        try { if(_allocationForm.InstallmentId==Guid.Empty) throw new InvalidOperationException("Select an invoice installment."); await Api.AllocateEndorsementCreditAsync(_credit!.CreditId,new(_tenantId,_allocationId,_allocationForm.InstallmentId,_allocationForm.Amount,_allocationForm.Notes)); await ReloadCreditAsync(); await ToastAsync("Credit applied and journal posted.",false); }
+        catch(Exception ex){await ToastAsync($"Allocation failed: {ex.Message}",true);}
+        finally{_busy=false;}
+    }
+    void ConfirmReverse(EndorsementCreditAllocationDto allocation){_reverse=allocation;_showReverse=true;}
+    async Task ReverseAsync()
+    {
+        _busy=true;
+        try { await Api.ReverseEndorsementCreditAsync(_tenantId,_credit!.CreditId,_reverse!.AllocationId); _showReverse=false; await ReloadCreditAsync(); await ToastAsync("Allocation reversed with a linked journal.",false); }
+        catch(Exception ex){await ToastAsync($"Reversal failed: {ex.Message}",true);}
+        finally{_busy=false;}
+    }
+    async Task ReloadCreditAsync(){var id=_credit!.CreditId;await LoadAsync();var credit=_credits.FirstOrDefault(x=>x.CreditId==id);if(credit is not null)await OpenCreditAsync(credit);}
+    Task ToastAsync(string content,bool error)=>_toast.ShowAsync(new(){Content=content,CssClass=error ? "enterprise-toast-danger" : "enterprise-toast-success"});
+    sealed class SettingForm
+    {
+        [StringLength(500)] public string? TextValue{get;set;}
+        [Range(0,3650)] public decimal? NumericValue{get;set;}
+        [Required] public Guid TreatmentId{get;set;}
+    }
+    sealed class AllocationForm
+    {
+        [Required] public Guid InstallmentId{get;set;}
+        [Range(typeof(decimal),"0.01","9999999999999999.99")] public decimal Amount{get;set;}
+        [StringLength(1000)] public string? Notes{get;set;}
+    }
+}
