@@ -35,6 +35,7 @@
 - **Enterprise-facing pages should be polished and support both light and dark application themes.** Keep headers compact and ensure all text has strong contrast in the light theme.
 - In light theme, secondary buttons placed on pale or gradient headers must use dark text and a visibly contrasting border/background rather than white text.
 - **Never use hardcoded or fabricated operational data, including seed repairs for missing carriers or premiums. Synchronize from authoritative database records or verified source data.**
+- **For Chat AI Intake, deliver a visibly premium, enterprise-grade redesign and completion of interactions, not minor cosmetic changes; delegate capability recommendations.**
 
 ## CRMConfiguration Guidelines
 - CRM Configuration pages are Blazor pages under `TenantConfig/CrmConfig` and should follow the established CRM Configuration page pattern used by Lead Sources, Lead Statuses, Opportunity Stages, Duplicate Rules, Assignment Rules, and CRM Custom Fields. Preserve existing functionality and add or polish features without removing them, following the `/crm/opportunities` layout pattern.
@@ -128,3 +129,6 @@
 
 ## Troubleshooting Guidelines
 - When troubleshooting, provide direct instructions tied to the exact current log/state; avoid mixing alternative paths or unnecessary background details.
+
+## UI Polish Guidelines
+- For UI polish, make changes visibly substantive; align table headers and cells correctly and redesign KPI cards rather than applying minor cosmetic changes that look the same.

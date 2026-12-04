@@ -17,7 +17,12 @@ public interface IDocumentIntakeRepository
     Task CancelAsync(CancelDocumentIntakeCommand command, CancellationToken cancellationToken = default);
     Task<SubmissionIntakeDraft> BuildReviewedSubmissionDraftAsync(Guid tenantId, Guid intakeSessionId, CancellationToken cancellationToken = default);
     Task<DocumentIntakePromotionConfigurationDto?> GetPromotionConfigurationAsync(Guid tenantId, string moduleCode, CancellationToken cancellationToken = default);
+    Task<string?> GetRequiredFieldsSettingAsync(Guid tenantId, CancellationToken cancellationToken = default);
+    Task<DocumentIntakePromotionProgressDto> GetLivePromotionProgressAsync(Guid tenantId, Guid intakeSessionId, CancellationToken cancellationToken = default);
+    Task StartLivePromotionProgressAsync(PromoteDocumentIntakeCommand command, CancellationToken cancellationToken = default);
+    Task SetLivePromotionProgressAsync(PromoteDocumentIntakeCommand command, int stage, string statusCode, string? message, Guid? targetEntityId, CancellationToken cancellationToken = default);
     Task<DocumentIntakePromotionRecord?> GetPromotionAsync(Guid tenantId, Guid intakeSessionId, string idempotencyKey, CancellationToken cancellationToken = default);
+    Task<bool> CanRecoverStagingOnlyPromotionAsync(Guid tenantId, Guid intakeSessionId, Guid promotionId, string requestJson, CancellationToken cancellationToken = default);
     Task<DocumentIntakePromotionStart> BeginPromotionAsync(PromoteDocumentIntakeCommand command, string requestJson, CancellationToken cancellationToken = default);
     Task UpdatePromotionProgressAsync(Guid tenantId, Guid promotionId, Guid? submissionIntakeId, Guid? accountId, Guid? opportunityId, Guid? lobId, string? errorMessage, CancellationToken cancellationToken = default);
     Task LinkDocumentsToSubmissionAsync(Guid tenantId, Guid intakeSessionId, Guid promotionId, Guid submissionId, Guid actorUserId, CancellationToken cancellationToken = default);

@@ -54,8 +54,24 @@ public sealed partial class ApiClient
 
     public async Task<DocumentIntakePromotionResult?> PromoteDocumentIntakeAsync(Guid id,PromoteDocumentIntakeCommand command,CancellationToken cancellationToken=default)
     {
-        using var response=await _httpClient.PostAsJsonAsync($"api/document-intake/{id}/promote",command,cancellationToken);response.EnsureSuccessStatusCode();return await response.Content.ReadFromJsonAsync<DocumentIntakePromotionResult>(cancellationToken:cancellationToken);
+        using var response=await _httpClient.PostAsJsonAsync($"api/document-intake/{id}/promote",command,cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var message = $"Promotion failed (HTTP {(int)response.StatusCode}).";
+            try
+            {
+                var problem = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(cancellationToken: cancellationToken);
+                if (problem.TryGetProperty("detail", out var detail) && detail.ValueKind == System.Text.Json.JsonValueKind.String)
+                    message = detail.GetString() ?? message;
+            }
+            catch (System.Text.Json.JsonException) { message += " The API did not return structured error details."; }
+            throw new InvalidOperationException(message);
+        }
+        return await response.Content.ReadFromJsonAsync<DocumentIntakePromotionResult>(cancellationToken:cancellationToken);
     }
+
+    public Task<DocumentIntakePromotionProgressDto?> GetDocumentIntakePromotionProgressAsync(Guid id, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<DocumentIntakePromotionProgressDto>($"api/document-intake/{id}/promotion-progress", cancellationToken);
 
     private async Task PostNoContentAsync<T>(string uri,T command,CancellationToken cancellationToken){using var response=await _httpClient.PostAsJsonAsync(uri,command,cancellationToken);response.EnsureSuccessStatusCode();}
     private async Task PutNoContentAsync<T>(string uri,T command,CancellationToken cancellationToken){using var response=await _httpClient.PutAsJsonAsync(uri,command,cancellationToken);response.EnsureSuccessStatusCode();}

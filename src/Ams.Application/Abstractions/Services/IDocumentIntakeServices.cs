@@ -17,6 +17,7 @@ public interface IDocumentIntakeService
     Task ReprocessAsync(ReprocessDocumentIntakeCommand command, CancellationToken cancellationToken = default);
     Task CancelAsync(CancelDocumentIntakeCommand command, CancellationToken cancellationToken = default);
     Task<DocumentIntakePromotionResult> PromoteAsync(PromoteDocumentIntakeCommand command, CancellationToken cancellationToken = default);
+    Task<DocumentIntakePromotionProgressDto> GetPromotionProgressAsync(Guid tenantId, Guid intakeSessionId, CancellationToken cancellationToken = default);
 }
 
 public interface IDocumentSearchIndexer

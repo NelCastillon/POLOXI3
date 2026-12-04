@@ -17,6 +17,9 @@ public sealed class SqlConnectionFactory : ISqlConnectionFactory
 
     public async Task<IDbConnection> CreateOpenConnectionAsync(CancellationToken cancellationToken = default)
     {
+        if (PromotionTransaction.Current.Value is { } transaction)
+            return new PromotionTransaction.ConnectionLease(transaction);
+
         if (string.IsNullOrWhiteSpace(_options.ConnectionString))
             throw new InvalidOperationException("SQL connection string is not configured.");
 

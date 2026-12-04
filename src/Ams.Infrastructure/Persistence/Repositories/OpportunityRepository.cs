@@ -87,7 +87,7 @@ BEGIN
         SELECT TOP 1 @PrimaryLineName = LobName
         FROM Agency.LineOfBusiness
         WHERE TenantId = @TenantId AND IsDeleted = 0 AND IsActive = 1
-        ORDER BY SortOrder, LobName;
+        ORDER BY LobName, LobId;
 
     IF @PrimaryLineName IS NULL SET @PrimaryLineName = N'Opportunity';
 

@@ -250,10 +250,13 @@ public sealed record ResolveDocumentIntakeIssueCommand(
     [Required] Guid IntakeSessionId,
     [Required] Guid IntakeIssueId,
     [Required, StringLength(30)] string ResolutionCode,
-    [Required, StringLength(2000)] string ResolutionNotes,
+    [StringLength(2000)] string? ResolutionNotes,
     [Required, StringLength(120)] string CorrelationId,
     [Required] Guid ReviewerUserId,
-    [Required, MinLength(8)] byte[] RowVersion);
+    [Required, MinLength(8)] byte[] RowVersion,
+    [StringLength(4000)] string? ReviewedValue = null,
+    Guid? IntakeDraftFieldId = null,
+    [MinLength(8)] byte[]? FieldRowVersion = null);
 
 public sealed record ReprocessDocumentIntakeCommand(
     [Required] Guid TenantId,

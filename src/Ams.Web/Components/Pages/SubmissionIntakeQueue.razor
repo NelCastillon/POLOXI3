@@ -43,6 +43,14 @@
             <button type="button" class="sin-btn sin-btn--primary" @onclick="OpenCapture">
                 <i class="bi bi-plus-lg" aria-hidden="true"></i> Capture intake
             </button>
+            <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Upload">
+                <button type="button" class="sin-btn sin-btn--light" @onclick='() => Nav.NavigateTo("/operations/document-intake?create=true")'>
+                    <i class="bi bi-file-earmark-arrow-up" aria-hidden="true"></i> Document Intake
+                </button>
+                <button type="button" class="sin-btn sin-btn--light" @onclick='() => Nav.NavigateTo("/submissions/chat-intake")'>
+                    <i class="bi bi-chat-dots" aria-hidden="true"></i> Chat AI Intake
+                </button>
+            </AuthorizeView>
             <button type="button" class="sin-btn sin-btn--light" @onclick='() => Nav.NavigateTo("/submissions")'>
                 <i class="bi bi-send-check" aria-hidden="true"></i> Submissions
             </button>
@@ -125,7 +133,17 @@
                 <div class="sin-table-scroll">
                     <table class="sin-table">
                         <thead>
-                            <tr><th>Intake</th><th>Business</th><th>Priority</th><th>Source</th><th>Line of Business</th><th class="sin-num">Est. Premium</th><th>Status</th><th>Received</th><th class="sin-actions-col">Actions</th></tr>
+                            <tr>
+                                @foreach (var column in SortColumns)
+                                {
+                                    <th scope="col" aria-sort="@SortDirection(column.Key)" class="@(column.Key == "premium" ? "sin-num" : null)">
+                                        <button type="button" class="sin-sort" @onclick="() => ToggleSort(column.Key)" title="Sort by @column.Label">
+                                            @column.Label <i class="bi @SortIcon(column.Key)" aria-hidden="true"></i>
+                                        </button>
+                                    </th>
+                                }
+                                <th scope="col" class="sin-actions-col">Actions</th>
+                            </tr>
                         </thead>
                         <tbody>
                             @foreach (var row in FilteredRows)
@@ -612,6 +630,36 @@
         }
     }
 
+    private static readonly (string Key, string Label)[] SortColumns =
+    [
+        ("intake", "Intake"), ("business", "Business"), ("priority", "Priority"),
+        ("source", "Source"), ("lob", "Line of Business"), ("premium", "Est. Premium"),
+        ("status", "Status"), ("received", "Received")
+    ];
+    private string _sortColumn = "received";
+    private bool _sortDescending = true;
+
+    private void ToggleSort(string column)
+    {
+        _sortDescending = _sortColumn == column && !_sortDescending;
+        _sortColumn = column;
+    }
+
+    private string SortDirection(string column) => _sortColumn != column ? "none" : _sortDescending ? "descending" : "ascending";
+    private string SortIcon(string column) => _sortColumn != column ? "bi-arrow-down-up" : _sortDescending ? "bi-sort-down" : "bi-sort-up";
+
+    private object SortValue(SubmissionIntakeDto row) => _sortColumn switch
+    {
+        "intake" => row.IntakeNumber ?? string.Empty,
+        "business" => row.BusinessName ?? string.Empty,
+        "priority" => PriorityLabel(row),
+        "source" => row.Source ?? string.Empty,
+        "lob" => row.LineOfBusiness ?? string.Empty,
+        "premium" => row.EstimatedPremium ?? 0m,
+        "status" => row.IntakeStatus ?? string.Empty,
+        _ => row.ReceivedDate
+    };
+
     private IEnumerable<SubmissionIntakeDto> Filtered
     {
         get
@@ -630,7 +678,8 @@
                 "high-value" => query.Where(r => r.IntakeStatus is "Pending" or "Reviewing" && (r.EstimatedPremium ?? 0) >= 50000m),
                 _ => query
             };
-            return query.OrderByDescending(r => r.ReceivedDate);
+            var sorted = _sortDescending ? query.OrderByDescending(SortValue) : query.OrderBy(SortValue);
+            return sorted.ThenBy(r => r.IntakeNumber);
         }
     }
 

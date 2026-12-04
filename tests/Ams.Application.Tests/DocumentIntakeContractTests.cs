@@ -10,6 +10,31 @@ namespace Ams.Application.Tests;
 public sealed class DocumentIntakeContractTests
 {
     [Fact]
+    public void OpportunityCreation_OrdersLineOfBusinessByExistingColumns()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var source = File.ReadAllText(Path.Combine(root, "src", "Ams.Infrastructure", "Persistence", "Repositories", "OpportunityRepository.cs"));
+        var start = source.IndexOf("public async Task<Guid> CreateAsync", StringComparison.Ordinal);
+        var create = source[start..source.IndexOf("public async Task<OpportunityDto?> GetByIdAsync", start, StringComparison.Ordinal)];
+        Assert.Contains("ORDER BY LobName, LobId;", create);
+        Assert.DoesNotContain("ORDER BY SortOrder, LobName", create);
+        Assert.Contains("ORDER BY SortOrder, StageName", create);
+    }
+
+    [Fact]
+    public void PromotionReadiness_UsesSharedRequiredFieldValidation()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var service = File.ReadAllText(Path.Combine(root, "src", "Ams.Application", "DocumentIntakeService.cs"));
+        var readiness = service[service.IndexOf("private async Task<DocumentIntakePromotionReadinessDto> GetPromotionReadinessAsync", StringComparison.Ordinal)..];
+
+        Assert.Contains("GetRequiredFieldsSettingAsync(detail.Session.TenantId", readiness);
+        Assert.Contains("DocumentIntakePromotionRequirements.Evaluate(detail.DraftFields, requiredFields)", readiness);
+        Assert.Contains("default submission priority must be configured", readiness);
+        Assert.Contains("active default risk state must be configured", readiness);
+    }
+
+    [Fact]
     public void StateMachine_EnforcesGovernedTransitionsAndRetrySchedule()
     {
         Assert.True(DocumentIntakeStateMachine.CanTransitionSession(DocumentIntakeStatuses.Draft, DocumentIntakeStatuses.Queued));

@@ -41,6 +41,9 @@ public static class ServiceCollectionExtensions
         services.AddDataProtection();
         services.AddMemoryCache();
         services.AddScoped<ISqlConnectionFactory, SqlConnectionFactory>();
+        services.AddScoped<IPromotionTransaction, PromotionTransaction>();
+        services.AddScoped<IChatIntakeRepository, ChatIntakeRepository>();
+        services.AddScoped<IChatIntakeService, ChatIntakeService>();
         services.AddTransient<DatabaseMigrator>();
         services.AddSingleton<TokenCredential>(_ => new DefaultAzureCredential());
         services.AddScoped<IAddressLocationRepository, AddressLocationRepository>();

@@ -16,14 +16,18 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
     private readonly IDocumentIntakeOperationsRepository _operations;
     private readonly ILineOfBusinessRepository _lineOfBusinessRepository;
     private readonly ISubmissionService _submissionService;
+    private readonly ISubmissionReferenceOptionRepository _referenceOptions;
+    private readonly IPromotionTransaction _promotionTransaction;
 
-    public DocumentIntakeService(IDocumentIntakeRepository repository, ISubmissionIntakeService submissionIntakeService, IDocumentIntakeOperationsRepository operations, ILineOfBusinessRepository lineOfBusinessRepository, ISubmissionService submissionService)
+    public DocumentIntakeService(IDocumentIntakeRepository repository, ISubmissionIntakeService submissionIntakeService, IDocumentIntakeOperationsRepository operations, ILineOfBusinessRepository lineOfBusinessRepository, ISubmissionService submissionService, ISubmissionReferenceOptionRepository referenceOptions, IPromotionTransaction promotionTransaction)
     {
         _repository = repository;
         _submissionIntakeService = submissionIntakeService;
         _operations = operations;
         _lineOfBusinessRepository = lineOfBusinessRepository;
         _submissionService = submissionService;
+        _referenceOptions = referenceOptions;
+        _promotionTransaction = promotionTransaction;
     }
 
     public Task<PagedResult<DocumentIntakeSessionDto>> SearchAsync(Guid tenantId, string? searchTerm, string? moduleCode, string? statusCode, Guid? assignedToUserId, Guid? targetEntityId = null, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default)
@@ -76,16 +80,42 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
         return _repository.ReviewFieldAsync(command, cancellationToken);
     }
 
-    public Task ResolveIssueAsync(ResolveDocumentIntakeIssueCommand command, CancellationToken cancellationToken = default)
+    public async Task ResolveIssueAsync(ResolveDocumentIntakeIssueCommand command, CancellationToken cancellationToken = default)
     {
         DocumentIntakeValidator.Validate(command);
-        return _repository.ResolveIssueAsync(command, cancellationToken);
+        var detail = await _repository.GetAsync(command.TenantId, command.IntakeSessionId, cancellationToken)
+            ?? throw new InvalidOperationException("Intake session was not found.");
+        var issue = detail.Issues.SingleOrDefault(x => x.IntakeIssueId == command.IntakeIssueId)
+            ?? throw new InvalidOperationException("Intake issue was not found.");
+        var field = command.IntakeDraftFieldId.HasValue
+            ? detail.DraftFields.SingleOrDefault(x => x.IntakeDraftFieldId == command.IntakeDraftFieldId && x.FieldPath == issue.FieldPath)
+                ?? throw new InvalidOperationException("The selected field does not belong to this issue.")
+            : null;
+        if (command.ResolutionCode != "OPEN" && issue.FieldPath == "submission.lineOfBusiness")
+        {
+            var value = command.ReviewedValue ?? field?.ReviewedValue ?? detail.DraftFields.FirstOrDefault(x => x.FieldPath == issue.FieldPath)?.ReviewedValue;
+            var matches = string.IsNullOrWhiteSpace(value) ? [] : await _lineOfBusinessRepository.FindExactAsync(command.TenantId, value, cancellationToken);
+            if (matches.Count(x => x.IsActive) != 1)
+                throw new InvalidOperationException("Select one active canonical Line of Business before revalidation.");
+        }
+        await _repository.ResolveIssueAsync(command with
+        {
+            ResolutionNotes = string.IsNullOrWhiteSpace(command.ResolutionNotes)
+                ? command.ResolutionCode == "OPEN" ? "Issue reopened by reviewer; reviewed data retained." : "Reviewed correction saved and validation requested."
+                : command.ResolutionNotes
+        }, cancellationToken);
     }
 
-    public Task ReprocessAsync(ReprocessDocumentIntakeCommand command, CancellationToken cancellationToken = default)
+    public async Task ReprocessAsync(ReprocessDocumentIntakeCommand command, CancellationToken cancellationToken = default)
     {
         DocumentIntakeValidator.Validate(command);
-        return _repository.ReprocessAsync(command, cancellationToken);
+        await _promotionTransaction.ExecuteAsync(command.TenantId, command.IntakeSessionId, async () =>
+        {
+            var promotion = await _repository.GetPromotionAsync(command.TenantId, command.IntakeSessionId, string.Empty, cancellationToken);
+            if (promotion is not null) throw new InvalidOperationException("An official or partially committed promotion exists. Reconcile or open that promotion rather than reprocessing its evidence.");
+            await _repository.ReprocessAsync(command, cancellationToken);
+            return true;
+        }, cancellationToken);
     }
 
     public Task CancelAsync(CancelDocumentIntakeCommand command, CancellationToken cancellationToken = default)
@@ -97,10 +127,49 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
     public async Task<DocumentIntakePromotionResult> PromoteAsync(PromoteDocumentIntakeCommand command, CancellationToken cancellationToken = default)
     {
         DocumentIntakeValidator.Validate(command);
+        var progress = new PromotionProgress(_repository, command);
+        var started = false;
+        DocumentIntakePromotionResult? committed = null;
+        try
+        {
+            var result = await _promotionTransaction.ExecuteAsync(command.TenantId, command.IntakeSessionId, async () =>
+            {
+                await _repository.StartLivePromotionProgressAsync(command, cancellationToken);
+                started = true;
+                return await PromoteCoreAsync(command, progress, cancellationToken);
+            }, cancellationToken);
+            committed = result;
+            await _repository.SetLivePromotionProgressAsync(command, 6, "COMPLETED", result.Message, result.TargetEntityId, CancellationToken.None);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            if (committed is not null) return committed;
+            var message = ex is InvalidOperationException or System.ComponentModel.DataAnnotations.ValidationException
+                ? ex.Message : "Promotion failed during this stage. No success was confirmed. Check the API logs for the underlying error.";
+            if (started) await _repository.SetLivePromotionProgressAsync(command, progress.Stage, "FAILED", message, null, CancellationToken.None);
+            throw;
+        }
+    }
+
+    public Task<DocumentIntakePromotionProgressDto> GetPromotionProgressAsync(Guid tenantId, Guid intakeSessionId, CancellationToken cancellationToken = default)
+        => _repository.GetLivePromotionProgressAsync(tenantId, intakeSessionId, cancellationToken);
+
+    private sealed class PromotionProgress(IDocumentIntakeRepository repository, PromoteDocumentIntakeCommand command) : ISubmissionPromotionProgress
+    {
+        public int Stage { get; private set; } = 1;
+        public async Task ReportAsync(int stage, CancellationToken cancellationToken)
+        {
+            Stage = stage;
+            await repository.SetLivePromotionProgressAsync(command, stage, "PROCESSING", null, null, cancellationToken);
+        }
+    }
+
+    private async Task<DocumentIntakePromotionResult> PromoteCoreAsync(PromoteDocumentIntakeCommand command, PromotionProgress progress, CancellationToken cancellationToken)
+    {
         var existing = await _repository.GetPromotionAsync(command.TenantId, command.IntakeSessionId, command.IdempotencyKey, cancellationToken);
         if (existing?.TargetEntityId is Guid existingTarget)
             return new(command.IntakeSessionId, existingTarget, DocumentIntakeModules.Submission, true, "The reviewed intake was already promoted.");
-
         var detail = await GetAsync(command.TenantId, command.IntakeSessionId, cancellationToken)
             ?? throw new InvalidOperationException("Document intake session was not found for the current tenant.");
         if (!string.Equals(detail.Session.ModuleCode, DocumentIntakeModules.Submission, StringComparison.OrdinalIgnoreCase))
@@ -112,6 +181,8 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
         var configuration = await _repository.GetPromotionConfigurationAsync(command.TenantId, detail.Session.ModuleCode, cancellationToken)
             ?? throw new InvalidOperationException("Submission promotion configuration is not active for this tenant.");
         var requestJson = JsonSerializer.Serialize(draft);
+        if (existing is not null && !await _repository.CanRecoverStagingOnlyPromotionAsync(command.TenantId, command.IntakeSessionId, existing.IntakePromotionId, requestJson, cancellationToken))
+            throw new InvalidOperationException("This legacy promotion could not be verified as an unchanged staging-only failure. Automatic retry is blocked to prevent duplicate records. An administrator must reconcile its saved Account, Opportunity and Submission links before recovery.");
         var promotionStart = existing is null
             ? await _repository.BeginPromotionAsync(command, requestJson, cancellationToken)
             : new DocumentIntakePromotionStart(existing.IntakePromotionId, false);
@@ -155,7 +226,7 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
         PromoteSubmissionIntakeResult promoted;
         try
         {
-            promoted = await _submissionIntakeService.PromoteAsync(submissionIntakeId, new PromoteSubmissionIntakeRequest
+            promoted = await _submissionIntakeService.PromoteWithProgressAsync(submissionIntakeId, new PromoteSubmissionIntakeRequest
             {
                 TenantId = command.TenantId,
                 AccountId = command.ExistingAccountId ?? existing?.AccountId,
@@ -167,7 +238,7 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
                 OpportunityWinProbability = configuration.OpportunityWinProbability,
                 SubmissionTermMonths = configuration.SubmissionTermMonths,
                 ProcessedByUserId = command.ActorUserId
-            }, cancellationToken);
+            }, progress, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -177,6 +248,7 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
 
         await _repository.UpdatePromotionProgressAsync(command.TenantId, promotionId, submissionIntakeId, promoted.AccountId, promoted.OpportunityId, readiness.LobId, null, cancellationToken);
 
+        await progress.ReportAsync(5, cancellationToken);
         if (configuration.LinkSourceDocuments)
         {
             await _repository.LinkDocumentsToSubmissionAsync(command.TenantId, command.IntakeSessionId, promotionId, promoted.SubmissionId, command.ActorUserId, cancellationToken);
@@ -199,6 +271,7 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
             $"Created from governed Document Intake session {detail.Session.SessionNumber}. {detail.Documents.Count} source document(s) linked.",
             command.ActorUserId), cancellationToken);
 
+        await progress.ReportAsync(6, cancellationToken);
         var resultJson = JsonSerializer.Serialize(promoted);
         await _repository.CompletePromotionAsync(command.TenantId, command.IntakeSessionId, promotionId, promoted.SubmissionId, resultJson, command.ActorUserId, command.RowVersion, cancellationToken);
         return new(command.IntakeSessionId, promoted.SubmissionId, DocumentIntakeModules.Submission, false, promoted.Message);
@@ -227,15 +300,34 @@ public sealed class DocumentIntakeService : IDocumentIntakeService
             blockers.Add("At least one source document is required.");
         }
 
+        var requiredFields = await _repository.GetRequiredFieldsSettingAsync(detail.Session.TenantId, cancellationToken);
+        blockers.AddRange(DocumentIntakePromotionRequirements.Evaluate(detail.DraftFields, requiredFields));
+
+        var options = await _referenceOptions.GetAllAsync(detail.Session.TenantId, cancellationToken: cancellationToken);
+        if (!options.Any(option => option.OptionGroup == "SubmissionPriority" && option.IsActive && option.IsDefault))
+        {
+            blockers.Add("A default submission priority must be configured before promotion.");
+        }
+        var stateField = detail.DraftFields.FirstOrDefault(field => string.Equals(field.FieldPath, "submission.state", StringComparison.OrdinalIgnoreCase));
+        var stateReviewed = stateField?.ReviewStatusCode is DocumentIntakeReviewStatuses.Approved or DocumentIntakeReviewStatuses.Corrected;
+        var state = stateReviewed ? stateField?.ReviewedValue ?? stateField?.NormalizedValue ?? stateField?.ExtractedValue : null;
+        if (!options.Any(option => option.OptionGroup == "RiskState" && option.IsActive
+            && (string.Equals(option.OptionCode, state, StringComparison.OrdinalIgnoreCase) || option.IsDefault)))
+        {
+            blockers.Add("A valid reviewed risk state or an active default risk state must be configured before promotion.");
+        }
+        if (configuration is not null)
+        {
+            if (string.IsNullOrWhiteSpace(configuration.OpportunityLinePriorityCode)) blockers.Add("Opportunity line priority must be configured before promotion.");
+            if (string.IsNullOrWhiteSpace(configuration.OpportunityLineStatusCode)) blockers.Add("Opportunity line status must be configured before promotion.");
+            if (configuration.SubmissionTermMonths is < 1 or > 120) blockers.Add("Submission term must be configured between 1 and 120 months before promotion.");
+        }
+
         LineOfBusinessDto? lob = null;
         var lobField = detail.DraftFields.FirstOrDefault(field => string.Equals(field.FieldPath, "submission.lineOfBusiness", StringComparison.OrdinalIgnoreCase));
         var lobReviewed = lobField?.ReviewStatusCode is DocumentIntakeReviewStatuses.Approved or DocumentIntakeReviewStatuses.Corrected;
-        var lobValue = lobReviewed ? lobField?.ReviewedValue : null;
-        if (string.IsNullOrWhiteSpace(lobValue))
-        {
-            blockers.Add("A reviewed line of business is required.");
-        }
-        else
+        var lobValue = lobReviewed ? lobField?.ReviewedValue ?? lobField?.NormalizedValue ?? lobField?.ExtractedValue : null;
+        if (!string.IsNullOrWhiteSpace(lobValue))
         {
             var matches = await _lineOfBusinessRepository.FindExactAsync(detail.Session.TenantId, lobValue, cancellationToken);
             if (matches.Count == 1)

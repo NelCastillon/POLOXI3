@@ -88,13 +88,18 @@ internal static class DocumentOcrPromptPreparer
 
                 var safeLength = Math.Min(length, content.Length - offset);
                 if (text.Length > 0)
-                    text.Append(' ');
+                    text.Append('\n');
                 text.Append(content, offset, safeLength);
             }
 
             if (text.Length > 0)
                 return text.ToString();
         }
+
+        if (page.TryGetProperty("lines", out var lines) && lines.ValueKind == JsonValueKind.Array && lines.GetArrayLength() > 0)
+            return string.Join('\n', lines.EnumerateArray()
+                .Select(line => line.TryGetProperty("content", out var value) ? value.GetString() : null)
+                .Where(value => !string.IsNullOrWhiteSpace(value)));
 
         if (page.TryGetProperty("words", out var words) && words.ValueKind == JsonValueKind.Array)
             return string.Join(' ', words.EnumerateArray()
@@ -149,11 +154,18 @@ internal static class DocumentOcrPromptPreparer
         {
             if (char.IsWhiteSpace(character))
             {
+                if (character is '\r' or '\n')
+                {
+                    if (normalized.Length > 0 && normalized[^1] != '\n')
+                        normalized.Append('\n');
+                    pendingSpace = false;
+                    continue;
+                }
                 pendingSpace = normalized.Length > 0;
                 continue;
             }
 
-            if (pendingSpace)
+            if (pendingSpace && normalized[^1] != '\n')
                 normalized.Append(' ');
             normalized.Append(character);
             pendingSpace = false;

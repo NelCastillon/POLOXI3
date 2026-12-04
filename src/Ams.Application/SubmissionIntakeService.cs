@@ -69,9 +69,18 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
     }
 
     public async Task<PromoteSubmissionIntakeResult> PromoteAsync(Guid intakeId, PromoteSubmissionIntakeRequest request, CancellationToken cancellationToken = default)
+        => await PromoteCoreAsync(intakeId, request, null, cancellationToken);
+
+    public Task<PromoteSubmissionIntakeResult> PromoteWithProgressAsync(Guid intakeId, PromoteSubmissionIntakeRequest request, Features.DocumentIntake.ISubmissionPromotionProgress progress, CancellationToken cancellationToken = default)
+        => PromoteCoreAsync(intakeId, request, progress, cancellationToken);
+
+    private async Task<PromoteSubmissionIntakeResult> PromoteCoreAsync(Guid intakeId, PromoteSubmissionIntakeRequest request, Features.DocumentIntake.ISubmissionPromotionProgress? progress, CancellationToken cancellationToken)
     {
         var intake = await _intakeRepository.GetByIdAsync(intakeId, cancellationToken)
             ?? throw new InvalidOperationException($"Submission intake '{intakeId}' was not found.");
+
+        if (request.TenantId != Guid.Empty && intake.TenantId != request.TenantId)
+            throw new InvalidOperationException("Submission intake belongs to a different tenant.");
 
         if (intake.AccountId.HasValue && intake.SubmissionId.HasValue)
         {
@@ -94,6 +103,7 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
         }
 
         // 1. Resolve the Account context. No submission may exist without one.
+        if (progress is not null) await progress.ReportAsync(2, cancellationToken);
         var match = await _matchingService.MatchAsync(BuildCriteria(intake), cancellationToken);
         var matchedAccountId = match.ExistingAccountId ?? Guid.Empty;
 
@@ -135,7 +145,19 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
         var forecastCategory = await ResolveDefaultForecastCategoryAsync(tenantId, cancellationToken);
 
         // 2. Create the Opportunity (mandatory sales/work container).
-        var opportunityId = await _opportunityRepository.CreateAsync(new CreateOpportunityRequest
+        if (progress is not null) await progress.ReportAsync(3, cancellationToken);
+        Guid opportunityId;
+        if (request.ExistingOpportunityId is Guid selectedOpportunityId)
+        {
+            var selected = await _opportunityRepository.GetByIdAsync(selectedOpportunityId, cancellationToken)
+                ?? throw new InvalidOperationException("Selected opportunity was not found.");
+            if (selected.TenantId != tenantId || selected.AccountId != accountId)
+                throw new InvalidOperationException("Selected opportunity does not belong to the selected tenant account.");
+            opportunityId = selectedOpportunityId;
+        }
+        else
+        {
+            opportunityId = await _opportunityRepository.CreateAsync(new CreateOpportunityRequest
         {
             TenantId = tenantId,
             AccountId = accountId,
@@ -147,8 +169,10 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
             ForecastCategoryCode = forecastCategory,
             CreatedByUserId = request.ProcessedByUserId
         }, cancellationToken);
+        }
 
-        await _opportunityRepository.UpsertLineAsync(new UpsertOpportunityLineRequest
+        if (request.ExistingOpportunityId is null)
+            await _opportunityRepository.UpsertLineAsync(new UpsertOpportunityLineRequest
         {
             TenantId = tenantId,
             OpportunityId = opportunityId,
@@ -163,7 +187,21 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
             UserId = request.ProcessedByUserId
         }, cancellationToken);
 
+        foreach (var additionalLobId in request.AdditionalLobIds.Distinct().Where(id => id != request.LobId))
+        {
+            if (request.ExistingOpportunityId is not null)
+                continue;
+            await _opportunityRepository.UpsertLineAsync(new UpsertOpportunityLineRequest
+            {
+                TenantId = tenantId, OpportunityId = opportunityId, LobId = additionalLobId,
+                Priority = request.OpportunityLinePriorityCode, Status = request.OpportunityLineStatusCode,
+                IsPrimary = false, TargetEffectiveDate = intake.RequestedEffectiveDate,
+                AssignedToUserId = intake.AssignedToUserId, UserId = request.ProcessedByUserId
+            }, cancellationToken);
+        }
+
         // 3. Create the Submission under the Opportunity (never orphaned).
+        if (progress is not null) await progress.ReportAsync(4, cancellationToken);
         var effectiveDate = intake.RequestedEffectiveDate ?? DateTime.UtcNow.Date;
         var referenceOptions = await _referenceOptionRepository.GetAllAsync(tenantId, cancellationToken: cancellationToken);
         var priority = referenceOptions.FirstOrDefault(option => option.OptionGroup == "SubmissionPriority" && option.IsDefault && option.IsActive)?.OptionCode

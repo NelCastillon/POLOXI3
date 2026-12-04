@@ -5,7 +5,8 @@
 @inject BreadcrumbService Breadcrumbs
 @inject CurrentUserContext CurrentUser
 @inject NavigationManager Nav
-@inject NotificationService Notifications
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthenticationStateProvider
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService AuthorizationService
 
 <PageTitle>AI Document Intake</PageTitle>
 
@@ -24,7 +25,7 @@
         </div>
         <div class="di-center-hero__actions">
             <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Upload">
-                <button class="um-btn um-btn-primary di-center-primary-action" @onclick="() => _drawer = true">
+                <button class="um-btn um-btn-primary di-center-primary-action" @onclick="OpenCreate">
                     <i class="bi bi-plus-lg"></i> New intake
                 </button>
             </AuthorizeView>
@@ -32,40 +33,45 @@
     </section>
 
     <div class="di-center-kpis" aria-label="Document intake summary">
-        <button type="button" class="di-center-kpi di-center-kpi--all @KpiClass(null)" title="Show all intake sessions." @onclick="() => SetKpiFilter(null)">
+        <button type="button" class="di-center-kpi di-center-kpi--all @KpiClass(null)" aria-pressed="@(_activeKpiFilter is null ? "true" : "false")" title="Show all intake sessions." @onclick="() => SetKpiFilter(null)">
             <span class="di-center-kpi__icon"><i class="bi bi-grid-3x3-gap"></i></span>
             <div>
                 <strong>@_total</strong>
                 <span>All sessions</span>
             </div>
+            <span class="di-center-kpi__footer">Entire intake portfolio <i class="bi bi-arrow-up-right"></i></span>
         </button>
-        <button type="button" class="di-center-kpi di-center-kpi--review @KpiClass(DocumentIntakeStatuses.ReviewRequired)" title="Sessions that require reviewer attention before promotion." @onclick="() => SetKpiFilter(DocumentIntakeStatuses.ReviewRequired)">
+        <button type="button" class="di-center-kpi di-center-kpi--review @KpiClass(DocumentIntakeStatuses.ReviewRequired)" aria-pressed="@(_activeKpiFilter == DocumentIntakeStatuses.ReviewRequired ? "true" : "false")" title="Sessions that require reviewer attention before promotion." @onclick="() => SetKpiFilter(DocumentIntakeStatuses.ReviewRequired)">
             <span class="di-center-kpi__icon"><i class="bi bi-person-check"></i></span>
             <div>
                 <strong>@_review</strong>
                 <span>Awaiting review</span>
             </div>
+            <span class="di-center-kpi__footer">Needs your attention <i class="bi bi-arrow-up-right"></i></span>
         </button>
-        <button type="button" class="di-center-kpi di-center-kpi--processing @KpiClass(KpiProcessingFilter)" title="Queued or actively processing intake sessions." @onclick="() => SetKpiFilter(KpiProcessingFilter)">
+        <button type="button" class="di-center-kpi di-center-kpi--processing @KpiClass(KpiProcessingFilter)" aria-pressed="@(_activeKpiFilter == KpiProcessingFilter ? "true" : "false")" title="Queued or actively processing intake sessions." @onclick="() => SetKpiFilter(KpiProcessingFilter)">
             <span class="di-center-kpi__icon"><i class="bi bi-arrow-repeat"></i></span>
             <div>
                 <strong>@_processing</strong>
                 <span>Processing</span>
             </div>
+            <span class="di-center-kpi__footer">Queued &amp; in progress <i class="bi bi-arrow-up-right"></i></span>
         </button>
-        <button type="button" class="di-center-kpi di-center-kpi--failed @KpiClass(DocumentIntakeStatuses.Failed)" title="Sessions with blocking workflow exceptions." @onclick="() => SetKpiFilter(DocumentIntakeStatuses.Failed)">
+        <button type="button" class="di-center-kpi di-center-kpi--failed @KpiClass(DocumentIntakeStatuses.Failed)" aria-pressed="@(_activeKpiFilter == DocumentIntakeStatuses.Failed ? "true" : "false")" title="Sessions with blocking workflow exceptions." @onclick="() => SetKpiFilter(DocumentIntakeStatuses.Failed)">
             <span class="di-center-kpi__icon"><i class="bi bi-exclamation-triangle"></i></span>
             <div>
                 <strong>@_failed</strong>
                 <span>Exceptions</span>
             </div>
+            <span class="di-center-kpi__footer">Resolve processing issues <i class="bi bi-arrow-up-right"></i></span>
         </button>
-        <button type="button" class="di-center-kpi di-center-kpi--ready @KpiClass(DocumentIntakeStatuses.Ready)" title="Reviewed sessions ready for promotion." @onclick="() => SetKpiFilter(DocumentIntakeStatuses.Ready)">
+        <button type="button" class="di-center-kpi di-center-kpi--ready @KpiClass(DocumentIntakeStatuses.Ready)" aria-pressed="@(_activeKpiFilter == DocumentIntakeStatuses.Ready ? "true" : "false")" title="Reviewed sessions ready for promotion." @onclick="() => SetKpiFilter(DocumentIntakeStatuses.Ready)">
             <span class="di-center-kpi__icon"><i class="bi bi-check2-circle"></i></span>
             <div>
                 <strong>@_ready</strong>
                 <span>Ready to promote</span>
             </div>
+            <span class="di-center-kpi__footer">Reviewed &amp; validated <i class="bi bi-arrow-up-right"></i></span>
         </button>
     </div>
 
@@ -78,23 +84,39 @@
             </div>
             <span class="di-center-panel-badge"><i class="bi bi-shield-check"></i> Tenant scoped</span>
         </div>
-        <DocumentIntakeQueue @ref="_queue" Status="@_activeKpiFilter" FilterLabel="@_activeFilterLabel" />
+        <DocumentIntakeQueue @ref="_queue" Status="@_activeKpiFilter" FilterLabel="@_activeFilterLabel" CenterPresentation="true" />
+        @if (_loadError is not null)
+        {
+            <div class="alert alert-danger di-center-load-error" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+        }
     </section>
 </DocumentIntakeWorkspace>
 
-<AppCrudDrawer @bind-Visible="_drawer" Title="Create document intake" Icon="bi-stars" IsBusy="_saving">
-    <Content>
+@if (_drawer)
+{
+    <div class="di-create-backdrop" @onkeydown="HandleModalKeyDown">
+        <section class="di-create-modal" role="dialog" aria-modal="true" aria-labelledby="di-create-title" aria-describedby="di-create-description" tabindex="-1" @ref="_modal">
+            <div class="um-modal-header di-create-header">
+                <i class="bi bi-file-earmark-plus" aria-hidden="true"></i>
+                <span id="di-create-title">New document intake</span>
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close new intake" disabled="@_saving" @onclick="CloseCreate"><i class="bi bi-x-lg"></i></button>
+            </div>
         <EditForm Model="_form" OnValidSubmit="CreateAsync">
             <DataAnnotationsValidator />
+            <div class="um-modal-body di-create-body">
             <ValidationSummary class="di-validation-summary text-danger" />
+            @if (_createError is not null)
+            {
+                <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_createError</div>
+            }
             <div class="di-create-intro">
                 <span><i class="bi bi-shield-check"></i></span>
                 <div>
-                    <strong>Governed intake setup</strong>
-                    <small>Create an intake session with a stable source key so duplicate packages are prevented.</small>
+                    <strong>From documents to a reviewed submission</strong>
+                    <small id="di-create-description">Set up your intake, then upload source documents in the workspace. Review extracted information before creating an official record.</small>
                 </div>
             </div>
-            <div class="di-create-form-grid">
+            <div class="um-form-grid di-create-form-grid">
                 <div class="di-create-field">
                     <label>Module</label>
                     <InputSelect class="intake-input" @bind-Value="_form.ModuleCode">
@@ -133,13 +155,34 @@
                     <small>Use the source message, package, or transaction identifier to prevent duplicates.</small>
                 </div>
             </div>
+            <div class="di-create-assurance"><i class="bi bi-lock" aria-hidden="true"></i> Tenant-scoped processing · Human review before promotion</div>
+            </div>
+            <div class="um-modal-footer di-create-footer">
+                <button type="button" class="um-btn um-btn-ghost me-auto" disabled="@_saving" @onclick="GoToIntakeCenter"><i class="bi bi-inboxes" aria-hidden="true"></i> Intake Center</button>
+                <button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="CloseCreate">Cancel</button>
+                <button type="submit" class="um-btn um-btn-primary" disabled="@_saving">
+                    @if (_saving) { <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> }
+                    else { <i class="bi bi-arrow-right-circle" aria-hidden="true"></i> }
+                    @(_saving ? "Creating intake…" : "Create intake")
+                </button>
+            </div>
         </EditForm>
-    </Content>
-</AppCrudDrawer>
+        </section>
+    </div>
+}
+<EnterpriseToast @ref="_toast" NewestOnTop="true" ShowProgressBar="true" />
 
 @code {
+    [SupplyParameterFromQuery(Name = "create")]
+    public bool OpenCreateOnArrival { get; set; }
+
+    private bool _createOnArrivalHandled;
     private DocumentIntakeQueue? _queue;
     private bool _drawer, _saving;
+    private bool _focusModal;
+    private ElementReference _modal;
+    private EnterpriseToast _toast = default!;
+    private string? _loadError, _createError;
     private const string KpiProcessingFilter = "__PROCESSING__";
     private int _total, _review, _processing, _failed, _ready;
     private string? _activeKpiFilter;
@@ -152,14 +195,63 @@
         await LoadKpisAsync();
     }
 
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!OpenCreateOnArrival)
+        {
+            _createOnArrivalHandled = false;
+            return;
+        }
+
+        if (_createOnArrivalHandled) return;
+        _createOnArrivalHandled = true;
+        var authenticationState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        var authorization = await AuthorizationService.AuthorizeAsync(authenticationState.User, null, Ams.Web.Security.DocumentIntakePolicies.Upload);
+        if (authorization.Succeeded) OpenCreate();
+    }
+
     private async Task LoadKpisAsync()
     {
+        _loadError = null;
+        try
+        {
         var rows = (await Api.SearchDocumentIntakeAsync(pageSize: 500))?.Items ?? [];
         _total = rows.Count;
         _review = rows.Count(x => x.StatusCode == DocumentIntakeStatuses.ReviewRequired);
         _processing = rows.Count(x => x.StatusCode is DocumentIntakeStatuses.Processing or DocumentIntakeStatuses.Queued);
         _failed = rows.Count(x => x.StatusCode == DocumentIntakeStatuses.Failed);
         _ready = rows.Count(x => x.StatusCode == DocumentIntakeStatuses.Ready);
+        }
+        catch (Exception ex)
+        {
+            _loadError = ex.Message;
+        }
+    }
+
+    private void OpenCreate()
+    {
+        _form = new();
+        _createError = null;
+        _drawer = true;
+        _focusModal = true;
+    }
+
+    private void CloseCreate() { if (!_saving) _drawer = false; }
+    private void GoToIntakeCenter()
+    {
+        if (_saving) return;
+        _drawer = false;
+        Nav.NavigateTo("/operations/document-intake");
+    }
+    private void HandleModalKeyDown(KeyboardEventArgs args) { if (args.Key == "Escape") CloseCreate(); }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusModal && _drawer)
+        {
+            _focusModal = false;
+            await _modal.FocusAsync();
+        }
     }
 
     private async Task SetKpiFilter(string? status)
@@ -178,7 +270,9 @@
 
     private async Task CreateAsync()
     {
+        if (_saving) return;
         _saving = true;
+        _createError = null;
         try
         {
             var user = await CurrentUser.RequireAsync();
@@ -188,7 +282,8 @@
         }
         catch (Exception ex)
         {
-            Notifications.Add(new(Guid.NewGuid(), "Intake creation failed", ex.Message, "bi-exclamation-triangle", "danger"));
+            _createError = ex.Message;
+            await _toast.ShowAsync(new() { Content = $"Intake creation failed: {ex.Message}", CssClass = "enterprise-toast-danger" });
         }
         finally
         {
@@ -198,9 +293,9 @@
 
     private sealed class FormModel
     {
-        [Required] public string ModuleCode { get; set; } = DocumentIntakeModules.Submission;
-        [Required] public string EntryPointCode { get; set; } = "MANUAL_UPLOAD";
-        [Required] public string PriorityCode { get; set; } = "NORMAL";
+        [Required, StringLength(60)] public string ModuleCode { get; set; } = DocumentIntakeModules.Submission;
+        [Required, StringLength(60)] public string EntryPointCode { get; set; } = "MANUAL_UPLOAD";
+        [Required, StringLength(20)] public string PriorityCode { get; set; } = "NORMAL";
         [Required, StringLength(200)] public string IdempotencyKey { get; set; } = $"manual-{Guid.NewGuid():N}";
     }
 }

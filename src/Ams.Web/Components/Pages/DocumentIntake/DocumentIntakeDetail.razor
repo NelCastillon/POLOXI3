@@ -8,6 +8,7 @@
 @inject NotificationService Notifications
 @inject ConfirmationDialogService Confirmations
 @inject NavigationManager Nav
+@implements IDisposable
 
 <PageTitle>Document Intake Review</PageTitle>
 
@@ -32,8 +33,11 @@
     else
     {
         <div class="di-detail-shell">
-        <AppPageHeader Title="@_detail.Session.SessionNumber" Subtitle="@SessionSubtitle" Icon="bi-stars" ReturnUrl="/operations/document-intake">
-            <Actions>
+        <header class="di-record-header">
+            <div class="di-record-identity">
+                <a class="di-back-link" href="/operations/document-intake" aria-label="Back to Intake Center"><i class="bi bi-arrow-left" aria-hidden="true"></i></a>
+                <div><span class="di-record-eyebrow">INTAKE REVIEW</span><h1>@_detail.Session.SessionNumber</h1><p>@SessionSubtitle</p></div>
+            </div>
                 <div class="intake-actions di-command-actions">
                     @if (_detail.Session.StatusCode == DocumentIntakeStatuses.Draft)
                     {
@@ -52,6 +56,7 @@
                     {
                         <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Promote">
                             <button class="um-btn um-btn-primary" @onclick="PromoteAsync" disabled="@(_saving || _detail.PromotionReadiness?.CanPromote != true)">Create @ModuleLabel</button>
+                            <button type="button" class="um-btn um-btn-ghost" @onclick="ViewPromotionProgressAsync" disabled="@_saving"><i class="bi bi-activity" aria-hidden="true"></i> Promotion status</button>
                         </AuthorizeView>
                     }
                     @if (_detail.Session.StatusCode == DocumentIntakeStatuses.Completed && _detail.Session.PromotedEntityId.HasValue)
@@ -63,8 +68,7 @@
                         <button class="um-btn di-danger-action" @onclick="CancelAsync" disabled="@_saving"><i class="bi bi-x-octagon"></i> Cancel intake</button>
                     }
                 </div>
-            </Actions>
-        </AppPageHeader>
+        </header>
 
         <div class="di-command-center">
             @if (_detail.Session.ModuleCode == DocumentIntakeModules.Submission)
@@ -79,15 +83,20 @@
                     </div>
                     @if (_detail.PromotionReadiness is { CanPromote: true } readiness)
                     {
-                        <div class="alert alert-success di-readiness-alert" role="status">
-                            <i class="bi bi-check-circle-fill me-2"></i>
-                            Ready to create the Account, Opportunity, canonical @readiness.LobName line, Submission, linked documents, and configured follow-up records.
+                        <div class="di-ready-banner" role="status">
+                            <div class="di-ready-icon"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="#ffffff" stroke-width="2" /><path d="m7.5 12 3 3 6-6" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" /></svg></div>
+                            <div class="di-ready-copy">
+                                <span class="di-ready-eyebrow">PROMOTION CHECKS PASSED</span>
+                                <strong>Ready to create official Submission</strong>
+                                <p>Create the Account, Opportunity, canonical coverage line, Submission, linked documents, and configured follow-up records.</p>
+                                <div class="di-ready-lob"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 3v5c0 5-8 10-8 10S4 16 4 11V6l8-3Z" stroke="#065f46" stroke-width="2" stroke-linejoin="round" /><path d="m8 11 3 3 5-5" stroke="#065f46" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg> @readiness.LobName</div>
+                            </div>
                         </div>
                     }
                     else
                     {
                         <div class="alert alert-danger di-readiness-alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">
-                            <strong>Promotion is blocked.</strong>
+                            <strong><i class="bi bi-lock" aria-hidden="true"></i> Review required before promotion</strong>
                             <ul class="mb-0 mt-2">
                                 @foreach (var blocker in _detail.PromotionReadiness?.Blockers ?? [])
                                 {
@@ -118,15 +127,15 @@
 
         <section class="intake-panel di-section-panel">
             <div class="di-section-heading">
-                <span><i class="bi bi-files"></i></span>
+                <span><i class="bi bi-files" aria-hidden="true"></i></span>
                 <div>
-                    <h2 class="h5">Evidence documents</h2>
+                    <h2 class="h5">Evidence documents <span class="di-section-count">@_detail.Documents.Count</span></h2>
                     <p>Persisted source files attached to this governed intake session.</p>
                 </div>
             </div>
             @if (_detail.Documents.Count == 0)
             {
-                <div class="intake-state">Use Manual upload to persist evidence in Azure Blob Storage and DMS before processing.</div>
+                <div class="di-empty-state"><i class="bi bi-cloud-arrow-up" aria-hidden="true"></i><div><strong>No source documents yet</strong><p>Use Manual upload above to attach evidence. Documents must be uploaded before processing can begin.</p></div></div>
             }
             else
             {
@@ -166,32 +175,38 @@
             </div>
             @if (_detail.DraftFields.Count == 0)
             {
-                <div class="intake-state">No draft values have been extracted yet.</div>
+                <div class="di-empty-state"><i class="bi bi-text-paragraph" aria-hidden="true"></i><div><strong>Extracted values will appear here</strong><p>After processing, compare source values, normalized data, and reviewer decisions in one place.</p></div></div>
             }
             @foreach (var field in _detail.DraftFields)
             {
-                <article class="intake-field-card di-field-card">
+                <article class="di-field-card">
                     <header>
-                        <div><strong>@field.FieldPath</strong><div class="intake-source">@field.EntityTypeCode · Source page @(field.SourcePageNumber?.ToString() ?? "—") · Confidence @FormatConfidence(field.Confidence)</div></div>
+                        <div class="di-field-identity"><strong>@field.FieldPath</strong><div class="di-field-meta"><span>@field.EntityTypeCode.Replace('_', ' ')</span><span>Source page @(field.SourcePageNumber?.ToString() ?? "—")</span><span>Confidence @FormatConfidence(field.Confidence)</span></div></div>
                         <div class="di-field-card-actions">
                             <AppStatusBadge Status="@field.ReviewStatusCode" />
                             @if (field.ReviewStatusCode == DocumentIntakeReviewStatuses.Pending)
                             {
                                 <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Review" Context="authorizationState">
                                     <div class="intake-actions di-review-actions">
-                                        <button class="um-btn um-btn-primary um-btn-xs" @onclick="() => ReviewAsync(field, DocumentIntakeReviewStatuses.Approved, field.NormalizedValue ?? field.ExtractedValue)" disabled="@_saving">Approve</button>
-                                        <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => OpenCorrection(field)" disabled="@_saving">Correct</button>
-                                        <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => ReviewAsync(field, DocumentIntakeReviewStatuses.Rejected, null)" disabled="@_saving">Reject</button>
+                                        <button class="um-btn um-btn-primary um-btn-xs" @onclick="() => ReviewAsync(field, DocumentIntakeReviewStatuses.Approved, field.NormalizedValue ?? field.ExtractedValue)" disabled="@(_saving || !CanReviewIssues)">Approve</button>
+                                        <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => OpenCorrection(field)" disabled="@(_saving || !CanReviewIssues)">Correct</button>
+                                        <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => ReviewAsync(field, DocumentIntakeReviewStatuses.Rejected, null)" disabled="@(_saving || !CanReviewIssues)">Reject</button>
                                     </div>
+                                </AuthorizeView>
+                            }
+                            else if (field.ReviewStatusCode is DocumentIntakeReviewStatuses.Approved or DocumentIntakeReviewStatuses.Corrected or DocumentIntakeReviewStatuses.Rejected)
+                            {
+                                <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Review" Context="reverseAuthorizationState">
+                                    <button type="button" class="um-btn um-btn-ghost um-btn-xs" @onclick="() => ReverseFieldReviewAsync(field)" disabled="@(_saving || !CanReviewIssues)" title="Return this field to PENDING while preserving its values and history"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Reverse</button>
                                 </AuthorizeView>
                             }
                         </div>
                     </header>
-                    <div class="intake-detail-grid mt-2">
-                        <div class="intake-detail"><small>Extracted</small>@(field.ExtractedValue ?? "—")</div>
-                        <div class="intake-detail"><small>Knowledge normalized</small>@(field.NormalizedValue ?? "—")</div>
-                        <div class="intake-detail"><small>Reviewed</small>@(field.ReviewedValue ?? "—")</div>
-                    </div>
+                    <dl class="di-field-values">
+                        <div class="di-field-value"><dt>Original extraction</dt><dd>@(field.ExtractedValue ?? "—")</dd></div>
+                        <div class="di-field-value"><dt>Knowledge normalized</dt><dd>@(field.NormalizedValue ?? "—")</dd></div>
+                        <div class="di-field-value di-field-value--reviewed"><dt>Reviewed value</dt><dd>@(field.ReviewedValue ?? "—")</dd></div>
+                    </dl>
                 </article>
             }
         </section>
@@ -204,6 +219,12 @@
                     <p>Review open AI, validation, and reconciliation issues before promotion.</p>
                 </div>
             </div>
+            @if (_detail.Issues.Count == 0)
+            {
+                <div class="di-empty-state"><i class="bi bi-shield-check" aria-hidden="true"></i><div><strong>No issues recorded</strong><p>Validation and processing issues will be listed here when available.</p></div></div>
+            }
+            else
+            {
             <div class="di-detail-table-shell">
                 <table class="di-detail-table">
                     <thead>
@@ -224,18 +245,20 @@
                                 <td>@issue.Message</td>
                                 <td><AppStatusBadge Status="@issue.StatusCode" /></td>
                                 <td class="di-action-cell">
-                                    @if (issue.StatusCode == "OPEN")
-                                    {
                                         <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Review" Context="authorizationState">
-                                            <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => OpenIssueResolution(issue)" disabled="@_saving">Resolve</button>
+                                            <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => OpenIssueResolution(issue)" disabled="@_saving">Review</button>
+                                            @if (issue.StatusCode != "OPEN")
+                                            {
+                                                <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => OpenIssueResolution(issue, true)" disabled="@(_saving || !CanReviewIssues)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Revert</button>
+                                            }
                                         </AuthorizeView>
-                                    }
                                 </td>
                             </tr>
                         }
                     </tbody>
                 </table>
             </div>
+            }
         </section>
 
         <section class="intake-panel di-section-panel">
@@ -247,6 +270,10 @@
                 </div>
             </div>
             <div class="di-pipeline-list">
+                @if (_detail.WorkItems.Count == 0)
+                {
+                    <div class="di-empty-state"><i class="bi bi-cpu" aria-hidden="true"></i><div><strong>Processing has not started</strong><p>Upload evidence and queue processing to track each stage and its results.</p></div></div>
+                }
                 @foreach (var workItem in _detail.WorkItems)
                 {
                     <article class="di-pipeline-card">
@@ -267,18 +294,44 @@
     }
 </DocumentIntakeWorkspace>
 
-<AppCrudDrawer @bind-Visible="_correctionDrawer" Title="Correct extracted value" Icon="bi-pencil" OnConfirm="SaveCorrectionAsync" IsBusy="_saving" ConfirmText="Save correction" Width="640px">
-    <Content>
-        <EditForm EditContext="_correctionContext">
-            <DataAnnotationsValidator />
-            <div class="di-drawer-intro"><span><i class="bi bi-pencil-square"></i></span><div><strong>Reviewer correction</strong><small>Capture the corrected value and evidence-based reason for audit history.</small></div></div>
-            <div class="di-drawer-form">
-                <div class="di-drawer-field"><label>Reviewed value</label><InputTextArea class="intake-input w-100" @bind-Value="_correctionForm.Value" /><ValidationMessage For="() => _correctionForm.Value" class="text-danger" /></div>
-                <div class="di-drawer-field"><label>Correction reason</label><InputTextArea class="intake-input w-100" @bind-Value="_correctionForm.Reason" /><ValidationMessage For="() => _correctionForm.Reason" class="text-danger" /></div>
+@if (_correctionDrawer)
+{
+    <div class="di-resolve-backdrop" @onkeydown="HandleCorrectionKeyDown">
+        <section class="di-resolve-dialog di-correction-dialog" role="dialog" aria-modal="true" aria-labelledby="di-correction-title" aria-describedby="di-correction-description" tabindex="-1" @ref="_correctionModal">
+            <div class="um-modal-header di-resolve-header">
+                <i class="bi bi-pencil-square" aria-hidden="true"></i>
+                <span id="di-correction-title">Correct extracted value</span>
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close correction dialog" disabled="@_saving" @onclick="CloseCorrection"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
             </div>
-        </EditForm>
-    </Content>
-</AppCrudDrawer>
+            <EditForm EditContext="_correctionContext" OnValidSubmit="SaveCorrectionAsync">
+                <DataAnnotationsValidator />
+                <div class="um-modal-body di-resolve-body">
+                    <p id="di-correction-description">Verify the source evidence, then save the reviewed value. Original extraction and review history are retained.</p>
+                    <div class="di-resolve-context di-correction-context">
+                        <i class="bi bi-file-earmark-text" aria-hidden="true"></i>
+                        <div><small>FIELD UNDER REVIEW</small><strong>@_selectedField?.FieldPath</strong><p>@_selectedField?.EntityTypeCode · Source page @(_selectedField?.SourcePageNumber?.ToString() ?? "—") · Confidence @FormatConfidence(_selectedField?.Confidence)</p></div>
+                    </div>
+                    <div class="di-correction-evidence">
+                        <div><small>Original extraction</small><p>@(_selectedField?.ExtractedValue ?? "—")</p></div>
+                        <div><small>Knowledge normalized</small><p>@(_selectedField?.NormalizedValue ?? "—")</p></div>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(_correctionError))
+                    {
+                        <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_correctionError</div>
+                    }
+                    <div class="um-form-grid">
+                        <div class="di-resolve-field"><label for="di-correction-value">Reviewed value</label><InputTextArea id="di-correction-value" rows="4" maxlength="4000" @bind-Value="_correctionForm.Value" disabled="@_saving" /><ValidationMessage For="() => _correctionForm.Value" class="text-danger" /></div>
+                        <div class="di-resolve-field"><label for="di-correction-reason">Correction reason</label><InputTextArea id="di-correction-reason" rows="3" maxlength="2000" @bind-Value="_correctionForm.Reason" disabled="@_saving" /><small>Describe the source evidence supporting this change for the audit trail.</small><ValidationMessage For="() => _correctionForm.Reason" class="text-danger" /></div>
+                    </div>
+                </div>
+                <div class="um-modal-footer di-resolve-footer">
+                    <button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="CloseCorrection">Cancel</button>
+                    <button type="submit" class="um-btn um-btn-primary" disabled="@(_saving || !CanReviewIssues)"><i class="bi @(_saving ? "bi-hourglass-split" : "bi-check2-circle")" aria-hidden="true"></i> @(_saving ? "Saving…" : "Save correction")</button>
+                </div>
+            </EditForm>
+        </section>
+    </div>
+}
 <AppModal @bind-Visible="_reprocessDrawer" Width="640px" CssClass="di-centered-modal" IsModal="true" ShowCloseIcon="false">
     <DialogContent>
         <div class="di-modal-card">
@@ -310,24 +363,187 @@
         </div>
     </DialogContent>
 </AppModal>
-<AppCrudDrawer @bind-Visible="_issueDrawer" Title="Resolve intake issue" Icon="bi-check2-circle" OnConfirm="ResolveIssueAsync" IsBusy="_saving" ConfirmText="Resolve issue" Width="640px">
-    <Content>
-        <EditForm EditContext="_issueContext">
-            <DataAnnotationsValidator />
-            <div class="di-drawer-intro di-drawer-intro--warning"><span><i class="bi bi-exclamation-octagon"></i></span><div><strong>@_selectedIssue?.IssueCode</strong><small>@_selectedIssue?.Message</small></div></div>
-            <div class="di-drawer-form">
-                <div class="di-drawer-field"><label>Resolution notes</label><InputTextArea class="intake-input w-100" @bind-Value="_issueForm.Notes" /><ValidationMessage For="() => _issueForm.Notes" class="text-danger" /></div>
+@if (_issueDrawer)
+{
+    <div class="di-resolve-backdrop" @onkeydown="HandleResolveKeyDown">
+        <section class="di-resolve-dialog" role="dialog" aria-modal="true" aria-labelledby="di-resolve-title" aria-describedby="di-resolve-description" tabindex="-1" @ref="_resolveModal">
+            <div class="um-modal-header di-resolve-header">
+                <i class="bi @(_reopenIssue ? "bi-arrow-counterclockwise" : "bi-check2-circle")" aria-hidden="true"></i>
+                <span id="di-resolve-title">@(_reopenIssue ? "Reopen intake issue" : "Review intake issue")</span>
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close resolution dialog" disabled="@_saving" @onclick="CloseIssueResolution"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
             </div>
-        </EditForm>
-    </Content>
-</AppCrudDrawer>
+            <EditForm EditContext="_issueContext" OnValidSubmit="ResolveIssueAsync">
+                <DataAnnotationsValidator />
+                <div class="um-modal-body di-resolve-body">
+                    <p id="di-resolve-description">@(_reopenIssue ? "Reopen this issue for further review. Reviewed values and audit history will not be deleted." : "Correct verified data, then save and revalidate. Notes are optional and do not resolve missing data.")</p>
+                    <div class="di-resolve-context"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><div><strong>@_selectedIssue?.IssueCode</strong><p>@_selectedIssue?.Message</p></div></div>
+                    <div>Current status: <AppStatusBadge Status="@_selectedIssue?.StatusCode" /></div>
+                    @if (!CanReviewIssues)
+                    {
+                        <p>This intake is read-only while processing or after completion/cancellation.</p>
+                    }
+                    @if (_selectedIssue?.ResolvedDateUtc is DateTime resolvedAt)
+                    {
+                        <small>Last resolved @resolvedAt.ToLocalTime().ToString("g")</small>
+                    }
+                    @if (_issueError is not null)
+                    {
+                        <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_issueError</div>
+                    }
+                    <div class="um-form-grid">
+                        <div class="di-resolve-field"><label for="di-resolution-notes">@(_reopenIssue ? "Reopen comment (optional)" : "Review notes (optional)")</label><InputTextArea id="di-resolution-notes" class="intake-input" rows="3" maxlength="2000" placeholder="Add context if helpful…" @bind-Value="_issueForm.Notes" disabled="@_saving" /><ValidationMessage For="() => _issueForm.Notes" class="text-danger" /><small>Status changes and corrections are audited automatically. A comment is not required.</small></div>
+                    </div>
+                    @if (!_reopenIssue && CanCorrectIssue)
+                    {
+                        <div class="di-resolve-field">
+                            <label for="di-issue-field-value">@IssueFieldLabel</label>
+                            @if (_selectedIssue?.FieldPath == "submission.lineOfBusiness")
+                            {
+                                <InputSelect id="di-issue-field-value" class="intake-input" @bind-Value="_issueForm.ReviewedValue" disabled="@(_saving || !CanReviewIssues)">
+                                    <option value="">Select an active Line of Business</option>
+                                    @foreach (var lob in _issueLobs)
+                                    {
+                                        <option value="@lob.LobCode">@lob.LobName (@lob.LobCode)</option>
+                                    }
+                                </InputSelect>
+                            }
+                            else
+                            {
+                                <InputTextArea id="di-issue-field-value" class="intake-input" rows="3" maxlength="4000" @bind-Value="_issueForm.ReviewedValue" disabled="@(_saving || !CanReviewIssues)" />
+                            }
+                            @if (IssueField is { } selectedField)
+                            {
+                                <small>Extracted: @selectedField.ExtractedValue · Normalized: @selectedField.NormalizedValue</small>
+                            }
+                            <small>Enter verified source data. The correction and review history are saved together before validation determines the issue status.</small>
+                        </div>
+                    }
+                    else if (!_reopenIssue)
+                    {
+                        <div class="di-resolve-context"><div><strong>Required action</strong><p>@IssueRequiredAction</p><p>Review notes alone cannot resolve this issue. It stays open until its validation passes.</p></div></div>
+                    }
+                    @if (!_reopenIssue && _detail?.Documents.Count > 0)
+                    {
+                        <div class="di-resolve-field"><strong>Source evidence</strong>
+                            @foreach (var document in _detail.Documents)
+                            {
+                                <span>@document.FileName</span>
+                            }
+                        </div>
+                    }
+                </div>
+                <div class="um-modal-footer di-resolve-footer">
+                    <button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="CloseIssueResolution">Cancel</button>
+                    @if (!_reopenIssue && _selectedIssue?.StatusCode != "OPEN")
+                    {
+                        <button type="button" class="um-btn um-btn-ghost" disabled="@(_saving || !CanReviewIssues)" @onclick="BeginReopen">Revert to OPEN</button>
+                    }
+                    <button type="submit" class="um-btn um-btn-primary" disabled="@(_saving || !CanReviewIssues)"><i class="bi @(_saving ? "bi-hourglass-split" : "bi-check2-circle")" aria-hidden="true"></i> @(_saving ? "Saving…" : _reopenIssue ? "Reopen issue" : "Save & Revalidate")</button>
+                </div>
+            </EditForm>
+        </section>
+    </div>
+}
+
+@if (_promotionOpen)
+{
+    <div class="di-resolve-backdrop">
+        <section class="di-resolve-dialog di-promotion-dialog" role="dialog" aria-modal="true" aria-labelledby="di-promotion-title" aria-busy="@_saving">
+            <div class="um-modal-header di-resolve-header"><i class="bi bi-diagram-3" aria-hidden="true"></i><span id="di-promotion-title">Create official Submission</span></div>
+            <div class="um-modal-body di-resolve-body">
+                <div class="di-promotion-summary" role="status" aria-live="polite">
+                    <div class="di-promotion-emblem" aria-hidden="true">
+                        <svg class="@(_promotionError is null && _saving ? "um-spin" : null)" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            @if (_promotionError is not null)
+                            {
+                                <path d="M12 3 2 21h20L12 3Z" /><path d="M12 9v5m0 3v.5" />
+                            }
+                            else if (_saving)
+                            {
+                                <path d="M20 7v5h-5M4 17v-5h5M6.1 6.1A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 5.9" />
+                            }
+                            else
+                            {
+                                <circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" />
+                            }
+                        </svg>
+                    </div>
+                    <div><strong>@(_promotionError is not null ? "Promotion needs attention" : _saving ? "Building your official record" : "Submission created")</strong><p>@(_promotionProgress is null ? "Connecting to backend progress…" : $"Stage {_promotionProgress.CurrentStage} of {_promotionProgress.Stages.Count} · {_promotionProgress.StatusCode.Replace('_', ' ')}")</p></div>
+                </div>
+                @if (_promotionProgress is not null)
+                {
+                    <ol class="di-promotion-stages">
+                        @for (var index = 0; index < _promotionProgress.Stages.Count; index++)
+                        {
+                            var stage = index + 1;
+                            var stopped = _promotionProgress.StatusCode is "FAILED" or "INTERRUPTED";
+                            var complete = _promotionProgress.StatusCode == "COMPLETED" || (!stopped && stage < _promotionProgress.CurrentStage);
+                            var current = stage == _promotionProgress.CurrentStage;
+                            <li class="@(complete ? "is-complete" : current ? "is-current" : "")">
+                                <span class="di-promotion-step"><i class="bi @(complete ? "bi-check-lg" : current && stopped ? "bi-exclamation-lg" : current ? "bi-arrow-repeat um-spin" : "bi-circle")" aria-hidden="true"></i></span>
+                                <div><strong>@_promotionProgress.Stages[index]</strong><small>@(complete ? _promotionProgress.StatusCode == "COMPLETED" ? "Committed" : "Step executed — awaiting final commit" : stopped && stage < _promotionProgress.CurrentStage ? "Rolled back / not committed by this attempt" : current ? stopped ? "Stopped — review details below" : "Processing on the server" : "Waiting")</small></div>
+                            </li>
+                        }
+                    </ol>
+                }
+                @if (_detail?.Issues.Any(issue => issue.StatusCode == "OPEN" && issue.SeverityCode == "WARNING") == true)
+                {
+                    <div class="alert alert-warning" role="status"><strong>Open intake warnings</strong><ul>@foreach (var warning in _detail.Issues.Where(issue => issue.StatusCode == "OPEN" && issue.SeverityCode == "WARNING")) { <li>@warning.Message</li> }</ul></div>
+                }
+                @if (_promotionPollWarning is not null) { <div class="alert alert-warning" role="status">@_promotionPollWarning</div> }
+                @if (_promotionProgress?.StatusCode is "FAILED" or "INTERRUPTED") { <div class="alert alert-warning">New business records from this atomic attempt are not retained after rollback. Retry reruns validation. Older partial promotions remain blocked for administrator reconciliation.</div> }
+                @if (_promotionError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_promotionError</div> }
+            </div>
+            <div class="um-modal-footer di-resolve-footer"><span class="di-promotion-footnote">@(_saving ? "Keep this page open while the backend completes." : "Reviewed evidence and audit history are retained.")</span>
+                @if (!_saving && _promotionProgress?.StatusCode == "COMPLETED" && _promotionProgress.TargetEntityId is Guid target)
+                { <button type="button" class="um-btn um-btn-primary" @onclick="OpenProgressSubmission">Open Submission</button> }
+                @if (!_saving && _promotionProgress?.StatusCode is "FAILED" or "INTERRUPTED")
+                { <button type="button" class="um-btn um-btn-primary" @onclick="PromoteAsync">Retry promotion safely</button> }
+                <button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="() => _promotionOpen = false">Close</button></div>
+        </section>
+    </div>
+}
 
 @code {
+    private void OpenProgressSubmission() { if (_promotionProgress?.TargetEntityId is Guid target) Nav.NavigateTo($"/submissions/{target}"); }
+    private async Task ViewPromotionProgressAsync()
+    {
+        _promotionOpen = true;
+        _promotionError = _promotionPollWarning = null;
+        try
+        {
+            _promotionProgress = await Api.GetDocumentIntakePromotionProgressAsync(Id);
+            if (_promotionProgress?.StatusCode == "FAILED") _promotionError = _promotionProgress.Message;
+        }
+        catch (Exception ex) { _promotionError = $"Promotion status could not be loaded: {ex.Message}"; }
+    }
+    private bool _promotionOpen;
+    private DocumentIntakePromotionProgressDto? _promotionProgress;
+    private string? _promotionError, _promotionPollWarning;
+    private CancellationTokenSource? _promotionPolling;
     [Parameter] public Guid Id { get; set; }
     private DocumentIntakeDetailDto? _detail;
     private Guid _tenantId, _userId;
     private bool _loading = true, _saving, _uploadOpen, _correctionDrawer, _reprocessDrawer, _issueDrawer;
     private string? _error;
+    private string? _issueError;
+    private string? _correctionError;
+    private bool _focusCorrection;
+    private ElementReference _correctionModal;
+    private bool _reopenIssue;
+    private Guid? _issueFieldId;
+    private List<Ams.Application.Common.Dtos.LineOfBusinessDto> _issueLobs = [];
+    private bool CanCorrectIssue => IssueField is not null || _selectedIssue?.IssueCode is "SUBMISSION.BUSINESS_NAME.REQUIRED" or "SUBMISSION.LOB.REQUIRED";
+    private string IssueFieldLabel => _selectedIssue?.FieldPath switch { "submission.businessName" => "Business Name", "submission.lineOfBusiness" => "Line of Business", _ => $"Reviewed value — {_selectedIssue?.FieldPath}" };
+    private string IssueRequiredAction => _selectedIssue?.IssueTypeCode switch
+    {
+        "AI_WARNING" => "Check the source documents and extracted values. Correct the source or related data, then use Reprocess to run the originating AI check again.",
+        _ => "Check evidence documents, processing pipeline errors, and tenant configuration. Correct the reported condition, then use Reprocess to rerun its originating check. If it persists, contact an administrator."
+    };
+    private bool CanReviewIssues => _detail is not null && _detail.Session.StatusCode is not (DocumentIntakeStatuses.Completed or DocumentIntakeStatuses.Cancelled or DocumentIntakeStatuses.Processing or DocumentIntakeStatuses.Queued);
+    private DocumentIntakeDraftFieldDto? IssueField => _detail?.DraftFields.FirstOrDefault(x => x.IntakeDraftFieldId == _issueFieldId);
+    private bool _focusResolve;
+    private ElementReference _resolveModal;
     private DocumentIntakeDraftFieldDto? _selectedField;
     private DocumentIntakeIssueDto? _selectedIssue;
     private CorrectionForm _correctionForm = new();
@@ -344,18 +560,154 @@
     private async Task HandleUploadedAsync(Guid documentId) { if (_saving) return; _saving = true; try { await Api.AttachDocumentToIntakeAsync(Id, new(_tenantId, Id, documentId, "SOURCE", null, (_detail?.Documents.Count ?? 0) + 1, _userId)); _uploadOpen = false; await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
     private void HandleUploadFailed(string message) => Fail(message);
     private async Task QueueAsync() { if (_detail is null || _saving) return; _saving = true; try { await Api.QueueDocumentIntakeAsync(Id, new(_tenantId, Id, "Queued evidence for governed AI processing", Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
-    private void OpenCorrection(DocumentIntakeDraftFieldDto field) { _selectedField = field; _correctionForm = new() { Value = field.NormalizedValue ?? field.ExtractedValue ?? "", Reason = "Corrected against source evidence" }; _correctionContext = new(_correctionForm); _correctionDrawer = true; }
-    private void OpenIssueResolution(DocumentIntakeIssueDto issue) { _selectedIssue = issue; _issueForm = new(); _issueContext = new(_issueForm); _issueDrawer = true; }
-    private async Task SaveCorrectionAsync() { if (_selectedField is null || !_correctionContext.Validate()) return; await ReviewAsync(_selectedField, DocumentIntakeReviewStatuses.Corrected, _correctionForm.Value, _correctionForm.Reason); if (!_saving) _correctionDrawer = false; }
+    private void OpenCorrection(DocumentIntakeDraftFieldDto field) { if (_saving || !CanReviewIssues) return; _selectedField = field; _correctionForm = new() { Value = field.ReviewedValue ?? field.NormalizedValue ?? field.ExtractedValue ?? "", Reason = "Corrected against source evidence" }; _correctionContext = new(_correctionForm); _correctionError = null; _correctionDrawer = true; _focusCorrection = true; }
+    private void CloseCorrection() { if (!_saving) _correctionDrawer = false; }
+    private void HandleCorrectionKeyDown(KeyboardEventArgs args) { if (args.Key == "Escape") CloseCorrection(); }
+    private async Task ReverseFieldReviewAsync(DocumentIntakeDraftFieldDto field)
+    {
+        if (_saving || !CanReviewIssues || field.ReviewStatusCode == DocumentIntakeReviewStatuses.Pending) return;
+        if (!await Confirmations.ConfirmAsync("Reverse field review", $"Return '{field.FieldPath}' to PENDING for review? Extracted, normalized, and reviewed values and audit history will be preserved.", confirmText: "Reverse review")) return;
+        await ReviewAsync(field, DocumentIntakeReviewStatuses.Pending, null, $"Field review reversed from {field.ReviewStatusCode} to PENDING; values retained.");
+    }
+    private async Task OpenIssueResolution(DocumentIntakeIssueDto issue, bool reopen = false)
+    {
+        _selectedIssue = issue;
+        _reopenIssue = reopen;
+        _issueFieldId = string.IsNullOrWhiteSpace(issue.FieldPath) ? null : _detail?.DraftFields.FirstOrDefault(x => string.Equals(x.FieldPath, issue.FieldPath, StringComparison.OrdinalIgnoreCase))?.IntakeDraftFieldId;
+        _issueForm = new() { Notes = reopen ? "" : issue.ResolutionNotes ?? "", ReviewedValue = reopen ? null : IssueField?.ReviewedValue ?? IssueField?.NormalizedValue ?? IssueField?.ExtractedValue };
+        _issueContext = new(_issueForm);
+        _issueError = null;
+        _issueDrawer = true;
+        _focusResolve = true;
+        if (!reopen && issue.FieldPath == "submission.lineOfBusiness")
+        {
+            try
+            {
+                _issueLobs = [];
+                for (var page = 1; ; page++)
+                {
+                    var result = await Api.SearchLobsAsync(_tenantId, pageNumber: page, pageSize: 100);
+                    if (result is null) throw new InvalidOperationException("Line of Business choices could not be loaded.");
+                    _issueLobs.AddRange(result.Items.Where(x => x.IsActive));
+                    if (page * 100 >= result.TotalCount) break;
+                }
+            }
+            catch (Exception ex) { _issueError = $"Line of Business load failed: {ex.Message}"; }
+        }
+    }
+    private void BeginReopen()
+    {
+        if (_saving) return;
+        _reopenIssue = true;
+        _issueForm = new();
+        _issueContext = new(_issueForm);
+        _issueError = null;
+    }
+    private void CloseIssueResolution() { if (!_saving) _issueDrawer = false; }
+    private void HandleResolveKeyDown(KeyboardEventArgs args) { if (args.Key == "Escape") CloseIssueResolution(); }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusResolve && _issueDrawer) { _focusResolve = false; await _resolveModal.FocusAsync(); }
+        if (_focusCorrection && _correctionDrawer) { _focusCorrection = false; await _correctionModal.FocusAsync(); }
+    }
+    private async Task SaveCorrectionAsync()
+    {
+        if (_selectedField is null || _saving || !CanReviewIssues || !_correctionContext.Validate()) return;
+        _saving = true;
+        _correctionError = null;
+        try
+        {
+            await Api.ReviewDocumentIntakeFieldAsync(Id, _selectedField.IntakeDraftFieldId, new(_tenantId, Id, _selectedField.IntakeDraftFieldId, DocumentIntakeReviewStatuses.Corrected, _correctionForm.Value, _correctionForm.Reason, Guid.NewGuid().ToString("N"), _userId, _selectedField.RowVersion));
+            _correctionDrawer = false;
+            await LoadAsync();
+        }
+        catch (Exception ex) { _correctionError = $"Save correction failed: {ex.Message}"; Fail(_correctionError); }
+        finally { _saving = false; }
+    }
     private async Task ReviewAsync(DocumentIntakeDraftFieldDto field, string decision, string? value, string reason = "Reviewed document evidence") { if (_saving) return; _saving = true; try { await Api.ReviewDocumentIntakeFieldAsync(Id, field.IntakeDraftFieldId, new(_tenantId, Id, field.IntakeDraftFieldId, decision, value, reason, Guid.NewGuid().ToString("N"), _userId, field.RowVersion)); await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
-    private async Task ResolveIssueAsync() { if (_selectedIssue is null || !_issueContext.Validate() || _saving) return; _saving = true; try { await Api.ResolveDocumentIntakeIssueAsync(Id, _selectedIssue.IntakeIssueId, new(_tenantId, Id, _selectedIssue.IntakeIssueId, "RESOLVED", _issueForm.Notes, Guid.NewGuid().ToString("N"), _userId, _selectedIssue.RowVersion)); _issueDrawer = false; await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
+    private async Task ResolveIssueAsync()
+    {
+        if (_selectedIssue is null || !_issueContext.Validate() || _saving || !CanReviewIssues) return;
+        if (!_reopenIssue && CanCorrectIssue && string.IsNullOrWhiteSpace(_issueForm.ReviewedValue)) { _issueError = $"Enter {IssueFieldLabel} before saving."; return; }
+        if (_reopenIssue && !await Confirmations.ConfirmAsync("Reopen intake issue", "Reopen this issue for review? Existing values and audit history will be preserved.", confirmText: "Reopen issue")) return;
+        _saving = true;
+        _issueError = null;
+        try
+        {
+            var issueId = _selectedIssue.IntakeIssueId;
+            await Api.ResolveDocumentIntakeIssueAsync(Id, issueId, new(_tenantId, Id, issueId, _reopenIssue ? "OPEN" : "RESOLVED", _issueForm.Notes, Guid.NewGuid().ToString("N"), _userId, _selectedIssue.RowVersion, !_reopenIssue && CanCorrectIssue ? _issueForm.ReviewedValue : null, !_reopenIssue ? IssueField?.IntakeDraftFieldId : null, !_reopenIssue ? IssueField?.RowVersion : null));
+            await LoadAsync();
+            _selectedIssue = _detail?.Issues.FirstOrDefault(x => x.IntakeIssueId == issueId);
+            _issueFieldId = _detail?.DraftFields.FirstOrDefault(x => x.FieldPath == _selectedIssue?.FieldPath)?.IntakeDraftFieldId;
+            if (_reopenIssue || _selectedIssue?.StatusCode == "RESOLVED") _issueDrawer = false;
+            else _issueError = "Review saved. Validation has not passed; the issue remains OPEN. Follow the required action and reprocess where necessary.";
+        }
+        catch (Exception ex) { _issueError = $"Issue update failed: {ex.Message}"; Fail(_issueError); }
+        finally { _saving = false; }
+    }
     private async Task ReprocessAsync() { if (_detail is null || !_reprocessContext.Validate() || _saving) return; _saving = true; try { await Api.ReprocessDocumentIntakeAsync(Id, new(_tenantId, Id, _reprocessForm.WorkTypeCode, _reprocessForm.Reason, Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); _reprocessDrawer = false; await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
     private async Task CancelAsync() { if (_detail is null || _saving || !await Confirmations.ConfirmAsync("Cancel intake", "Cancel this intake session and pending work?")) return; _saving = true; try { await Api.CancelDocumentIntakeAsync(Id, new(_tenantId, Id, "Cancelled by reviewer", Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
-    private async Task PromoteAsync() { if (_detail?.PromotionReadiness?.CanPromote != true || _saving || !await Confirmations.ConfirmAsync("Create official record", $"Create the official {ModuleLabel} through its Application Service?")) return; _saving = true; try { var result = await Api.PromoteDocumentIntakeAsync(Id, new(_tenantId, Id, null, false, $"{Id}:PROMOTE", "Approved reviewed intake", Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); Notifications.Add(new(Guid.NewGuid(), "Official record created", result?.Message ?? "Promotion completed.", "bi-check-circle", "success", result is null ? null : $"/submissions/{result.TargetEntityId}")); if (result is not null) Nav.NavigateTo($"/submissions/{result.TargetEntityId}"); else await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
+    private async Task PromoteAsync()
+    {
+        if (_detail?.PromotionReadiness?.CanPromote != true || _saving || !await Confirmations.ConfirmAsync("Create official record", $"Create the official {ModuleLabel} through its Application Service?", confirmText: "Create official record")) return;
+        _saving = true;
+        _promotionOpen = true;
+        _promotionProgress = null;
+        _promotionError = _promotionPollWarning = null;
+        var correlation = Guid.NewGuid().ToString("N");
+        using var polling = new CancellationTokenSource();
+        _promotionPolling = polling;
+        var pollTask = PollPromotionAsync(correlation, polling.Token);
+        try
+        {
+            var result = await Api.PromoteDocumentIntakeAsync(Id, new(_tenantId, Id, null, false, $"{Id}:PROMOTE", "Approved reviewed intake", correlation, _userId, _detail.Session.RowVersion));
+            if (result is null || result.TargetEntityId == Guid.Empty) throw new InvalidOperationException("The backend did not confirm a created Submission. Check progress before retrying.");
+            await RefreshPromotionAsync(correlation, CancellationToken.None);
+            Nav.NavigateTo($"/submissions/{result.TargetEntityId}");
+        }
+        catch (Exception ex)
+        {
+            await RefreshPromotionAsync(correlation, CancellationToken.None);
+            _promotionError = _promotionProgress?.StatusCode == "FAILED" ? _promotionProgress.Message ?? ex.Message : ex.Message;
+            Fail(_promotionError);
+        }
+        finally
+        {
+            polling.Cancel();
+            await pollTask;
+            _promotionPolling = null;
+            _saving = false;
+        }
+    }
+    private async Task PollPromotionAsync(string correlation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await RefreshPromotionAsync(correlation, cancellationToken);
+                await InvokeAsync(StateHasChanged);
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+    }
+    private async Task RefreshPromotionAsync(string correlation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var progress = await Api.GetDocumentIntakePromotionProgressAsync(Id, cancellationToken);
+            if (progress?.CorrelationId == correlation) _promotionProgress = progress;
+            _promotionPollWarning = null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+        catch (Exception ex) { _promotionPollWarning = $"Live progress could not be refreshed: {ex.Message}. The backend request may still be running."; }
+    }
+    public void Dispose() => _promotionPolling?.Cancel();
     private void OpenPromotedRecord() { if (_detail?.Session.PromotedEntityId is Guid submissionId) Nav.NavigateTo($"/submissions/{submissionId}"); }
     private void Fail(string message) => Notifications.Add(new(Guid.NewGuid(), "Document intake operation failed", message, "bi-exclamation-triangle", "danger"));
     private static string FormatConfidence(decimal? value) => value.HasValue ? value.Value.ToString("P0") : "—";
     private sealed class CorrectionForm { [Required, StringLength(4000)] public string Value { get; set; } = ""; [Required, StringLength(2000)] public string Reason { get; set; } = ""; }
     private sealed class ReprocessForm { [Required, StringLength(50)] public string WorkTypeCode { get; set; } = "OCR"; [Required, StringLength(2000)] public string Reason { get; set; } = "Reprocess requested after reviewed evidence changed"; }
-    private sealed class IssueResolutionForm { [Required, StringLength(2000)] public string Notes { get; set; } = ""; }
+    private sealed class IssueResolutionForm { [StringLength(2000)] public string Notes { get; set; } = ""; [StringLength(4000)] public string? ReviewedValue { get; set; } }
 }

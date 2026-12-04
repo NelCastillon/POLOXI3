@@ -86,6 +86,7 @@ builder.Services.AddHostedService<DocumentIntakePromptEvaluationWorkerService>()
 builder.Services.AddHostedService<DocumentIntakeTelemetryWorkerService>();
 builder.Services.AddHostedService<IntelligenceWorkerService>();
 builder.Services.AddHostedService<SearchProjectionWorkerService>();
+builder.Services.AddHostedService<Ams.Worker.ChatIntakeWorkflowWorker>();
 
 var host = builder.Build();
 

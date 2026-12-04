@@ -10,6 +10,36 @@ namespace Ams.Application.Tests;
 public sealed class DocumentOcrPromptPreparationTests
 {
     [Fact]
+    public void PrepareChunks_PreservesBlankPolicyCellAndEffectiveDateLine()
+    {
+        var json = JsonSerializer.Serialize(new { analyzeResult = new { pages = new[] { new { pageNumber = 1, lines = new[] { new { content = "POLICY NUMBER:" }, new { content = "EFFECTIVE DATE: 06/01/26" } } } } } });
+        var text = Assert.Single(DocumentOcrPromptPreparer.PrepareChunks(json, 500));
+        Assert.Contains("POLICY NUMBER:\nEFFECTIVE DATE: 06/01/26", text);
+    }
+
+    [Theory]
+    [InlineData("06/01/26", true)]
+    [InlineData("06/01/2026", true)]
+    [InlineData("2026-06-01", true)]
+    [InlineData("PROP-060126", false)]
+    [InlineData("12345678", false)]
+    [InlineData(null, false)]
+    public async Task InterpretAsync_WithholdsDateOnlyPolicyNumberButPreservesEffectiveDate(string? policyNumber, bool withheld)
+    {
+        var output = JsonSerializer.Serialize(new { fields = new[] {
+            new ExtractedDocumentField("POLICY", "root", "policyNumber", policyNumber, "STRING", .95m, 1, null),
+            new ExtractedDocumentField("POLICY", "root", "effectiveDate", "06/01/2026", "DATE", .98m, 1, null)
+        }, warnings = Array.Empty<ExtractedDocumentWarning>() });
+        var router = new CapturingRouter(output);
+        var provider = new AzureOpenAiDocumentInterpretationProvider(router, new SafetyPolicyRepository(2000));
+        var request = new DocumentInterpretationRequest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "SUBMISSION", "SUBMISSION.EXTRACTION", "2.0", "Extract.", "{}", "POLICY NUMBER:\nEFFECTIVE DATE: 06/01/26", "corr");
+        var result = await provider.InterpretAsync(request);
+        Assert.Equal(withheld ? null : policyNumber, result.Fields.Single(f => f.Path == "policyNumber").Value);
+        Assert.Equal("06/01/2026", result.Fields.Single(f => f.Path == "effectiveDate").Value);
+        Assert.Equal(withheld, result.Warnings.Any(w => w.Code == "POLICY_NUMBER_DATE_CONFLICT"));
+    }
+
+    [Fact]
     public void PrepareChunks_RemovesOcrMetadataAndPreservesPageMarkers()
     {
         var json = JsonSerializer.Serialize(new
@@ -122,7 +152,7 @@ public sealed class DocumentOcrPromptPreparationTests
         var router = new CapturingRouter(
             "{\"fields\":[{\"entityTypeCode\":\"SUBMISSION\",\"entityKey\":\"root\",\"path\":\"submission.businessName\",\"value\":\"Contoso\",\"valueTypeCode\":\"STRING\",\"confidence\":0.7,\"sourcePage\":1,\"boundingBoxJson\":null}],\"warnings\":[]}",
             "{\"fields\":[{\"entityTypeCode\":\"SUBMISSION\",\"entityKey\":\"root\",\"path\":\"submission.businessName\",\"value\":\"Contoso LLC\",\"valueTypeCode\":\"STRING\",\"confidence\":0.95,\"sourcePage\":2,\"boundingBoxJson\":null}],\"warnings\":[]}");
-        var provider = new AzureOpenAiDocumentInterpretationProvider(router, new SafetyPolicyRepository(260));
+        var provider = new AzureOpenAiDocumentInterpretationProvider(router, new SafetyPolicyRepository(440));
         var request = new DocumentInterpretationRequest(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "SUBMISSION", "SUBMISSION.EXTRACTION", "2.0", "Extract.", "{}", json, "corr");
 
         var result = await provider.InterpretAsync(request);

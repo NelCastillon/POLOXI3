@@ -354,7 +354,7 @@ BEGIN
     DECLARE @FullTextSql NVARCHAR(MAX)=N'INSERT #Ranked(EntityProjectionId,SearchRank) SELECT projection.EntityProjectionId,fullText.[RANK] FROM Search.EntityProjection projection JOIN CONTAINSTABLE(Search.EntityProjection,(DisplayName,SecondaryText,SearchText),@FullTextQuery,@MaximumCandidates) fullText ON fullText.[KEY]=projection.EntityProjectionId WHERE projection.TenantId=@TenantId AND projection.EntityTypeCode=@EntityTypeCode AND projection.IsActive=1 AND projection.IsDeleted=0;';
     EXEC sp_executesql @FullTextSql,N'@TenantId UNIQUEIDENTIFIER,@EntityTypeCode NVARCHAR(80),@FullTextQuery NVARCHAR(4000),@MaximumCandidates INT',@TenantId,@EntityTypeCode,@FullTextQuery,@MaximumCandidates;
 END;
-INSERT @Ranked(EntityProjectionId,SearchRank)
+INSERT #Ranked(EntityProjectionId,SearchRank)
 SELECT TOP(@MaximumCandidates) projection.EntityProjectionId,CASE WHEN EXISTS(SELECT 1 FROM OPENJSON(@ValuesJson) WITH(Value NVARCHAR(500) '$') exactValue WHERE projection.DisplayName=exactValue.Value) THEN 1000 ELSE 100 END
 FROM Search.EntityProjection projection
 WHERE projection.TenantId=@TenantId AND projection.EntityTypeCode=@EntityTypeCode AND projection.IsActive=1 AND projection.IsDeleted=0

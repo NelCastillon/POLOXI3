@@ -11,6 +11,330 @@ namespace Ams.Application.Tests;
 public sealed class DocumentIntakeSqlIntegrationTests
 {
     [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task ChatPrompt_RepairIsValidIdempotentAndLoadable()
+    {
+        var factory = new TestConnectionFactory(RequiredConnectionString());
+        using var connection = await factory.CreateOpenConnectionAsync();
+        var assembly = typeof(ChatIntakeRepository).Assembly;
+        using var stream = assembly.GetManifestResourceStream("Ams.Infrastructure.Migrations.0173_ChatIntakeSchemaRepair.sql")!;
+        using var reader = new StreamReader(stream);
+        var sql = await reader.ReadToEndAsync();
+        var marker = "DECLARE @BrokenSchema nvarchar(max) = N'";
+        var start = sql.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+        var broken = sql[start..sql.IndexOf("';", start, StringComparison.Ordinal)];
+        Assert.ThrowsAny<JsonException>(() => JsonDocument.Parse(broken));
+        using var repaired = JsonDocument.Parse(broken + "}");
+        Assert.Equal("object", repaired.RootElement.GetProperty("type").GetString());
+        Assert.Equal("array", repaired.RootElement.GetProperty("properties").GetProperty("provenance").GetProperty("type").GetString());
+        using var transaction = connection.BeginTransaction();
+        try
+        {
+            Assert.Equal(0, await connection.ExecuteAsync(sql, transaction: transaction));
+            Assert.Equal(0, await connection.ExecuteAsync(sql, transaction: transaction));
+        }
+        finally { transaction.Rollback(); }
+        var prompt = await new ChatIntakeRepository(factory).GetPromptAsync(Guid.NewGuid(), CancellationToken.None);
+        using var stored = JsonDocument.Parse(prompt.OutputSchemaJson);
+        Assert.Equal("object", stored.RootElement.GetProperty("type").GetString());
+        Assert.True(stored.RootElement.GetProperty("properties").TryGetProperty("businessName", out _));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task ChatCreationLock_RequiresTransactionAndReleasesAfterCommitOrRollback()
+    {
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = RequiredConnectionString() }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var repository = new ChatIntakeRepository(factory);
+        var tenantId = Guid.NewGuid();
+        await Assert.ThrowsAsync<SqlException>(() => repository.AcquireCreationLockAsync(tenantId, CancellationToken.None));
+        const string acquire = "DECLARE @result int; EXEC @result=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=0; SELECT @result;";
+
+        foreach (var rollback in new[] { false, true })
+        {
+            async Task<bool> LockedAction()
+            {
+                await repository.AcquireCreationLockAsync(tenantId, CancellationToken.None);
+                using var independent = new SqlConnection(RequiredConnectionString());
+                await independent.OpenAsync();
+                using var competing = independent.BeginTransaction();
+                var denied = await independent.ExecuteScalarAsync<int>(acquire,
+                    new { resource = $"ChatIntakeCreation:{tenantId:D}" }, competing);
+                Assert.True(denied < 0);
+                var otherTenant = await independent.ExecuteScalarAsync<int>(acquire,
+                    new { resource = $"ChatIntakeCreation:{Guid.NewGuid():D}" }, competing);
+                Assert.True(otherTenant >= 0);
+                competing.Rollback();
+                if (rollback) throw new InvalidOperationException("Rollback chat creation lock test");
+                return true;
+            }
+
+            if (rollback)
+                await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync(tenantId, Guid.NewGuid(), LockedAction, CancellationToken.None));
+            else
+                Assert.True(await runner.ExecuteAsync(tenantId, Guid.NewGuid(), LockedAction, CancellationToken.None));
+
+            using var probe = new SqlConnection(RequiredConnectionString());
+            await probe.OpenAsync();
+            using var probeTransaction = probe.BeginTransaction();
+            var released = await probe.ExecuteScalarAsync<int>(acquire,
+                new { resource = $"ChatIntakeCreation:{tenantId:D}" }, probeTransaction);
+            Assert.True(released >= 0);
+            probeTransaction.Rollback();
+        }
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task ChatDraft_EnforcesOwnershipVersionAndExplicitDecisionClearing()
+    {
+        var factory = new TestConnectionFactory(RequiredConnectionString());
+        var repository = new ChatIntakeRepository(factory);
+        using var connection = await factory.CreateOpenConnectionAsync();
+        var account = await connection.QueryFirstAsync<(Guid TenantId, Guid AccountId, string AccountName)>(
+            "SELECT TOP(1) TenantId,AccountId,AccountName FROM Client.Account WHERE IsDeleted=0 ORDER BY CreatedDateUtc;");
+        var userId = Guid.NewGuid();
+        var options = await repository.GetOptionsAsync(account.TenantId, CancellationToken.None);
+        var inputKind = options.First(option => option.OptionGroup == "InputKind").OptionCode;
+        var id = await repository.StartAsync(account.TenantId, userId,
+            new Ams.Application.Features.ChatIntake.ChatIntakeStartRequest(inputKind, account.AccountId), CancellationToken.None);
+        try
+        {
+            Assert.Null(await repository.GetAsync(account.TenantId, Guid.NewGuid(), id, CancellationToken.None));
+            Assert.Null(await repository.GetAsync(Guid.NewGuid(), userId, id, CancellationToken.None));
+            var draft = Assert.IsType<Ams.Application.Features.ChatIntake.ChatIntakeDraft>(
+                await repository.GetAsync(account.TenantId, userId, id, CancellationToken.None));
+            draft.Facts.BusinessName = account.AccountName;
+            draft.Facts.EffectiveDate = DateTime.UtcNow.Date.AddYears(1);
+            draft.Facts.TransactionTypeCode = options.First(option => option.OptionGroup == "TransactionType").OptionCode;
+            draft.Facts.State = await connection.QueryFirstAsync<string>("SELECT TOP(1) OptionCode FROM Submissions.SubmissionReferenceOption WHERE TenantId=@TenantId AND OptionGroup=N'RiskState' AND IsActive=1 AND IsDeleted=0;", new { account.TenantId });
+            var lob = await connection.QueryFirstAsync<string>("SELECT TOP(1) LobName FROM Agency.LineOfBusiness WHERE TenantId=@TenantId AND IsActive=1 AND IsDeleted=0 ORDER BY LobName;", new { account.TenantId });
+            draft.Facts.LinesOfBusiness = [lob];
+            draft.Resolution.AccountId = account.AccountId;
+            var cleared = await repository.ResolveAsync(draft,
+                new(null, null, null, true, true, false, 0), CancellationToken.None);
+            Assert.Null(cleared.AccountId);
+            Assert.True(cleared.CreateNewAccount);
+            Assert.DoesNotContain(cleared.Blockers, blocker => blocker.Contains("not both", StringComparison.OrdinalIgnoreCase));
+            var selected = await repository.ResolveAsync(draft,
+                new(account.AccountId, null, null, false, true, false, 0), CancellationToken.None);
+            Assert.Equal(account.AccountId, selected.AccountId);
+            draft.Resolution = selected;
+            await repository.SaveAsync(draft, 0, "Regression evidence", "Review required", CancellationToken.None);
+            var saved = await repository.GetAsync(account.TenantId, userId, id, CancellationToken.None);
+            Assert.Equal(1, saved!.Version);
+            Assert.Equal(2, saved.Messages.Count);
+            await Assert.ThrowsAsync<SqlException>(() => repository.SaveAsync(draft, 0, "Stale", "Must not persist", CancellationToken.None));
+            saved = await repository.GetAsync(account.TenantId, userId, id, CancellationToken.None);
+            Assert.Equal(1, saved!.Version);
+            Assert.Equal(2, saved.Messages.Count);
+        }
+        finally
+        {
+            await connection.ExecuteAsync("DELETE Submissions.ChatIntakeMessage WHERE ChatIntakeDraftId=@id; DELETE Submissions.ChatIntakeDraft WHERE ChatIntakeDraftId=@id;", new { id });
+        }
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task AccountNumberAllocator_UsesConfigurationAndRollsBackWithPromotion()
+    {
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = RequiredConnectionString() }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var tenantId = Guid.NewGuid();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync<int>(tenantId, Guid.NewGuid(), async () =>
+        {
+            using var connection = await factory.CreateOpenConnectionAsync();
+            await connection.ExecuteAsync("INSERT Client.AccountNumberConfiguration(AccountNumberConfigurationId,TenantId,Prefix,NextNumber,PaddingLength) VALUES(NEWID(),@tenantId,N'TEST-',41,4);", new { tenantId });
+            const string allocate = "DECLARE @Number nvarchar(50); EXEC Client.AllocateAccountNumber @tenantId,NULL,@Number OUTPUT; SELECT @Number;";
+            Assert.Equal("TEST-0041", await connection.ExecuteScalarAsync<string>(allocate, new { tenantId }));
+            Assert.Equal("TEST-0042", await connection.ExecuteScalarAsync<string>(allocate, new { tenantId }));
+            Assert.Equal(43, await connection.ExecuteScalarAsync<long>("SELECT NextNumber FROM Client.AccountNumberConfiguration WHERE TenantId=@tenantId;", new { tenantId }));
+            throw new InvalidOperationException("Roll back allocator regression");
+        }, CancellationToken.None));
+        using var probe = await factory.CreateOpenConnectionAsync();
+        Assert.Equal(0, await probe.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Client.AccountNumberConfiguration WHERE TenantId=@tenantId;", new { tenantId }));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task LegacyPromotionRecovery_RequiresUnchangedStagingOnlyFailure()
+    {
+        var connectionString = RequiredConnectionString();
+        var seed = await SeedAsync(connectionString, 0);
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = connectionString }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var repository = new DocumentIntakeRepository(factory);
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync<int>(seed.TenantId, seed.SessionId, async () =>
+            {
+                using var connection = await factory.CreateOpenConnectionAsync();
+                await connection.ExecuteAsync("UPDATE DMS.IntakeSession SET StatusCode=N'READY' WHERE TenantId=@TenantId AND IntakeSessionId=@SessionId;", new { seed.TenantId, seed.SessionId });
+                const string payload = "{\"BusinessName\":\"Recovery test\"}";
+                var stagingId = await new SubmissionIntakeRepository(factory).CreateAsync(new Ams.Application.Features.SubmissionIntake.CreateSubmissionIntakeRequest
+                {
+                    TenantId = seed.TenantId,
+                    Source = "Test",
+                    BusinessName = $"Recovery-{seed.SessionId:N}",
+                    LineOfBusiness = "Test",
+                    RawPayload = payload,
+                    SourceIdempotencyKey = $"AI-DOCUMENT-INTAKE:{seed.SessionId:D}:SUBMISSION",
+                    CreatedByUserId = Guid.NewGuid()
+                });
+                var command = new Ams.Application.Features.DocumentIntake.PromoteDocumentIntakeCommand(seed.TenantId, seed.SessionId, null, false, "recovery-test", "Test", Guid.NewGuid().ToString("N"), Guid.NewGuid(), new byte[8]);
+                var promotion = await repository.BeginPromotionAsync(command, payload);
+                await repository.UpdatePromotionProgressAsync(seed.TenantId, promotion.IntakePromotionId, stagingId, null, null, null, "Invalid column name 'TaxId'.\r\nInvalid column name 'NaicsCode'.");
+                Assert.True(await repository.CanRecoverStagingOnlyPromotionAsync(seed.TenantId, seed.SessionId, promotion.IntakePromotionId, payload));
+                Assert.False(await repository.CanRecoverStagingOnlyPromotionAsync(Guid.NewGuid(), seed.SessionId, promotion.IntakePromotionId, payload));
+                Assert.False(await repository.CanRecoverStagingOnlyPromotionAsync(seed.TenantId, seed.SessionId, promotion.IntakePromotionId, "{}"));
+                await connection.ExecuteAsync("UPDATE Submissions.SubmissionIntake SET RawPayload=N'{}' WHERE IntakeId=@stagingId;", new { stagingId });
+                Assert.False(await repository.CanRecoverStagingOnlyPromotionAsync(seed.TenantId, seed.SessionId, promotion.IntakePromotionId, payload));
+                await connection.ExecuteAsync("UPDATE Submissions.SubmissionIntake SET RawPayload=@payload WHERE IntakeId=@stagingId;", new { stagingId, payload });
+                await repository.UpdatePromotionProgressAsync(seed.TenantId, promotion.IntakePromotionId, stagingId, null, null, null, "An unknown failure");
+                Assert.False(await repository.CanRecoverStagingOnlyPromotionAsync(seed.TenantId, seed.SessionId, promotion.IntakePromotionId, payload));
+                await repository.UpdatePromotionProgressAsync(seed.TenantId, promotion.IntakePromotionId, stagingId, Guid.NewGuid(), null, null, "Invalid column name 'TaxId'.\nInvalid column name 'NaicsCode'.");
+                Assert.False(await repository.CanRecoverStagingOnlyPromotionAsync(seed.TenantId, seed.SessionId, promotion.IntakePromotionId, payload));
+                throw new InvalidOperationException("Roll back recovery test records");
+            }, CancellationToken.None));
+        }
+        finally { await CleanupAsync(connectionString, seed); }
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task PromotionProgress_RemainsVisibleAcrossBusinessRollbackAndDetectsInterruption()
+    {
+        var connectionString = RequiredConnectionString();
+        var seed = await SeedAsync(connectionString, 0);
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = connectionString }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var repository = new DocumentIntakeRepository(factory);
+        var command = new Ams.Application.Features.DocumentIntake.PromoteDocumentIntakeCommand(seed.TenantId, seed.SessionId, null, false, "progress-regression", "Test", Guid.NewGuid().ToString("N"), Guid.NewGuid(), new byte[8]);
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync<int>(seed.TenantId, seed.SessionId, async () =>
+            {
+                await repository.StartLivePromotionProgressAsync(command);
+                await repository.SetLivePromotionProgressAsync(command, 3, "PROCESSING", null, null);
+                var live = await repository.GetLivePromotionProgressAsync(seed.TenantId, seed.SessionId);
+                Assert.Equal("PROCESSING", live.StatusCode);
+                Assert.Equal(3, live.CurrentStage);
+                Assert.Equal(6, live.Stages.Count);
+                Assert.Equal(command.CorrelationId, live.CorrelationId);
+                var otherTenant = await repository.GetLivePromotionProgressAsync(Guid.NewGuid(), seed.SessionId);
+                Assert.Equal("NOT_STARTED", otherTenant.StatusCode);
+                throw new InvalidOperationException("Injected rollback");
+            }, CancellationToken.None));
+            var interrupted = await repository.GetLivePromotionProgressAsync(seed.TenantId, seed.SessionId);
+            Assert.Equal("INTERRUPTED", interrupted.StatusCode);
+            await repository.SetLivePromotionProgressAsync(command, 3, "FAILED", "Injected rollback", null);
+            var failed = await repository.GetLivePromotionProgressAsync(seed.TenantId, seed.SessionId);
+            Assert.Equal("FAILED", failed.StatusCode);
+            Assert.Equal("Injected rollback", failed.Message);
+            var retry = command with { CorrelationId = Guid.NewGuid().ToString("N") };
+            await runner.ExecuteAsync(seed.TenantId, seed.SessionId, async () =>
+            {
+                await repository.StartLivePromotionProgressAsync(retry);
+                await repository.SetLivePromotionProgressAsync(command, 6, "COMPLETED", "Stale attempt", Guid.NewGuid());
+                var current = await repository.GetLivePromotionProgressAsync(seed.TenantId, seed.SessionId);
+                Assert.Equal(retry.CorrelationId, current.CorrelationId);
+                Assert.Equal(1, current.CurrentStage);
+                Assert.Null(current.TargetEntityId);
+                return true;
+            }, CancellationToken.None);
+        }
+        finally
+        {
+            using var connection = await factory.CreateOpenConnectionAsync();
+            await connection.ExecuteAsync("DELETE DMS.IntakePromotionProgress WHERE TenantId=@TenantId;", new { seed.TenantId });
+            await CleanupAsync(connectionString, seed);
+        }
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task PromotionTransaction_RollsBackNestedCommitsAndSerializesAttempts()
+    {
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = RequiredConnectionString() }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var tenant = Guid.NewGuid();
+        var session = Guid.NewGuid();
+        using var probe = await factory.CreateOpenConnectionAsync();
+        await probe.ExecuteAsync("CREATE TABLE ##PromotionAtomicityProbe (Id uniqueidentifier NOT NULL PRIMARY KEY);");
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync<int>(tenant, session, async () =>
+            {
+                using var connection = await factory.CreateOpenConnectionAsync();
+                using var nested = connection.BeginTransaction();
+                await connection.ExecuteAsync("INSERT ##PromotionAtomicityProbe VALUES(@Id);", new { Id = session }, nested);
+                nested.Commit();
+                Assert.Equal(1, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM ##PromotionAtomicityProbe;"));
+                throw new InvalidOperationException("Injected stage failure");
+            }, CancellationToken.None));
+            Assert.Equal(0, await probe.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM ##PromotionAtomicityProbe;"));
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var running = runner.ExecuteAsync(tenant, session, async () => { entered.SetResult(); await release.Task; return 1; }, CancellationToken.None);
+            await entered.Task;
+            try
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync(tenant, session, () => Task.FromResult(2), CancellationToken.None));
+            }
+            finally { release.SetResult(); await running; }
+            Assert.Equal(3, await runner.ExecuteAsync(tenant, session, async () =>
+            {
+                using var connection = await factory.CreateOpenConnectionAsync();
+                await connection.ExecuteAsync("INSERT ##PromotionAtomicityProbe VALUES(@Id);", new { Id = session });
+                return 3;
+            }, CancellationToken.None));
+            Assert.Equal(1, await probe.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM ##PromotionAtomicityProbe;"));
+        }
+        finally { await probe.ExecuteAsync("DROP TABLE ##PromotionAtomicityProbe;"); }
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task PromotionAccountCreation_CompilesAgainstSchemaBeforeStatusValidation()
+    {
+        var repository = new AccountRepository(new TestConnectionFactory(RequiredConnectionString()));
+        var exception = await Assert.ThrowsAsync<SqlException>(() => repository.CreateAsync(new Ams.Application.Features.Accounts.CreateAccountRequest
+        {
+            TenantId = Guid.NewGuid(),
+            AccountName = "Schema regression test - must not be inserted",
+            StatusCode = "INVALID-REGRESSION-STATUS"
+        }));
+        Assert.Equal(51000, exception.Number);
+        Assert.Contains("active GENERAL status", exception.Message);
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task PromotionAccountMatching_UsesDeclaredRankedTemporaryTable()
+    {
+        var repository = new SearchMatchingRepository(new TestConnectionFactory(RequiredConnectionString()));
+        var candidates = await repository.GetCandidatesAsync(Guid.NewGuid(), "Account",
+            new Dictionary<string, string?> { ["CompanyName"] = "promotion-candidate-regression" }, 10);
+        Assert.Empty(candidates);
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task PromotionLookup_UsesExistingSchemaAndReturnsNullForUnknownSession()
+    {
+        var repository = new DocumentIntakeRepository(new TestConnectionFactory(RequiredConnectionString()));
+        var result = await repository.GetPromotionAsync(Guid.NewGuid(), Guid.NewGuid(), "promotion-lookup-regression");
+        Assert.Null(result);
+    }
+
+    [SqlIntegrationFact]
     [Trait("Category","SqlIntegration")]
     public async Task ConcurrentWorkers_LeaseEachWorkItemOnce()
     {

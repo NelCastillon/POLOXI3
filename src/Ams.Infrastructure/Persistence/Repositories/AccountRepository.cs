@@ -18,9 +18,18 @@ public sealed class AccountRepository : IAccountRepository
 
     public async Task<Guid> CreateAsync(CreateAccountRequest request, CancellationToken cancellationToken = default)
     {
+        if (!string.IsNullOrWhiteSpace(request.TaxId) || !string.IsNullOrWhiteSpace(request.NaicsCode))
+            throw new InvalidOperationException("Tax ID and NAICS code cannot be saved because the Account database schema does not define these fields.");
+
         const string sql = @"
 DECLARE @AccountNumber NVARCHAR(50);
 DECLARE @AddressResolutionId UNIQUEIDENTIFIER = NULL;
+DECLARE @StatusCodeId INT;
+SELECT @StatusCodeId = status.StatusCodeId
+FROM Master.StatusCode status
+JOIN Master.StatusCategory category ON category.StatusCategoryId = status.StatusCategoryId
+WHERE category.CategoryCode = N'GENERAL' AND status.StatusCode = @StatusCode AND status.IsActive = 1;
+IF @StatusCodeId IS NULL THROW 51000,'Account status must match an active GENERAL status configuration record.',1;
 EXEC Client.AllocateAccountNumber @TenantId, @CreatedByUserId, @AccountNumber OUTPUT;
 
 IF @HasAddress = 1
@@ -52,19 +61,19 @@ END;
 INSERT INTO Client.Account
 (
     AccountId, TenantId, AccountNumber, AccountName, AccountTypeCode,
-    MainEmail, MainPhone, StatusCode, SegmentCode, OwnerUserId,
+    MainEmail, MainPhone, StatusCode, StatusCodeId, SegmentCode, OwnerUserId,
     ParentAccountId, LifecycleStageCode, Industry, Website, AnnualRevenue,
     Street, City, [State], Zip, Country, AddressResolutionId, County, Latitude, Longitude,
-    AddressValidationStatusCode, AddressProviderCode, AddressProviderPlaceId, TaxId, NaicsCode,
+    AddressValidationStatusCode, AddressProviderCode, AddressProviderPlaceId,
     CreatedDateUtc, CreatedByUserId, IsDeleted
 )
 VALUES
 (
     @AccountId, @TenantId, @AccountNumber, @AccountName, @AccountTypeCode,
-    @MainEmail, @MainPhone, @StatusCode, @SegmentCode, @OwnerUserId,
+    @MainEmail, @MainPhone, @StatusCode, @StatusCodeId, @SegmentCode, @OwnerUserId,
     @ParentAccountId, @LifecycleStageCode, @Industry, @Website, @AnnualRevenue,
     @Street, @City, @State, @Zip, @Country, @AddressResolutionId, @County, @Latitude, @Longitude,
-    @AddressValidationStatusCode, @AddressProviderCode, @AddressProviderPlaceId, @TaxId, @NaicsCode,
+    @AddressValidationStatusCode, @AddressProviderCode, @AddressProviderPlaceId,
     SYSUTCDATETIME(), @CreatedByUserId, 0
 );";
 
@@ -107,8 +116,6 @@ VALUES
                 AddressValidationStatusCode = address is null ? null : address.IsProviderValidated ? "ProviderValidated" : "Manual",
                 ConfidenceCode = address?.ConfidenceCode,
                 IsProviderValidated = address?.IsProviderValidated ?? false,
-                request.TaxId,
-                request.NaicsCode,
                 request.CreatedByUserId
             }, transaction: tx, cancellationToken: cancellationToken));
             tx.Commit();

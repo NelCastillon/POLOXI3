@@ -145,6 +145,9 @@ public sealed class PromoteSubmissionIntakeRequest
     /// <summary>When true, force-create a new Prospect account even if matches exist.</summary>
     public bool CreateNewAccount { get; set; }
 
+    public Guid? ExistingOpportunityId { get; set; }
+    public List<Guid> AdditionalLobIds { get; set; } = [];
+
     public Guid LobId { get; set; }
 
     [Required, StringLength(50)]

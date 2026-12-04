@@ -97,4 +97,9 @@ public sealed class DocumentIntakeController : ControllerBase
     [Authorize(Policy = DocumentIntakePolicies.Promote)]
     public async Task<IActionResult> Promote(Guid id,[FromBody] PromoteDocumentIntakeCommand command,CancellationToken cancellationToken)
         => Ok(await _service.PromoteAsync(command with{TenantId=TenantId,IntakeSessionId=id,ActorUserId=ActorUserId},cancellationToken));
+
+    [HttpGet("{id:guid}/promotion-progress")]
+    [Authorize(Policy = DocumentIntakePolicies.Promote)]
+    public async Task<IActionResult> PromotionProgress(Guid id, CancellationToken cancellationToken)
+        => Ok(await _service.GetPromotionProgressAsync(TenantId, id, cancellationToken));
 }

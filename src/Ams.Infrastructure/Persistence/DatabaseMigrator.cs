@@ -413,6 +413,11 @@ public sealed partial class DatabaseMigrator
         new("0357_Endorsement_Accounting_Integration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0167_EndorsementAccountingIntegration.sql")),
         new("0358_Existing_Policy_Accounting_Backfill", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0168_ExistingPolicyAccountingBackfill.sql")),
         new("0359_Policy_Accounting_Source_Repairs", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0169_PolicyAccountingSourceRepairs.sql")),
+        new("0360_Document_Intake_Required_Fields", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0170_DocumentIntakeRequiredFields.sql")),
+        new("0361_Document_Intake_Promotion_Progress", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0171_DocumentIntakePromotionProgress.sql")),
+        new("0362_Account_Number_Configuration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0119_AccountNumberConfiguration.sql")),
+        new("0363_Chat_AI_Submission_Intake", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0172_ChatAiSubmissionIntake.sql")),
+        new("0364_Chat_Intake_Schema_Repair", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0173_ChatIntakeSchemaRepair.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

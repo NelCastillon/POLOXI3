@@ -144,11 +144,14 @@ IF NOT EXISTS(SELECT 1 FROM DMS.IntakeSessionDocument WHERE TenantId=@TenantId A
         => ExecuteTransactionAsync(async (connection,transaction) =>
         {
             const string sql=@"
-DECLARE @Previous NVARCHAR(MAX),@Extracted NVARCHAR(MAX),@Normalized NVARCHAR(MAX); SELECT @Previous=ReviewedValue,@Extracted=ExtractedValue,@Normalized=NormalizedValue FROM DMS.IntakeDraftField WITH(UPDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeDraftFieldId=@IntakeDraftFieldId AND RowVersion=@RowVersion;
+IF NOT EXISTS(SELECT 1 FROM DMS.IntakeSession WITH(UPDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND StatusCode NOT IN(N'COMPLETED',N'CANCELLED',N'PROCESSING',N'QUEUED')) THROW 51000,'This intake cannot be reviewed in its current state.',1;
+IF @DecisionCode NOT IN(N'APPROVED',N'CORRECTED',N'REJECTED',N'PENDING') THROW 51000,'Unsupported field review decision.',1;
+DECLARE @Previous NVARCHAR(MAX),@Extracted NVARCHAR(MAX),@Normalized NVARCHAR(MAX),@PreviousStatus NVARCHAR(30); SELECT @Previous=ReviewedValue,@Extracted=ExtractedValue,@Normalized=NormalizedValue,@PreviousStatus=ReviewStatusCode FROM DMS.IntakeDraftField WITH(UPDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeDraftFieldId=@IntakeDraftFieldId AND RowVersion=@RowVersion;
 IF @Previous IS NULL AND @Extracted IS NULL AND @Normalized IS NULL AND NOT EXISTS(SELECT 1 FROM DMS.IntakeDraftField WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeDraftFieldId=@IntakeDraftFieldId AND RowVersion=@RowVersion) THROW 51000,'Draft field changed or was not found for tenant.',1;
+IF @DecisionCode=N'PENDING' AND (@ReviewedValue IS NOT NULL OR @PreviousStatus NOT IN(N'APPROVED',N'CORRECTED',N'REJECTED')) THROW 51000,'Only reviewed fields can be reversed without changing values.',1;
 DECLARE @New NVARCHAR(MAX)=CASE WHEN @DecisionCode=N'CORRECTED' THEN @ReviewedValue WHEN @DecisionCode=N'APPROVED' THEN COALESCE(@Previous,@Normalized,@Extracted) ELSE @Previous END;
-UPDATE DMS.IntakeDraftField SET ReviewedValue=@New,ReviewStatusCode=@DecisionCode,CorrectedByUserId=@ReviewerUserId,CorrectedDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND IntakeDraftFieldId=@IntakeDraftFieldId;
-INSERT DMS.IntakeReviewHistory(TenantId,IntakeSessionId,IntakeDraftFieldId,ActionCode,PreviousValue,NewValue,Reason,ReviewedByUserId,CorrelationId) VALUES(@TenantId,@IntakeSessionId,@IntakeDraftFieldId,@DecisionCode,@Previous,@New,@Reason,@ReviewerUserId,@CorrelationId);
+UPDATE DMS.IntakeDraftField SET ReviewedValue=@New,ReviewStatusCode=@DecisionCode,CorrectedByUserId=CASE WHEN @DecisionCode=N'PENDING' THEN CorrectedByUserId ELSE @ReviewerUserId END,CorrectedDateUtc=CASE WHEN @DecisionCode=N'PENDING' THEN CorrectedDateUtc ELSE SYSUTCDATETIME() END,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeDraftFieldId=@IntakeDraftFieldId;
+INSERT DMS.IntakeReviewHistory(TenantId,IntakeSessionId,IntakeDraftFieldId,ActionCode,PreviousValue,NewValue,Reason,ReviewedByUserId,CorrelationId) VALUES(@TenantId,@IntakeSessionId,@IntakeDraftFieldId,CASE WHEN @DecisionCode=N'PENDING' THEN N'REVIEW_REVERSED' ELSE @DecisionCode END,@Previous,@New,@Reason,@ReviewerUserId,@CorrelationId);
 UPDATE DMS.IntakeSession SET StatusCode=CASE WHEN NOT EXISTS(SELECT 1 FROM DMS.IntakeDraftField WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND ReviewStatusCode=N'PENDING') AND NOT EXISTS(SELECT 1 FROM DMS.IntakeIssue WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND SeverityCode=N'ERROR' AND StatusCode=N'OPEN') THEN N'READY' ELSE N'REVIEW_REQUIRED' END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ReviewerUserId WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId;";
             await connection.ExecuteAsync(new CommandDefinition(sql,command,transaction,cancellationToken:cancellationToken));
         },cancellationToken);
@@ -157,8 +160,38 @@ UPDATE DMS.IntakeSession SET StatusCode=CASE WHEN NOT EXISTS(SELECT 1 FROM DMS.I
         => ExecuteTransactionAsync(async (connection, transaction) =>
         {
             const string sql=@"
-UPDATE DMS.IntakeIssue SET StatusCode=@ResolutionCode,ResolvedByUserId=@ReviewerUserId,ResolvedDateUtc=SYSUTCDATETIME(),ResolutionNotes=@ResolutionNotes WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeIssueId=@IntakeIssueId AND RowVersion=@RowVersion;
+IF @ResolutionCode NOT IN(N'OPEN',N'RESOLVED') THROW 51000,'Unsupported issue status.',1;
+IF NOT EXISTS(SELECT 1 FROM DMS.IntakeSession WITH(UPDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND StatusCode NOT IN(N'COMPLETED',N'CANCELLED',N'PROCESSING',N'QUEUED')) THROW 51000,'This intake cannot be reviewed in its current state.',1;
+DECLARE @PreviousStatus NVARCHAR(30),@IssueCode NVARCHAR(100),@FieldPath NVARCHAR(500),@IssueType NVARCHAR(50),@FieldId UNIQUEIDENTIFIER=@IntakeDraftFieldId,@PreviousValue NVARCHAR(MAX);
+SELECT @PreviousStatus=StatusCode,@IssueCode=IssueCode,@FieldPath=FieldPath,@IssueType=IssueTypeCode FROM DMS.IntakeIssue WITH(UPDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeIssueId=@IntakeIssueId AND RowVersion=@RowVersion;
+IF @PreviousStatus IS NULL THROW 51000,'Issue changed or was not found for tenant.',1;
+IF @ResolutionCode=N'OPEN' AND @ReviewedValue IS NOT NULL THROW 51000,'Reopening must not change reviewed data.',1;
+IF @ReviewedValue IS NOT NULL
+BEGIN
+ IF NULLIF(LTRIM(RTRIM(@ReviewedValue)),N'') IS NULL OR @FieldPath IS NULL THROW 51000,'A valid issue field and reviewed value are required.',1;
+ IF @FieldId IS NULL
+ BEGIN
+  IF @IssueCode NOT IN(N'SUBMISSION.BUSINESS_NAME.REQUIRED',N'SUBMISSION.LOB.REQUIRED') THROW 51000,'This missing field requires its originating workflow or configuration.',1;
+  IF EXISTS(SELECT 1 FROM DMS.IntakeDraftField WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND FieldPath=@FieldPath) THROW 51000,'A draft field now exists. Reload before correcting it.',1;
+  SET @FieldId=NEWID();
+  INSERT DMS.IntakeDraftField(IntakeDraftFieldId,TenantId,IntakeSessionId,EntityTypeCode,EntityKey,FieldPath,ValueTypeCode,ReviewedValue,ReviewStatusCode,CorrectedByUserId,CorrectedDateUtc)
+  VALUES(@FieldId,@TenantId,@IntakeSessionId,N'SUBMISSION',N'primary',@FieldPath,N'STRING',LTRIM(RTRIM(@ReviewedValue)),N'CORRECTED',@ReviewerUserId,SYSUTCDATETIME());
+ END
+ ELSE
+ BEGIN
+  SELECT @PreviousValue=ReviewedValue FROM DMS.IntakeDraftField WITH(UPDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeDraftFieldId=@FieldId AND FieldPath=@FieldPath AND RowVersion=@FieldRowVersion;
+  UPDATE DMS.IntakeDraftField SET ReviewedValue=LTRIM(RTRIM(@ReviewedValue)),ReviewStatusCode=N'CORRECTED',CorrectedByUserId=@ReviewerUserId,CorrectedDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeDraftFieldId=@FieldId AND FieldPath=@FieldPath AND RowVersion=@FieldRowVersion;
+  IF @@ROWCOUNT=0 THROW 51000,'Draft field changed. Reload before correcting it.',1;
+ END;
+ INSERT DMS.IntakeReviewHistory(TenantId,IntakeSessionId,IntakeDraftFieldId,ActionCode,PreviousValue,NewValue,Reason,ReviewedByUserId,CorrelationId) VALUES(@TenantId,@IntakeSessionId,@FieldId,N'CORRECTED',@PreviousValue,@ReviewedValue,@ResolutionNotes,@ReviewerUserId,@CorrelationId);
+END;
+DECLARE @Pass BIT=0;
+IF @IssueType=N'DETERMINISTIC_VALIDATION' AND @IssueCode IN(N'SUBMISSION.BUSINESS_NAME.REQUIRED',N'SUBMISSION.LOB.REQUIRED',N'FIELD.LOW_CONFIDENCE')
+ AND EXISTS(SELECT 1 FROM DMS.IntakeDraftField WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND FieldPath=@FieldPath AND ReviewStatusCode IN(N'APPROVED',N'CORRECTED') AND NULLIF(LTRIM(RTRIM(ReviewedValue)),N'') IS NOT NULL) SET @Pass=1;
+DECLARE @FinalStatus NVARCHAR(30)=CASE WHEN @ResolutionCode=N'OPEN' OR @Pass=0 THEN N'OPEN' ELSE N'RESOLVED' END;
+UPDATE DMS.IntakeIssue SET StatusCode=@FinalStatus,ResolvedByUserId=CASE WHEN @FinalStatus=N'OPEN' THEN NULL ELSE @ReviewerUserId END,ResolvedDateUtc=CASE WHEN @FinalStatus=N'OPEN' THEN NULL ELSE SYSUTCDATETIME() END,ResolutionNotes=@ResolutionNotes WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IntakeIssueId=@IntakeIssueId AND RowVersion=@RowVersion;
 IF @@ROWCOUNT=0 THROW 51000,'Issue changed or was not found for tenant.',1;
+INSERT DMS.IntakeReviewHistory(TenantId,IntakeSessionId,ActionCode,PreviousValue,NewValue,Reason,ReviewedByUserId,CorrelationId) VALUES(@TenantId,@IntakeSessionId,N'ISSUE_REVIEW',@PreviousStatus,@FinalStatus,CONCAT(@IssueCode,N' [',CONVERT(NVARCHAR(36),@IntakeIssueId),N']: ',LEFT(@ResolutionNotes,1850)),@ReviewerUserId,@CorrelationId);
 UPDATE DMS.IntakeSession SET StatusCode=CASE WHEN NOT EXISTS(SELECT 1 FROM DMS.IntakeDraftField WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND ReviewStatusCode=N'PENDING') AND NOT EXISTS(SELECT 1 FROM DMS.IntakeIssue WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND SeverityCode=N'ERROR' AND StatusCode=N'OPEN') THEN N'READY' ELSE N'REVIEW_REQUIRED' END,WarningCount=(SELECT COUNT(1) FROM DMS.IntakeIssue WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND SeverityCode=N'WARNING' AND StatusCode=N'OPEN'),ErrorCount=(SELECT COUNT(1) FROM DMS.IntakeIssue WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND SeverityCode=N'ERROR' AND StatusCode=N'OPEN'),ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ReviewerUserId WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND StatusCode IN(N'REVIEW_REQUIRED',N'READY');";
             await connection.ExecuteAsync(new CommandDefinition(sql,command,transaction,cancellationToken:cancellationToken));
         },cancellationToken);
@@ -201,6 +234,70 @@ UPDATE DMS.IntakeWorkItem SET StatusCode=N'CANCELLED',LeaseOwner=NULL,LeaseExpir
         return new(Get("submission.source")??"DocumentIntake",Get("submission.applicantName"),Get("submission.businessName")??throw new InvalidOperationException("Reviewed business name is required."),Get("submission.fein"),Get("submission.email"),Get("submission.phone"),Get("submission.addressLine"),Get("submission.city"),Get("submission.state"),Get("submission.postalCode"),Get("submission.existingPolicyNumber"),Get("submission.producerCode"),Get("submission.lineOfBusiness")??throw new InvalidOperationException("Reviewed line of business is required."),Date("submission.requestedEffectiveDate"),Decimal("submission.estimatedPremium"),Get("submission.notes"));
     }
 
+    public async Task<DocumentIntakePromotionProgressDto> GetLivePromotionProgressAsync(Guid tenantId, Guid intakeSessionId, CancellationToken cancellationToken = default)
+    {
+        using var connection = await ConnectionFactory.PromotionTransaction.OpenIndependentAsync(_connectionFactory, cancellationToken);
+        const string sql = """
+            SELECT progress.CorrelationId,
+                   CASE WHEN completed.TargetEntityId IS NOT NULL THEN 6 ELSE progress.CurrentStage END CurrentStage,
+                   CASE WHEN completed.TargetEntityId IS NOT NULL THEN N'COMPLETED'
+                        WHEN progress.StatusCode=N'PROCESSING' AND APPLOCK_TEST(N'public',CONCAT(N'DocumentIntakePromotion:',LOWER(CONVERT(nvarchar(36),@TenantId)),N':',LOWER(CONVERT(nvarchar(36),@IntakeSessionId))),N'Exclusive',N'Session')=1 THEN N'INTERRUPTED'
+                        ELSE progress.StatusCode END StatusCode,
+                   progress.Message, COALESCE(completed.TargetEntityId,progress.TargetEntityId) TargetEntityId, COALESCE(progress.ModifiedDateUtc,progress.CreatedDateUtc) UpdatedDateUtc
+            FROM DMS.IntakePromotionProgress progress
+            OUTER APPLY(SELECT TOP(1) TargetEntityId FROM DMS.IntakePromotion WITH(READPAST) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND StatusCode=N'COMPLETED') completed
+            WHERE progress.TenantId=@TenantId AND progress.IntakeSessionId=@IntakeSessionId AND progress.IsDeleted=0;
+            SELECT TOP(1) COALESCE(SettingValue,DefaultValue) FROM Core.ConfigurationSetting
+            WHERE SettingKey=N'DocumentIntake.Submission.PromotionStages' AND IsDeleted=0
+              AND ((TenantId=@TenantId AND ScopeCode=N'Tenant') OR (TenantId IS NULL AND ScopeCode=N'Platform'))
+            ORDER BY CASE WHEN TenantId=@TenantId THEN 0 ELSE 1 END;
+            """;
+        using var results = await connection.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, IntakeSessionId = intakeSessionId }, cancellationToken: cancellationToken));
+        var row = await results.ReadSingleOrDefaultAsync<LiveProgressRow>();
+        var json = await results.ReadSingleOrDefaultAsync<string>();
+        var stages = JsonSerializer.Deserialize<string[]>(json ?? "[]") ?? [];
+        if (stages.Length != 6) throw new InvalidOperationException("Six promotion stages must be configured.");
+        return new(row?.CorrelationId, row?.CurrentStage ?? 0, row?.StatusCode ?? "NOT_STARTED", row?.Message, row?.TargetEntityId, row?.UpdatedDateUtc, stages);
+    }
+
+    public async Task StartLivePromotionProgressAsync(PromoteDocumentIntakeCommand command, CancellationToken cancellationToken = default)
+    {
+            using var connection = await ConnectionFactory.PromotionTransaction.OpenIndependentAsync(_connectionFactory, cancellationToken);
+            const string sql = """
+                IF NOT EXISTS(SELECT 1 FROM DMS.IntakeSession WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId)
+                    THROW 51000,'Intake session was not found for tenant.',1;
+                UPDATE DMS.IntakePromotionProgress SET CorrelationId=@CorrelationId,CurrentStage=1,StatusCode=N'PROCESSING',Message=NULL,TargetEntityId=NULL,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ActorUserId
+                WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND IsDeleted=0;
+                IF @@ROWCOUNT=0 INSERT DMS.IntakePromotionProgress(TenantId,IntakeSessionId,CorrelationId,CurrentStage,StatusCode,CreatedByUserId)
+                    VALUES(@TenantId,@IntakeSessionId,@CorrelationId,1,N'PROCESSING',@ActorUserId);
+                """;
+            await connection.ExecuteAsync(new CommandDefinition(sql, command, cancellationToken: cancellationToken));
+    }
+
+    public async Task SetLivePromotionProgressAsync(PromoteDocumentIntakeCommand command, int stage, string statusCode, string? message, Guid? targetEntityId, CancellationToken cancellationToken = default)
+    {
+        using var connection = await ConnectionFactory.PromotionTransaction.OpenIndependentAsync(_connectionFactory, cancellationToken);
+        await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE DMS.IntakePromotionProgress SET CurrentStage=@Stage,StatusCode=@StatusCode,Message=@Message,TargetEntityId=COALESCE(@TargetEntityId,TargetEntityId),ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ActorUserId
+            WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId AND CorrelationId=@CorrelationId AND IsDeleted=0;
+            """, new { command.TenantId, command.IntakeSessionId, command.CorrelationId, command.ActorUserId, Stage = stage, StatusCode = statusCode, Message = message is { Length: > 4000 } ? message[..4000] : message, TargetEntityId = targetEntityId }, cancellationToken: cancellationToken));
+    }
+
+    private sealed record LiveProgressRow(string CorrelationId, int CurrentStage, string StatusCode, string? Message, Guid? TargetEntityId, DateTime UpdatedDateUtc);
+
+    public async Task<string?> GetRequiredFieldsSettingAsync(Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT TOP (1) COALESCE(SettingValue, DefaultValue)
+            FROM Core.ConfigurationSetting
+            WHERE SettingKey = N'DocumentIntake.Submission.RequiredFields' AND IsDeleted = 0
+              AND ((TenantId = @TenantId AND ScopeCode = N'Tenant') OR (TenantId IS NULL AND ScopeCode = N'Platform'))
+            ORDER BY CASE WHEN TenantId = @TenantId THEN 0 ELSE 1 END, ModifiedDateUtc DESC, CreatedDateUtc DESC;
+            """;
+        using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
+    }
+
     public async Task<DocumentIntakePromotionConfigurationDto?> GetPromotionConfigurationAsync(Guid tenantId, string moduleCode, CancellationToken cancellationToken = default)
     {
         const string sql = @"
@@ -214,8 +311,38 @@ WHERE TenantId = @TenantId AND ModuleCode = @ModuleCode AND IsActive = 1 AND IsD
         return await connection.QuerySingleOrDefaultAsync<DocumentIntakePromotionConfigurationDto>(new CommandDefinition(sql, new { TenantId = tenantId, ModuleCode = moduleCode }, cancellationToken: cancellationToken));
     }
 
-    public async Task<DocumentIntakePromotionRecord?> GetPromotionAsync(Guid tenantId,Guid intakeSessionId,string idempotencyKey,CancellationToken cancellationToken=default){const string sql=@"SELECT TOP(1) IntakePromotionId,StatusCode,TargetEntityId,ResultJson,SubmissionIntakeId,AccountId,OpportunityId,LobId,LastErrorMessage FROM DMS.IntakePromotion WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId ORDER BY CASE WHEN IdempotencyKey=@IdempotencyKey THEN 0 ELSE 1 END,PromotedDateUtc DESC;";using var c=await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);return await c.QuerySingleOrDefaultAsync<DocumentIntakePromotionRecord>(new CommandDefinition(sql,new{TenantId=tenantId,IntakeSessionId=intakeSessionId,IdempotencyKey=idempotencyKey},cancellationToken:cancellationToken));}
+    public async Task<DocumentIntakePromotionRecord?> GetPromotionAsync(Guid tenantId,Guid intakeSessionId,string idempotencyKey,CancellationToken cancellationToken=default){const string sql=@"SELECT TOP(1) IntakePromotionId,StatusCode,TargetEntityId,ResultJson,SubmissionIntakeId,AccountId,OpportunityId,LobId,LastErrorMessage FROM DMS.IntakePromotion WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId ORDER BY CASE WHEN IdempotencyKey=@IdempotencyKey THEN 0 ELSE 1 END,CreatedDateUtc DESC;";using var c=await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);return await c.QuerySingleOrDefaultAsync<DocumentIntakePromotionRecord>(new CommandDefinition(sql,new{TenantId=tenantId,IntakeSessionId=intakeSessionId,IdempotencyKey=idempotencyKey},cancellationToken:cancellationToken));}
     public async Task<DocumentIntakePromotionStart> BeginPromotionAsync(PromoteDocumentIntakeCommand command,string requestJson,CancellationToken cancellationToken=default){const string sql=@"DECLARE @Id UNIQUEIDENTIFIER,@Created BIT=0; SELECT TOP(1) @Id=IntakePromotionId FROM DMS.IntakePromotion WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId; IF @Id IS NULL BEGIN SET @Id=NEWID(); INSERT DMS.IntakePromotion(IntakePromotionId,TenantId,IntakeSessionId,ModuleCode,IdempotencyKey,StatusCode,RequestJson,PromotedByUserId) SELECT @Id,@TenantId,@IntakeSessionId,ModuleCode,@IdempotencyKey,N'PROCESSING',@RequestJson,@ActorUserId FROM DMS.IntakeSession WHERE TenantId=@TenantId AND IntakeSessionId=@IntakeSessionId; IF @@ROWCOUNT=0 THROW 51000,'Intake session not found for tenant.',1; SET @Created=1; END SELECT @Id IntakePromotionId,@Created Created;";using var c=await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);using var t=c.BeginTransaction();var result=await c.QuerySingleAsync<DocumentIntakePromotionStart>(new CommandDefinition(sql,new{command.TenantId,command.IntakeSessionId,command.IdempotencyKey,command.ActorUserId,RequestJson=requestJson},t,cancellationToken:cancellationToken));t.Commit();return result;}
+    public async Task<bool> CanRecoverStagingOnlyPromotionAsync(Guid tenantId, Guid intakeSessionId, Guid promotionId, string requestJson, CancellationToken cancellationToken = default)
+    {
+        const string sql = @"
+SELECT CAST(CASE WHEN EXISTS (
+    SELECT 1
+    FROM DMS.IntakePromotion p WITH (UPDLOCK, HOLDLOCK)
+    JOIN Submissions.SubmissionIntake i WITH (UPDLOCK, HOLDLOCK)
+      ON i.TenantId=p.TenantId AND i.IntakeId=p.SubmissionIntakeId
+    JOIN DMS.IntakeSession s WITH (UPDLOCK, HOLDLOCK)
+      ON s.TenantId=p.TenantId AND s.IntakeSessionId=p.IntakeSessionId
+    WHERE p.TenantId=@TenantId AND p.IntakeSessionId=@IntakeSessionId AND p.IntakePromotionId=@PromotionId
+      AND p.ModuleCode=N'SUBMISSION' AND p.StatusCode=N'PROCESSING'
+      AND p.TargetEntityId IS NULL AND p.AccountId IS NULL AND p.OpportunityId IS NULL
+      AND p.ResultJson IS NULL AND p.CompletedDateUtc IS NULL
+      AND REPLACE(p.LastErrorMessage,CHAR(13),'')=N'Invalid column name ''TaxId''.'+CHAR(10)+N'Invalid column name ''NaicsCode''.'
+      AND p.RequestJson COLLATE Latin1_General_100_BIN2=@RequestJson COLLATE Latin1_General_100_BIN2
+      AND i.RawPayload COLLATE Latin1_General_100_BIN2=@RequestJson COLLATE Latin1_General_100_BIN2
+      AND i.SourceIdempotencyKey=CONCAT(N'AI-DOCUMENT-INTAKE:',LOWER(CONVERT(nvarchar(36),@IntakeSessionId)),N':SUBMISSION')
+      AND i.IsDeleted=0 AND i.IntakeStatus=N'Pending' AND i.ProcessedDateUtc IS NULL
+      AND i.AccountId IS NULL AND i.MatchedAccountId IS NULL AND i.OpportunityId IS NULL AND i.SubmissionId IS NULL
+      AND s.StatusCode=N'READY' AND s.PromotedEntityId IS NULL AND s.PromotedDateUtc IS NULL
+      AND NULLIF(LTRIM(RTRIM(i.BusinessName)),N'') IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM Client.Account a WITH (UPDLOCK,HOLDLOCK) WHERE a.TenantId=@TenantId AND a.AccountName=i.BusinessName)
+      AND NOT EXISTS (SELECT 1 FROM CRM.Opportunity o WITH (UPDLOCK,HOLDLOCK) WHERE o.TenantId=@TenantId AND o.OpportunityName LIKE N'%'+i.BusinessName+N'%')
+      AND NOT EXISTS (SELECT 1 FROM Submissions.Submission sub WITH (UPDLOCK,HOLDLOCK) WHERE sub.TenantId=@TenantId AND sub.NamedInsured=i.BusinessName)
+) THEN 1 ELSE 0 END AS bit);";
+        using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<bool>(new CommandDefinition(sql, new { TenantId = tenantId, IntakeSessionId = intakeSessionId, PromotionId = promotionId, RequestJson = requestJson }, cancellationToken: cancellationToken));
+    }
+
     public async Task UpdatePromotionProgressAsync(Guid tenantId, Guid promotionId, Guid? submissionIntakeId, Guid? accountId, Guid? opportunityId, Guid? lobId, string? errorMessage, CancellationToken cancellationToken = default)
     {
         const string sql = @"

@@ -28,6 +28,8 @@ public interface ISubmissionIntakeService
     /// create the Opportunity, then create the Submission, and record the linkage on the intake.
     /// </summary>
     Task<PromoteSubmissionIntakeResult> PromoteAsync(Guid intakeId, PromoteSubmissionIntakeRequest request, CancellationToken cancellationToken = default);
+    Task<PromoteSubmissionIntakeResult> PromoteWithProgressAsync(Guid intakeId, PromoteSubmissionIntakeRequest request, Features.DocumentIntake.ISubmissionPromotionProgress progress, CancellationToken cancellationToken = default)
+        => PromoteAsync(intakeId, request, cancellationToken);
 
     Task UpdateStatusAsync(Guid intakeId, UpdateSubmissionIntakeStatusRequest request, CancellationToken cancellationToken = default);
 

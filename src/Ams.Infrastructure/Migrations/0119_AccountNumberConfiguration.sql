@@ -81,7 +81,7 @@ BEGIN
 			FROM Client.Account WITH (UPDLOCK, HOLDLOCK)
 			WHERE TenantId = @TenantId
 			  AND IsDeleted = 0
-			  AND AccountNumber LIKE N''''ACC-%''''
+			  AND AccountNumber LIKE N''ACC-%''
 			  AND TRY_CONVERT(BIGINT, SUBSTRING(AccountNumber, 5, 50)) IS NOT NULL
 		);
 
@@ -90,7 +90,7 @@ BEGIN
 			AccountNumberConfigurationId, TenantId, Prefix, NextNumber, PaddingLength,
 			CreatedDateUtc, CreatedByUserId, IsDeleted
 		)
-		VALUES (NEWID(), @TenantId, N''''ACC-'''', @ExistingMaximum + 1, 6, SYSUTCDATETIME(), @ActorUserId, 0);
+		VALUES (NEWID(), @TenantId, N''ACC-'', @ExistingMaximum + 1, 6, SYSUTCDATETIME(), @ActorUserId, 0);
 	END;
 
 	SELECT @Prefix = Prefix, @AllocatedNumber = NextNumber, @PaddingLength = PaddingLength
@@ -98,15 +98,15 @@ BEGIN
 	WHERE TenantId = @TenantId AND IsDeleted = 0;
 
 	IF @AllocatedNumber IS NULL
-		THROW 51000, N''''Account number configuration is unavailable for this tenant.'''', 1;
+		THROW 51000, N''Account number configuration is unavailable for this tenant.'', 1;
 
-	SET @AccountNumber = CONCAT(@Prefix, RIGHT(REPLICATE(N''''0'''', @PaddingLength) + CONVERT(NVARCHAR(20), @AllocatedNumber), @PaddingLength));
+	SET @AccountNumber = CONCAT(@Prefix, RIGHT(REPLICATE(N''0'', @PaddingLength) + CONVERT(NVARCHAR(20), @AllocatedNumber), @PaddingLength));
 
 	IF LEN(@AccountNumber) > 50
-		THROW 51000, N''''The generated account number exceeds the Client.Account column length.'''', 1;
+		THROW 51000, N''The generated account number exceeds the Client.Account column length.'', 1;
 
 	IF EXISTS (SELECT 1 FROM Client.Account WITH (UPDLOCK, HOLDLOCK) WHERE TenantId = @TenantId AND AccountNumber = @AccountNumber AND IsDeleted = 0)
-		THROW 51000, N''''The configured next account number already exists. Update the tenant account numbering configuration.'''', 1;
+		THROW 51000, N''The configured next account number already exists. Update the tenant account numbering configuration.'', 1;
 
 	UPDATE Client.AccountNumberConfiguration
 	SET NextNumber = @AllocatedNumber + 1,
