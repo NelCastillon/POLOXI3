@@ -1,11 +1,55 @@
 using Ams.Application.Abstractions.Intelligence;
 using Ams.Infrastructure.Services;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using Ams.Infrastructure.Configuration;
+using Ams.Infrastructure.Persistence.ConnectionFactory;
+using Ams.Infrastructure.Persistence.Repositories;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace Ams.Application.Tests;
 
 public sealed class AzureOpenAiProviderHealthTests
 {
+    [Fact]
+    public void StrictSchema_NormalizesNullableObjectsArraysAndDefinitions()
+    {
+        var schema=JsonNode.Parse("""
+        {"type":"object","properties":{"newContact":{"type":["object","null"],"properties":{"firstName":{"type":["string","null"]}}},"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"}}}},"choice":{"anyOf":[{"type":"object","properties":{"value":{"type":"string"}}},{"type":"null"}]}},"$defs":{"Contact":{"type":["null","object"],"properties":{"name":{"type":"string"}}}},"definitions":{"Legacy":{"type":"object","properties":{"id":{"type":"string"}}}}}
+        """)!;
+        Normalize(schema);
+        AssertClosed(schema);
+        AssertClosed(schema["properties"]!["newContact"]!);
+        AssertClosed(schema["properties"]!["tasks"]!["items"]!);
+        AssertClosed(schema["properties"]!["choice"]!["anyOf"]![0]!);
+        AssertClosed(schema["$defs"]!["Contact"]!);
+        AssertClosed(schema["definitions"]!["Legacy"]!);
+        Assert.Equal("null",schema["properties"]!["newContact"]!["type"]![1]!.GetValue<string>());
+    }
+
+    [SqlIntegrationFact]
+    public async Task StrictSchema_ClosesApprovedChatContactWithoutChangingDatabaseSchema()
+    {
+        var factory=new SqlConnectionFactory(Options.Create(new SqlOptions{ConnectionString=SqlIntegrationConnection.GetRequired()}));
+        var prompt=await new ChatIntakeRepository(factory).GetPromptAsync(Guid.Empty,CancellationToken.None);
+        var schema=JsonNode.Parse(prompt.OutputSchemaJson)!;
+        Normalize(schema);
+        AssertClosed(schema["properties"]!["newContact"]!);
+        AssertClosed(schema["properties"]!["relationshipRequests"]!["items"]!);
+        AssertClosed(schema["properties"]!["followUpTasks"]!["items"]!);
+        Assert.Equal("null",schema["properties"]!["newContact"]!["type"]![1]!.GetValue<string>());
+    }
+
+    private static void Normalize(JsonNode schema)
+        => typeof(AzureOpenAiProvider).GetMethod("NormalizeStrictSchema",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,[schema]);
+
+    private static void AssertClosed(JsonNode schema)
+    {
+        Assert.False(schema["additionalProperties"]!.GetValue<bool>());
+        Assert.Equal(schema["properties"]!.AsObject().Select(p=>p.Key),schema["required"]!.AsArray().Select(p=>p!.GetValue<string>()));
+    }
+
     [Fact]
     public async Task CheckHealth_ValidatesRouteWithoutCallingUnsupportedModelListEndpoint()
     {

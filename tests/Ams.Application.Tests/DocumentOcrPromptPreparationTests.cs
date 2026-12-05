@@ -10,6 +10,19 @@ namespace Ams.Application.Tests;
 public sealed class DocumentOcrPromptPreparationTests
 {
     [Fact]
+    public async Task SelectedDeployment_IsPassedToExactRouterPath()
+    {
+        var repository = new SafetyPolicyRepository(20_000);
+        var provider = new SuccessfulAiProvider();
+        var router = new AiProviderRouter(repository, [provider], NullLogger<AiProviderRouter>.Instance);
+        var selected = Guid.NewGuid();
+        await router.GenerateAsync(Guid.NewGuid(), "CHAT.SUBMISSION.INTAKE", "Extract", "Request", "{}", "selected-model",
+            new AiExecutionContext("Submission", null, null, null, null, null, null, null) { ModelDeploymentId = selected });
+        Assert.Equal(selected, repository.SelectedDeploymentId);
+        Assert.Equal(0, repository.DefaultRouteCalls);
+        Assert.Single(provider.Requests);
+    }
+    [Fact]
     public void PrepareChunks_PreservesBlankPolicyCellAndEffectiveDateLine()
     {
         var json = JsonSerializer.Serialize(new { analyzeResult = new { pages = new[] { new { pageNumber = 1, lines = new[] { new { content = "POLICY NUMBER:" }, new { content = "EFFECTIVE DATE: 06/01/26" } } } } } });
@@ -221,11 +234,22 @@ public sealed class DocumentOcrPromptPreparationTests
 
     private sealed class SafetyPolicyRepository(int maximumInputCharacters) : IAiProviderRouteRepository
     {
+        public Guid? SelectedDeploymentId { get; private set; }
+        public int DefaultRouteCalls { get; private set; }
         public Task<AiSafetyPolicy> GetSafetyPolicyAsync(Guid tenantId, CancellationToken cancellationToken = default)
             => Task.FromResult(new AiSafetyPolicy(maximumInputCharacters, 20_000, []));
 
         public Task<IReadOnlyCollection<AiProviderRoute>> GetRoutesAsync(Guid tenantId, string featureCode, string capabilityCode, string? modelCodeOverride = null, CancellationToken cancellationToken = default)
-            => Task.FromResult<IReadOnlyCollection<AiProviderRoute>>([new(tenantId, featureCode, "TEST", "TEST", "TEST_MODEL", "test", null, null, null, 30, 0, 1_000, 0, false)]);
+        {
+            DefaultRouteCalls++;
+            return Task.FromResult<IReadOnlyCollection<AiProviderRoute>>([new(tenantId, featureCode, "TEST", "TEST", "TEST_MODEL", "test", null, null, null, 30, 0, 1_000, 0, false)]);
+        }
+
+        public Task<IReadOnlyCollection<AiProviderRoute>> GetDeploymentRoutesAsync(Guid tenantId, string featureCode, string capabilityCode, Guid modelDeploymentId, CancellationToken cancellationToken = default)
+        {
+            SelectedDeploymentId = modelDeploymentId;
+            return Task.FromResult<IReadOnlyCollection<AiProviderRoute>>([new(tenantId, featureCode, "TEST", "TEST", "TEST_MODEL", "test", null, null, null, 30, 0, 1_000, -1, false)]);
+        }
 
         public Task RecordSafetyEventAsync(AiSafetyEventRecord safetyEvent, CancellationToken cancellationToken = default)
             => Task.CompletedTask;

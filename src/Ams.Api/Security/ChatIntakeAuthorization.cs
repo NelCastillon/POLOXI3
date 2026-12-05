@@ -29,6 +29,9 @@ public static class ChatIntakeAccess
 
     public static bool CanCreateOpportunity(ClaimsPrincipal user)
         => HasAny(user, "CRM.OPPORTUNITIES.MANAGE");
+    public static bool CanLinkDocuments(ClaimsPrincipal user)
+        => HasAny(user, "DMS.DOCUMENTS.READ", "DOCUMENT_VIEW", "DMS.DOCUMENTS.MANAGE")
+            && HasAny(user, "DMS.DOCUMENTS.UPDATE", "DMS.DOCUMENTS.MANAGE");
 
     private static bool HasAny(ClaimsPrincipal user, params string[] permissions)
     {

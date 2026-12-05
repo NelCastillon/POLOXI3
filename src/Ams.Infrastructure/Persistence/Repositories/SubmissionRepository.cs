@@ -2132,6 +2132,10 @@ WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;
 
 IF @AccountId IS NULL
     THROW 52011, 'Submission was not found for follow-up task creation.', 1;
+IF NOT EXISTS(SELECT 1 FROM Master.TaskPriority WHERE PriorityCode=@PriorityCode)
+    THROW 52012, 'Follow-up task priority is not configured.', 1;
+IF @AssignedToUserId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM IAM.[User] WHERE UserId=@AssignedToUserId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0 AND StatusCode=N'Active')
+    THROW 52013, 'Follow-up task assignee is not an active tenant user.', 1;
 
 DECLARE @TaskItemId UNIQUEIDENTIFIER = NEWID();
 DECLARE @TaskNumber NVARCHAR(50) = CONCAT(N'TASK-', FORMAT(SYSUTCDATETIME(), N'yyyyMMdd'), N'-', RIGHT(REPLACE(CONVERT(NVARCHAR(36), @TaskItemId), N'-', N''), 6));
@@ -2187,7 +2191,78 @@ JOIN Submissions.Submission s ON s.SubmissionId = sl.SubmissionId
 WHERE sl.SubmissionId = @SubmissionId AND sl.IsDeleted = 0
 ORDER BY IsPrimary DESC, sl.LineOfBusiness;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return (await cn.QueryAsync<SubmissionLineDto>(new CommandDefinition(sql, new { SubmissionId = submissionId }, cancellationToken: cancellationToken))).AsList();
+        var lines = (await cn.QueryAsync<SubmissionLineDto>(new CommandDefinition(sql, new { SubmissionId = submissionId }, cancellationToken: cancellationToken))).AsList();
+        const string coverageSql = @"SELECT cr.*,COALESCE(ct.CoverageCode,t.CoverageCode) CoverageCode,COALESCE(ct.CoverageName,t.CoverageName) CoverageName FROM Submissions.SubmissionLineCoverageRequirement cr
+JOIN Submissions.SubmissionLine sl ON sl.SubmissionLineId=cr.SubmissionLineId AND sl.TenantId=cr.TenantId
+LEFT JOIN Submissions.IntakeCoverageDefinition d ON d.IntakeCoverageDefinitionId=cr.IntakeCoverageDefinitionId AND d.TenantId=cr.TenantId
+LEFT JOIN Policy.CoverageType ct ON ct.CoverageTypeId=d.CoverageTypeId AND ct.TenantId=d.TenantId
+LEFT JOIN Policy.PolicyCoverageDetailTemplate t ON t.TemplateId=d.TemplateId AND t.TenantId=d.TenantId
+WHERE sl.SubmissionId=@SubmissionId AND sl.IsDeleted=0 AND cr.IsDeleted=0;";
+        var requirements = (await cn.QueryAsync<SubmissionCoverageRequirementDto>(new CommandDefinition(coverageSql, new { SubmissionId = submissionId }, cancellationToken: cancellationToken))).AsList();
+        if (requirements.Count > 0)
+        {
+            var fields = (await cn.QueryAsync<CoverageFieldRead>(new CommandDefinition("SELECT * FROM Submissions.SubmissionCoverageRequirementField WHERE CoverageRequirementId IN @ids AND IsDeleted=0;", new { ids = requirements.Select(r => r.CoverageRequirementId).ToArray() }, cancellationToken: cancellationToken))).ToLookup(f => (f.TenantId, f.CoverageRequirementId));
+            foreach (var requirement in requirements) requirement.Fields = fields[(requirement.TenantId, requirement.CoverageRequirementId)].Cast<Ams.Application.Features.SubmissionIntake.IntakeCoverageFieldValue>().ToList();
+        }
+        foreach (var line in lines)
+        {
+            line.CoverageRequirements = requirements.Where(r => r.SubmissionLineId == line.SubmissionLineId && r.TenantId == line.TenantId).ToList();
+            line.CoverageRequirement = line.CoverageRequirements.FirstOrDefault(r => r.IntakeCoverageDefinitionId is null) ?? line.CoverageRequirements.FirstOrDefault();
+        }
+        return lines;
+    }
+
+    public async Task SaveCoverageRequirementsAsync(Guid submissionId, Guid tenantId, IReadOnlyList<Ams.Application.Features.SubmissionIntake.SubmissionLineCoverageRequirementRequest> requirements, Guid? userId, CancellationToken cancellationToken = default)
+    {
+        if (requirements.Count == 0) return;
+        if (requirements.Count > 100 || requirements.Select(r => (r.LobId, r.IntakeCoverageDefinitionId)).Distinct().Count() != requirements.Count)
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Provide at most one requirement per configured coverage and line, up to 100 coverages.");
+        foreach (var requirement in requirements)
+            System.ComponentModel.DataAnnotations.Validator.ValidateObject(requirement, new(requirement), true);
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        using var tx = cn.BeginTransaction();
+        var catalog = await new IntakeCoverageCatalogRepository(_connectionFactory).GetAsync(tenantId, cancellationToken);
+        const string sql = @"
+DECLARE @LineId uniqueidentifier;
+IF (SELECT COUNT(*) FROM Submissions.SubmissionLine sl
+    JOIN Submissions.Submission s ON s.SubmissionId=sl.SubmissionId AND s.TenantId=sl.TenantId
+    WHERE sl.SubmissionId=@submissionId AND sl.TenantId=@tenantId AND sl.LobId=@LobId AND sl.IsDeleted=0 AND s.IsDeleted=0) <> 1
+    THROW 51000,'Requested coverage must match exactly one active tenant submission line.',1;
+SELECT @LineId=SubmissionLineId FROM Submissions.SubmissionLine WITH(UPDLOCK,HOLDLOCK)
+WHERE SubmissionId=@submissionId AND TenantId=@tenantId AND LobId=@LobId AND IsDeleted=0;
+IF EXISTS(SELECT 1 FROM Submissions.SubmissionLineCoverageRequirement WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@tenantId AND SubmissionLineId=@LineId AND IsDeleted=0 AND (IntakeCoverageDefinitionId=@IntakeCoverageDefinitionId OR (IntakeCoverageDefinitionId IS NULL AND @IntakeCoverageDefinitionId IS NULL)))
+    THROW 51000,'Coverage requirements already exist for this line; review before changing them.',1;
+INSERT Submissions.SubmissionLineCoverageRequirement
+(CoverageRequirementId,TenantId,SubmissionLineId,IntakeCoverageDefinitionId,OccurrenceLimit,AggregateLimit,Sublimit,Deductible,Retention,CoveredOperations,FormsAndEndorsements,Exclusions,Conditions,SourceQuote,CreatedByUserId)
+VALUES(@requirementId,@tenantId,@LineId,@IntakeCoverageDefinitionId,@OccurrenceLimit,@AggregateLimit,@Sublimit,@Deductible,@Retention,@CoveredOperations,@FormsAndEndorsements,@Exclusions,@Conditions,@SourceQuote,@userId);";
+        foreach (var requirement in requirements)
+        {
+            Ams.Application.Features.SubmissionIntake.IntakeCoverageDefinition? definition = null;
+            if (requirement.IntakeCoverageDefinitionId.HasValue || requirement.Fields.Count > 0)
+                definition = Ams.Application.Features.SubmissionIntake.IntakeCoverageValidator.Validate(requirement, requirement.LobId, catalog);
+            var requirementId = Guid.NewGuid();
+            var parameters = new DynamicParameters(new { requirement.LobId, requirement.IntakeCoverageDefinitionId, requirement.OccurrenceLimit, requirement.AggregateLimit, requirement.Sublimit, requirement.Deductible, requirement.Retention, requirement.CoveredOperations, requirement.FormsAndEndorsements, requirement.Exclusions, requirement.Conditions, requirement.SourceQuote });
+            parameters.Add("requirementId", requirementId);
+            parameters.Add("submissionId", submissionId);
+            parameters.Add("tenantId", tenantId);
+            parameters.Add("userId", userId);
+            await cn.ExecuteAsync(new CommandDefinition(sql, parameters, tx, cancellationToken: cancellationToken));
+            foreach (var field in requirement.Fields)
+            {
+                var configured = definition!.Fields.Single(f => string.Equals(f.FieldCode, field.FieldCode, StringComparison.OrdinalIgnoreCase));
+                await cn.ExecuteAsync(new CommandDefinition(@"INSERT Submissions.SubmissionCoverageRequirementField
+(TenantId,CoverageRequirementId,TemplateFieldId,FieldCode,FieldLabel,FieldValueTypeCode,UnitOfMeasureCode,ValueText,ValueDecimal,ValueBoolean,ValueDate,CreatedByUserId)
+VALUES(@tenantId,@requirementId,@TemplateFieldId,@FieldCode,@FieldLabel,@FieldValueTypeCode,@UnitOfMeasureCode,@ValueText,@ValueDecimal,@ValueBoolean,@ValueDate,@userId);",
+                    new { tenantId, requirementId, configured.TemplateFieldId, configured.FieldCode, configured.FieldLabel, configured.FieldValueTypeCode, configured.UnitOfMeasureCode, field.ValueText, field.ValueDecimal, field.ValueBoolean, ValueDate = field.ValueDate?.ToDateTime(TimeOnly.MinValue), userId }, tx, cancellationToken: cancellationToken));
+            }
+        }
+        tx.Commit();
+    }
+
+    private sealed class CoverageFieldRead : Ams.Application.Features.SubmissionIntake.IntakeCoverageFieldValue
+    {
+        public Guid TenantId { get; set; }
+        public Guid CoverageRequirementId { get; set; }
     }
 
     public async Task<IReadOnlyList<SubmissionIntakeQuestionDto>> GetIntakeAsync(Guid submissionId, CancellationToken cancellationToken = default)

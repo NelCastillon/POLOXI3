@@ -146,7 +146,15 @@ public sealed class PromoteSubmissionIntakeRequest
     public bool CreateNewAccount { get; set; }
 
     public Guid? ExistingOpportunityId { get; set; }
+    [StringLength(200)] public string? OpportunityName { get; set; }
     public List<Guid> AdditionalLobIds { get; set; } = [];
+    public List<SubmissionLineCoverageRequirementRequest> CoverageRequirements { get; set; } = [];
+    [StringLength(50)] public string? SubmissionPriorityCode { get; set; }
+    [StringLength(2000)] public string? SubmissionDescription { get; set; }
+    public DateTime? SubmissionExpirationDate { get; set; }
+    public bool? SubmissionIsRush { get; set; }
+    public Guid? SubmissionProducerUserId { get; set; }
+    public Guid? SubmissionCsrUserId { get; set; }
 
     public Guid LobId { get; set; }
 

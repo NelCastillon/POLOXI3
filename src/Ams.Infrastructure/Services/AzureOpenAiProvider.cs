@@ -33,7 +33,8 @@ public sealed class AzureOpenAiProvider(HttpClient httpClient):IAiProvider
     public async Task<AiGenerationResult> GenerateAsync(AiGenerationRequest request,CancellationToken cancellationToken=default)
     {
         EnsureConfigured(request.Context);var timer=Stopwatch.StartNew();using var timeout=CreateTimeout(request.Context,cancellationToken);object? responseFormat=null;
-        if(!string.IsNullOrWhiteSpace(request.OutputSchemaJson)){var schema=JsonNode.Parse(request.OutputSchemaJson)!;NormalizeStrictSchema(schema);responseFormat=new{type="json_schema",json_schema=new{name=NormalizeName(request.FeatureCode),strict=true,schema}};}
+        JsonNode? originalSchema=null;var translatedDictionaries=false;
+        if(!string.IsNullOrWhiteSpace(request.OutputSchemaJson)){originalSchema=JsonNode.Parse(request.OutputSchemaJson)!;var schema=originalSchema.DeepClone();translatedDictionaries=AzureOpenAiDictionarySchema.Translate(schema);NormalizeStrictSchema(schema);responseFormat=new{type="json_schema",json_schema=new{name=NormalizeName(request.FeatureCode),strict=true,schema}};}
         // Newer model families (gpt-5*, o-series reasoning models) reject the legacy max_tokens parameter and non-default
         // temperature with HTTP 400 unsupported_parameter. The body is built as a mutable JSON object so a rejected
         // parameter can be swapped (max_tokens -> max_completion_tokens) or dropped (temperature) and the call retried
@@ -63,6 +64,7 @@ public sealed class AzureOpenAiProvider(HttpClient httpClient):IAiProvider
             throw new HttpRequestException($"Azure OpenAI generation failed with HTTP {(int)statusCode}: {json}",null,statusCode);
         }
         using var envelope=JsonDocument.Parse(json);var choice=envelope.RootElement.GetProperty("choices")[0];if(choice.TryGetProperty("finish_reason",out var finishReasonNode)&&finishReasonNode.GetString()=="length")throw new InvalidOperationException($"Azure OpenAI output was truncated because the completion hit the configured maximum output tokens ({request.MaximumOutputTokens}); increase MaximumOutputTokens for feature '{request.FeatureCode}' in AI.FeaturePolicy.");var content=choice.GetProperty("message").GetProperty("content").GetString()??throw new InvalidOperationException("Azure OpenAI returned no content.");var usage=envelope.RootElement.TryGetProperty("usage",out var usageNode)?usageNode:default;decimal? confidence=null;if(content.Length>0&&content[0]=='{'){using var output=JsonDocument.Parse(content);if(output.RootElement.TryGetProperty("confidence",out var confidenceNode)&&confidenceNode.TryGetDecimal(out var parsed))confidence=Math.Clamp(parsed>1m?parsed/100m:parsed,0m,1m);}
+        if(translatedDictionaries)content=AzureOpenAiDictionarySchema.Restore(JsonNode.Parse(content),originalSchema)!.ToJsonString();
         return new(content,string.IsNullOrWhiteSpace(request.OutputSchemaJson)?null:content,Token(usage,"prompt_tokens"),Token(usage,"completion_tokens"),confidence,requestId,timer.Elapsed,request.Context.ProviderCode,request.Context.ModelCode);
     }
 
@@ -138,7 +140,9 @@ public sealed class AzureOpenAiProvider(HttpClient httpClient):IAiProvider
     {
         if(node is JsonArray array){foreach(var item in array)NormalizeStrictSchema(item);return;}
         if(node is not JsonObject obj)return;
-        if(obj["type"] is JsonValue typeValue&&typeValue.TryGetValue<string>(out var type)&&type=="object")
+        var isObject=obj["type"] is JsonValue typeValue&&typeValue.TryGetValue<string>(out var type)&&type=="object"
+            || obj["type"] is JsonArray types&&types.Any(t=>t is JsonValue value&&value.TryGetValue<string>(out var name)&&name=="object");
+        if(isObject)
         {
             obj["additionalProperties"]=false;
             if(obj["properties"] is JsonObject properties)obj["required"]=new JsonArray([..properties.Select(p=>(JsonNode)p.Key)]);
@@ -146,7 +150,7 @@ public sealed class AzureOpenAiProvider(HttpClient httpClient):IAiProvider
         foreach(var key in new[]{"properties","items","anyOf","allOf","oneOf","$defs","definitions"})
             if(obj[key] is JsonObject childObject)
             {
-                if(key=="properties")foreach(var property in childObject)NormalizeStrictSchema(property.Value);
+                if(key is "properties" or "$defs" or "definitions")foreach(var property in childObject)NormalizeStrictSchema(property.Value);
                 else NormalizeStrictSchema(childObject);
             }
             else if(obj[key] is JsonArray childArray)NormalizeStrictSchema(childArray);

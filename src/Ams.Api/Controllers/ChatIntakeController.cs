@@ -17,6 +17,8 @@ public sealed class ChatIntakeController(IChatIntakeService service) : Controlle
 
     [HttpGet("options")]
     public async Task<IActionResult> Options(CancellationToken ct) => Ok(await service.GetOptionsAsync(TenantId, ct));
+    [HttpGet("models")]
+    public async Task<IActionResult> Models(CancellationToken ct) => Ok(await service.GetModelsAsync(TenantId, ct));
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct) => Ok(await service.ListAsync(TenantId, UserId, ct));
     [HttpGet("{id:guid}")]
@@ -44,7 +46,11 @@ public sealed class ChatIntakeController(IChatIntakeService service) : Controlle
         var draft = await service.GetAsync(TenantId, UserId, id, ct);
         if (draft is null) return NotFound();
         if (draft.Resolution.CreateNewAccount && !ChatIntakeAccess.CanCreateAccount(User)) return Forbid();
+        if (draft.Facts.NewContact is not null && !ChatIntakeAccess.CanCreateAccount(User)) return Forbid();
+        if (draft.Facts.DocumentIds.Count > 0 && !ChatIntakeAccess.CanLinkDocuments(User)) return Forbid();
         if (draft.Resolution.CreateNewOpportunity && !ChatIntakeAccess.CanCreateOpportunity(User)) return Forbid();
+        if ((draft.Facts.ProducerName is not null || draft.Facts.CsrName is not null || draft.Facts.FollowUpTasks.Count > 0)
+            && !ChatIntakeAccess.CanCreateOpportunity(User)) return Forbid();
         return Ok(await service.CreateAsync(TenantId, UserId, id, request, ct));
     }
 }

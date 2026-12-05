@@ -18,6 +18,8 @@ public interface ISubmissionRepository
     Task<IReadOnlyList<SubmissionTaskDto>> GetTasksAsync(Guid submissionId, Guid tenantId, CancellationToken cancellationToken = default);
     Task<Guid> CreateFollowUpTaskAsync(Guid submissionId, CreateSubmissionFollowUpTaskRequest request, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SubmissionLineDto>> GetLinesAsync(Guid submissionId, CancellationToken cancellationToken = default);
+    Task SaveCoverageRequirementsAsync(Guid submissionId, Guid tenantId, IReadOnlyList<Ams.Application.Features.SubmissionIntake.SubmissionLineCoverageRequirementRequest> requirements, Guid? userId, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Submission coverage requirements persistence is unavailable.");
     Task<IReadOnlyList<SubmissionIntakeQuestionDto>> GetIntakeAsync(Guid submissionId, CancellationToken cancellationToken = default);
     Task UpdateIntakeQuestionAsync(Guid submissionId, Guid intakeQuestionId, UpdateSubmissionIntakeQuestionRequest request, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SubmissionReadinessEvidenceDocumentDto>> GetReadinessEvidenceDocumentsAsync(Guid submissionId, Guid intakeQuestionId, Guid tenantId, CancellationToken cancellationToken = default);

@@ -103,6 +103,14 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
         }
 
         // 1. Resolve the Account context. No submission may exist without one.
+        if (request.CoverageRequirements.Count > 100 || request.CoverageRequirements.Select(r => (r.LobId, r.IntakeCoverageDefinitionId)).Distinct().Count() != request.CoverageRequirements.Count)
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Provide at most one requirement per configured coverage and line, up to 100 coverages.");
+        foreach (var requirement in request.CoverageRequirements)
+        {
+            System.ComponentModel.DataAnnotations.Validator.ValidateObject(requirement, new(requirement), true);
+            if (requirement.LobId != request.LobId && !request.AdditionalLobIds.Contains(requirement.LobId))
+                throw new System.ComponentModel.DataAnnotations.ValidationException("Coverage requirements must belong to a selected submission line.");
+        }
         if (progress is not null) await progress.ReportAsync(2, cancellationToken);
         var match = await _matchingService.MatchAsync(BuildCriteria(intake), cancellationToken);
         var matchedAccountId = match.ExistingAccountId ?? Guid.Empty;
@@ -161,7 +169,7 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
         {
             TenantId = tenantId,
             AccountId = accountId,
-            OpportunityName = $"{accountName} - {intake.LineOfBusiness}",
+            OpportunityName = string.IsNullOrWhiteSpace(request.OpportunityName) ? $"{accountName} - {intake.LineOfBusiness}" : request.OpportunityName.Trim(),
             EstimatedAmount = intake.EstimatedPremium ?? 0,
             OwnerUserId = intake.AssignedToUserId,
             CloseDate = (intake.RequestedEffectiveDate ?? DateTime.UtcNow).AddDays(request.OpportunityCloseDays),
@@ -206,6 +214,11 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
         var referenceOptions = await _referenceOptionRepository.GetAllAsync(tenantId, cancellationToken: cancellationToken);
         var priority = referenceOptions.FirstOrDefault(option => option.OptionGroup == "SubmissionPriority" && option.IsDefault && option.IsActive)?.OptionCode
             ?? throw new InvalidOperationException("A default submission priority must be configured before intake can be promoted.");
+        if (!string.IsNullOrWhiteSpace(request.SubmissionPriorityCode))
+            priority = referenceOptions.FirstOrDefault(option => option.OptionGroup == "SubmissionPriority" && option.IsActive && string.Equals(option.OptionCode, request.SubmissionPriorityCode, StringComparison.OrdinalIgnoreCase))?.OptionCode
+                ?? throw new InvalidOperationException("The requested submission priority is not active configuration.");
+        var expirationDate = request.SubmissionExpirationDate ?? effectiveDate.AddMonths(request.SubmissionTermMonths);
+        if (expirationDate <= effectiveDate) throw new InvalidOperationException("Submission expiration must be after its effective date.");
         var riskState = referenceOptions.FirstOrDefault(option => option.OptionGroup == "RiskState" && option.IsActive && string.Equals(option.OptionCode, intake.State, StringComparison.OrdinalIgnoreCase))?.OptionCode
             ?? referenceOptions.FirstOrDefault(option => option.OptionGroup == "RiskState" && option.IsDefault && option.IsActive)?.OptionCode
             ?? throw new InvalidOperationException("A valid intake or default risk state must be configured before intake can be promoted.");
@@ -215,18 +228,20 @@ public sealed class SubmissionIntakeService : ISubmissionIntakeService
             OpportunityId: opportunityId,
             Priority: priority,
             EffectiveDate: effectiveDate,
-            ExpirationDate: effectiveDate.AddMonths(request.SubmissionTermMonths),
+            ExpirationDate: expirationDate,
             TargetPremium: intake.EstimatedPremium,
-            AssignedToUserId: intake.AssignedToUserId,
+            AssignedToUserId: request.SubmissionProducerUserId ?? intake.AssignedToUserId,
             RiskState: riskState,
-            NamedInsured: null,
-            CsrUserId: null,
-            Description: null,
-            InternalNotes: null,
-            IsRush: false,
+            NamedInsured: intake.BusinessName,
+            CsrUserId: request.SubmissionCsrUserId,
+            Description: request.SubmissionDescription,
+            InternalNotes: intake.Notes,
+            IsRush: request.SubmissionIsRush ?? false,
             CreatedByUserId: request.ProcessedByUserId), cancellationToken);
 
         // 4. Record the normalization outcome on the staged intake.
+        if (request.CoverageRequirements.Count > 0)
+            await _submissionRepository.SaveCoverageRequirementsAsync(submissionId, tenantId, request.CoverageRequirements, request.ProcessedByUserId, cancellationToken);
         await _intakeRepository.MarkPromotedAsync(intakeId, match.MatchScore, matchedAccountId, accountId, opportunityId, submissionId, request.ProcessedByUserId, cancellationToken);
 
         return new PromoteSubmissionIntakeResult

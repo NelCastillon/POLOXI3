@@ -3,6 +3,7 @@ namespace Ams.Application.Abstractions.Services;
 public interface IChatIntakeService
 {
     Task<IReadOnlyList<ChatIntakeOption>> GetOptionsAsync(Guid tenantId, CancellationToken ct = default);
+    Task<IReadOnlyList<ChatIntakeModelOption>> GetModelsAsync(Guid tenantId, CancellationToken ct = default);
     Task<IReadOnlyList<ChatIntakeDraft>> ListAsync(Guid tenantId, Guid userId, CancellationToken ct = default);
     Task<ChatIntakeDraft?> GetAsync(Guid tenantId, Guid userId, Guid id, CancellationToken ct = default);
     Task<ChatIntakeDraft> StartAsync(Guid tenantId, Guid userId, ChatIntakeStartRequest request, CancellationToken ct = default);

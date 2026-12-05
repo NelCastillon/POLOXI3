@@ -36,7 +36,7 @@ public sealed class ChatIntakeRequestValidationTests
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var payload = JsonSerializer.Serialize(request, request.GetType(), json);
         var restored = JsonSerializer.Deserialize(payload, request.GetType(), json)!;
-        Assert.Equal(request, restored);
+        Assert.Equal(payload, JsonSerializer.Serialize(restored, request.GetType(), json));
 
         var services = new ServiceCollection();
         services.AddLogging();

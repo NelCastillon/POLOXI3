@@ -7,6 +7,7 @@ namespace Ams.Web.Services;
 public sealed partial class ApiClient
 {
     public async Task<List<ChatIntakeOption>> GetChatIntakeOptionsAsync() => await _httpClient.GetFromJsonAsync<List<ChatIntakeOption>>("api/chat-intake/options") ?? [];
+    public async Task<List<ChatIntakeModelOption>> GetChatIntakeModelsAsync() => await _httpClient.GetFromJsonAsync<List<ChatIntakeModelOption>>("api/chat-intake/models") ?? [];
     public async Task<List<ChatIntakeDraft>> GetChatIntakesAsync() => await _httpClient.GetFromJsonAsync<List<ChatIntakeDraft>>("api/chat-intake") ?? [];
     public async Task<ChatIntakeDraft> GetChatIntakeAsync(Guid id) => await _httpClient.GetFromJsonAsync<ChatIntakeDraft>($"api/chat-intake/{id}") ?? throw new InvalidOperationException("Chat intake was not found.");
     public Task<ChatIntakeDraft> StartChatIntakeAsync(ChatIntakeStartRequest request) => SendChatIntakeAsync<ChatIntakeDraft>(HttpMethod.Post, "api/chat-intake", request);

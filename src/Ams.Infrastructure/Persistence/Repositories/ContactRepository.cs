@@ -15,6 +15,8 @@ public sealed class ContactRepository : IContactRepository
     public async Task<Guid> CreateAsync(CreateContactRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+IF NOT EXISTS(SELECT 1 FROM Client.Account WHERE AccountId=@AccountId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 51000,'The contact account is not accessible in this tenant.',1;
 INSERT INTO Client.Contact
 (
     ContactId, TenantId, AccountId, FirstName, LastName, Email, Phone, JobTitle,

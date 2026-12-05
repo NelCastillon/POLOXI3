@@ -1,0 +1,86 @@
+@page "/tenant/ai/models"
+@using Ams.Application.Features.AiConfig
+@using Ams.Web.Security
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = IntelligencePolicies.Configure)]
+@inject ApiClient Api
+
+<PageTitle>Model Setup</PageTitle>
+<div class="ms-page">
+    <header class="ms-header"><div><span class="ms-eyebrow">AI CONFIGURATION · AZURE OPENAI</span><h1><i class="bi bi-cpu"></i> Model Setup</h1><p>Govern real LLM deployments, module defaults and fallback routing.</p></div><div class="ms-actions"><button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise"></i> Refresh</button><button class="um-btn um-btn-primary" @onclick="Add" disabled="@_busy"><i class="bi bi-plus-lg"></i> @(_modelsTab ? "Add model" : "Add module mapping")</button></div></header>
+    <div class="ms-kpis">
+        <button class="ms-kpi @(_filter == "all" ? "is-active" : null)" @onclick='() => _filter = "all"' title="Show all records"><span>All records</span><strong>@(_modelsTab ? _data?.Models.Count : _data?.Modules.Count)</strong></button>
+        <button class="ms-kpi @(_filter == "active" ? "is-active" : null)" @onclick='() => _filter = "active"' title="Filter enabled models or mappings"><span>Enabled</span><strong>@(_modelsTab ? _data?.Models.Count(x => x.IsActive) : _data?.Modules.Count(x => x.IsEnabled))</strong></button>
+        <button class="ms-kpi @(_filter == "inactive" ? "is-active" : null)" @onclick='() => _filter = "inactive"' title="Filter disabled records"><span>Disabled</span><strong>@(_modelsTab ? _data?.Models.Count(x => !x.IsActive) : _data?.Modules.Count(x => !x.IsEnabled))</strong></button>
+        <button class="ms-kpi @(_filter == "fallback" ? "is-active" : null)" @onclick='() => SetTab(false, "fallback")' title="Show mappings with configured fallback"><span>Protected by fallback</span><strong>@_data?.Modules.Count(x => x.FallbackModelId.HasValue)</strong></button>
+    </div>
+    <div class="ms-filters"><div class="ms-search"><i class="bi bi-search"></i><input class="form-control" placeholder="Search model, deployment, module or feature…" @bind="_search" @bind:event="oninput" /></div><button class="um-btn @(_modelsTab ? "um-btn-primary" : "um-btn-ghost")" @onclick='() => SetTab(true, "all")'>Model catalog</button><button class="um-btn @(!_modelsTab ? "um-btn-primary" : "um-btn-ghost")" @onclick='() => SetTab(false, "all")'>Module routing</button></div>
+    @if (_loadError is not null) { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+    @if (_toast is not null) { <div class="alert @(_danger ? "alert-danger" : "alert-success")" role="status">@_toast</div> }
+    <div class="ms-table"><table class="table"><thead>@if (_modelsTab) { <tr><th>Model / deployment</th><th>Context capacity</th><th>Output capacity</th><th>Status</th><th>Actions</th></tr> } else { <tr><th>Module / feature</th><th>Default LLM</th><th>Fallback</th><th>Output / timeout</th><th>Status</th><th>Actions</th></tr> }</thead><tbody>
+    @if (_modelsTab)
+    {
+        @foreach (var item in Models) { <tr @onclick="() => Edit(item)"><td><strong>@item.DisplayName</strong><small>@item.ModelCode · deployment @item.DeploymentName</small></td><td>@item.ContextWindowTokens.ToString("N0")</td><td>@item.MaximumOutputTokens.ToString("N0")</td><td><span class="ms-status @(item.IsActive ? "enabled" : "")">@(item.IsActive ? "Enabled" : "Disabled")</span></td><td><button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => Edit(item)" @onclick:stopPropagation="true">Edit</button><button class="um-btn um-btn-ghost um-btn-sm text-danger" @onclick='() => Confirm("models", item.ModelSetupCatalogId, item.DisplayName, item.RowVersion)' @onclick:stopPropagation="true">Delete</button></td></tr> }
+    }
+    else
+    {
+        @foreach (var item in Modules) { <tr @onclick="() => Edit(item)"><td><strong>@item.ModuleCode</strong><small>@item.FeatureCode</small></td><td>@item.DefaultModelName</td><td>@(item.FallbackModelName ?? "Not configured")</td><td>@item.MaximumOutputTokens.ToString("N0") tokens · @item.TimeoutSeconds s</td><td><span class="ms-status @(item.IsEnabled ? "enabled" : "")">@(item.IsEnabled ? "Enabled" : "Disabled")</span></td><td><button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => Edit(item)" @onclick:stopPropagation="true">Edit</button><button class="um-btn um-btn-ghost um-btn-sm text-danger" @onclick='() => Confirm("modules", item.ModuleModelSetupId, item.FeatureCode, item.RowVersion)' @onclick:stopPropagation="true">Delete</button></td></tr> }
+    }
+    </tbody></table>@if (_data is not null && (_modelsTab ? !Models.Any() : !Modules.Any())) { <div class="ms-empty"><i class="bi bi-search"></i><p>No matching records. Adjust the filter or add a configuration.</p></div> }</div>
+    <p class="ms-footnote">Models are configured Azure OpenAI deployments, not an advertised global model catalog. Feature defaults are synchronized with runtime routing. Credentials remain outside this page.</p>
+</div>
+@if (_showForm)
+{
+    <div class="ms-backdrop"><section class="ms-modal" role="dialog" aria-modal="true" aria-labelledby="ms-title">
+        <div class="um-modal-header"><i class="bi bi-cpu"></i><span id="ms-title">@(_editId.HasValue ? "Edit" : "Add") @(_modelsTab ? "model" : "module routing")</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="Close" disabled="@_busy"><i class="bi bi-x-lg"></i></button></div>
+        @if (_danger && _toast is not null) { <div class="alert alert-danger m-3" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_toast</div> }
+        @if (_modelsTab)
+        {
+            <EditForm Model="_model" OnValidSubmit="SaveAsync"><DataAnnotationsValidator /><div class="um-modal-body"><div class="um-form-grid">
+                <div><label>Azure OpenAI deployment</label><InputSelect class="form-select" @bind-Value="_model.ModelDeploymentId"><option value="@Guid.Empty">Select deployment</option>@foreach (var d in _data!.Deployments) { <option value="@d.ModelDeploymentId">@d.ModelCode · @d.DeploymentName</option> }</InputSelect><ValidationMessage For="() => _model.ModelDeploymentId" class="text-danger" /></div>
+                <div><label>Display name</label><InputText class="form-control" @bind-Value="_model.DisplayName" maxlength="200" /><ValidationMessage For="() => _model.DisplayName" class="text-danger" /></div>
+                <div><label>Description</label><InputTextArea class="form-control" @bind-Value="_model.Description" maxlength="2000" /><ValidationMessage For="() => _model.Description" class="text-danger" /></div>
+                <div><label><InputCheckbox @bind-Value="_model.IsActive" /> Enabled for selection</label></div>
+            </div></div><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="Close" disabled="@_busy">Cancel</button><button class="um-btn um-btn-primary" disabled="@_busy">Save model</button></div></EditForm>
+        }
+        else
+        {
+            <EditForm Model="_module" OnValidSubmit="SaveAsync"><DataAnnotationsValidator /><div class="um-modal-body"><div class="um-form-grid">
+                <div><label>Module / feature</label><InputSelect class="form-select" @bind-Value="_module.FeaturePolicyId" @bind-Value:after="FeatureChanged" disabled="@_editId.HasValue"><option value="@Guid.Empty">Select module feature</option>@foreach (var f in _data!.Features) { <option value="@f.FeaturePolicyId">@f.ModuleCode · @f.FeatureCode</option> }</InputSelect><ValidationMessage For="() => _module.FeaturePolicyId" class="text-danger" /></div>
+                <div><label>Default model</label><InputSelect class="form-select" @bind-Value="_module.DefaultModelId"><option value="@Guid.Empty">Select default model</option>@foreach (var m in _data!.Models.Where(x => x.IsActive)) { <option value="@m.ModelSetupCatalogId">@m.DisplayName</option> }</InputSelect><ValidationMessage For="() => _module.DefaultModelId" class="text-danger" /></div>
+                <div><label>Fallback model</label><InputSelect class="form-select" @bind-Value="_module.FallbackModelId"><option value="">No fallback</option>@foreach (var m in _data!.Models.Where(x => x.IsActive && x.ModelSetupCatalogId != _module.DefaultModelId)) { <option value="@m.ModelSetupCatalogId">@m.DisplayName</option> }</InputSelect><ValidationMessage For="() => _module.FallbackModelId" class="text-danger" /></div>
+                <div><label>Temperature</label><InputNumber class="form-control" @bind-Value="_module.Temperature" /><ValidationMessage For="() => _module.Temperature" class="text-danger" /></div>
+                <div><label>Maximum output tokens</label><InputNumber class="form-control" @bind-Value="_module.MaximumOutputTokens" /><ValidationMessage For="() => _module.MaximumOutputTokens" class="text-danger" /></div>
+                <div><label>Timeout (seconds)</label><InputNumber class="form-control" @bind-Value="_module.TimeoutSeconds" /><ValidationMessage For="() => _module.TimeoutSeconds" class="text-danger" /></div>
+                <div><label>Description</label><InputTextArea class="form-control" @bind-Value="_module.Description" maxlength="2000" /><ValidationMessage For="() => _module.Description" class="text-danger" /></div>
+                <div><label><InputCheckbox @bind-Value="_module.RequiresHumanReview" /> Require human review</label><label><InputCheckbox @bind-Value="_module.IsEnabled" /> Enable runtime routing</label></div>
+            </div></div><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="Close" disabled="@_busy">Cancel</button><button class="um-btn um-btn-primary" disabled="@_busy">Save routing</button></div></EditForm>
+        }
+    </section></div>
+}
+@if (_deleteId.HasValue)
+{
+    <div class="ms-backdrop"><section class="ms-modal um-confirm-dialog" role="dialog" aria-modal="true"><div class="um-modal-body"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-trash"></i></div><h3>Delete @_deleteName?</h3><p>@(_deleteKind == "modules" ? "This disables the feature runtime route. You can configure it again later." : "Assigned models cannot be deleted. Deployment resources in Azure are not deleted.")</p></div><div class="um-modal-footer"><button class="um-btn um-btn-ghost" @onclick="() => _deleteId = null" disabled="@_busy">Cancel</button><button class="um-btn um-btn-primary" @onclick="DeleteAsync" disabled="@_busy">Confirm delete</button></div></section></div>
+}
+@code {
+    private ModelSetupData? _data;
+    private bool _modelsTab, _busy, _showForm, _danger;
+    private string _search = "", _filter = "all";
+    private string? _loadError, _toast, _deleteName, _deleteKind;
+    private Guid? _editId, _deleteId;
+    private byte[] _deleteVersion = [];
+    private ModelSetupModelRequest _model = new();
+    private ModuleModelSetupRequest _module = new();
+    private IEnumerable<ModelSetupModel> Models => (_data?.Models ?? []).Where(x => (_filter == "all" || (_filter == "active" ? x.IsActive : !x.IsActive)) && $"{x.DisplayName} {x.ModelCode} {x.DeploymentName}".Contains(_search, StringComparison.OrdinalIgnoreCase));
+    private IEnumerable<ModuleModelSetup> Modules => (_data?.Modules ?? []).Where(x => (_filter == "all" || (_filter == "fallback" ? x.FallbackModelId.HasValue : _filter == "active" ? x.IsEnabled : !x.IsEnabled)) && $"{x.ModuleCode} {x.FeatureCode} {x.DefaultModelName}".Contains(_search, StringComparison.OrdinalIgnoreCase));
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync() { _busy = true; _loadError = null; try { _data = await Api.GetModelSetupAsync() ?? throw new InvalidOperationException("No model configuration was returned."); } catch (Exception ex) { _loadError = ex.Message; } finally { _busy = false; } }
+    private void SetTab(bool models, string filter) { _modelsTab = models; _filter = filter; }
+    private void Add() { if (_data is null) return; _editId = null; _model = new(); _module = new(); _showForm = true; }
+    private void Edit(ModelSetupModel m) { _editId = m.ModelSetupCatalogId; _model = new() { ModelDeploymentId = m.ModelDeploymentId, DisplayName = m.DisplayName, Description = m.Description, IsActive = m.IsActive, RowVersion = m.RowVersion }; _showForm = true; }
+    private void Edit(ModuleModelSetup m) { _editId = m.ModuleModelSetupId; _module = new() { FeaturePolicyId = m.FeaturePolicyId, DefaultModelId = m.DefaultModelId, FallbackModelId = m.FallbackModelId, Temperature = m.Temperature, MaximumOutputTokens = m.MaximumOutputTokens, TimeoutSeconds = m.TimeoutSeconds, RequiresHumanReview = m.RequiresHumanReview, IsEnabled = m.IsEnabled, Description = m.Description, RowVersion = m.RowVersion }; _showForm = true; }
+    private void FeatureChanged() { var f = _data?.Features.FirstOrDefault(x => x.FeaturePolicyId == _module.FeaturePolicyId); if (f is null) return; _module.DefaultModelId = _data!.Models.FirstOrDefault(x => x.ModelDeploymentId == f.PrimaryModelDeploymentId)?.ModelSetupCatalogId ?? Guid.Empty; _module.FallbackModelId = _data.Models.FirstOrDefault(x => x.ModelDeploymentId == f.FallbackModelDeploymentId)?.ModelSetupCatalogId; _module.Temperature = f.Temperature; _module.MaximumOutputTokens = f.MaximumOutputTokens; _module.TimeoutSeconds = f.TimeoutSeconds; _module.RequiresHumanReview = f.RequiresHumanReview; _module.IsEnabled = f.IsEnabled; }
+    private void Close() { if (!_busy) _showForm = false; }
+    private async Task SaveAsync() { _busy = true; try { if (_modelsTab) await Api.SaveSetupModelAsync(_editId, _model); else await Api.SaveSetupModuleAsync(_editId, _module); _showForm = false; _danger = false; _toast = "Model setup saved. Runtime routing is synchronized."; await LoadAsync(); } catch (Exception ex) { _danger = true; _toast = $"Save failed: {ex.Message}"; } finally { _busy = false; } }
+    private void Confirm(string kind, Guid id, string name, byte[] version) { _deleteKind = kind; _deleteId = id; _deleteName = name; _deleteVersion = version; }
+    private async Task DeleteAsync() { if (!_deleteId.HasValue) return; _busy = true; try { await Api.DeleteModelSetupAsync(_deleteKind!, _deleteId.Value, _deleteVersion); _deleteId = null; _danger = false; _toast = "Configuration deleted."; await LoadAsync(); } catch (Exception ex) { _danger = true; _toast = $"Delete failed: {ex.Message}"; } finally { _busy = false; } }
+}

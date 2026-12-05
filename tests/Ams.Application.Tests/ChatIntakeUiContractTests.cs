@@ -5,6 +5,55 @@ namespace Ams.Application.Tests;
 public sealed class ChatIntakeUiContractTests
 {
     private static string PagePath => Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..")), "src", "Ams.Web", "Components", "Pages", "ChatAiIntake.razor");
+    [Fact]
+    public void InlineEntry_OffersDraftOnlyAccountAndOpportunityReview()
+    {
+        var page = File.ReadAllText(PagePath);
+        Assert.Contains("id=\"cai-insured-name\"", page);
+        Assert.Contains("id=\"cai-account-email\"", page);
+        Assert.Contains("id=\"cai-opportunity-name\"", page);
+        Assert.Contains("No eligible opportunities", page);
+        Assert.Contains("InlineReview = _inline", page);
+        Assert.Contains("ResolvedInstructions = _resolvedInstructions.ToList()", page);
+        Assert.Contains("Nothing is created until final approval", page);
+    }
+    [Fact]
+    public void ModelSelection_LoadsDatabaseDefaultAndSendsDeploymentIdentity()
+    {
+        var page = File.ReadAllText(PagePath);
+        Assert.Contains("id=\"cai-model\"", page);
+        Assert.Contains("GetChatIntakeModelsAsync()", page);
+        Assert.Contains("Configured default:", page);
+        Assert.Contains("_models.FirstOrDefault(m => m.IsDefault)?.ModelDeploymentId", page);
+        Assert.Contains("new(_composer.Message, _draft.Version, _selectedModelId)", page);
+    }
+    [Fact]
+    public void NewContact_IsStructuredPreviewAndExplicitlyConfirmed()
+    {
+        var page = File.ReadAllText(PagePath);
+        Assert.Contains("aria-label=\"New contact preview\"", page);
+        Assert.Contains("created only with final submission approval", page);
+        Assert.Contains("Also create the account-linked contact:", page);
+        Assert.Contains("@approvedContact.FirstName @approvedContact.LastName", page);
+    }
+    [Fact]
+    public void RelatedRequests_AreSeparateFromNotesAndKnowledgeCannotAuthorize()
+    {
+        var page = File.ReadAllText(PagePath);
+        Assert.Contains("aria-label=\"Structured submission fields\"", page);
+        Assert.Contains("aria-label=\"Related submission requests\"", page);
+        Assert.Contains("structured changes, not notes", page);
+        Assert.Contains("Knowledge mapping advice · advisory only", page);
+        Assert.Contains("do not select operational records or authorize changes", page);
+    }
+    [Fact]
+    public void DocumentLinks_AreReviewedAndNeverMoveExistingLinks()
+    {
+        var page = File.ReadAllText(PagePath);
+        Assert.Contains("aria-label=\"Reviewed document links\"", page);
+        Assert.Contains("Existing record links will not be moved", page);
+        Assert.Contains("reviewed documents without moving existing links", page);
+    }
 
     [Fact]
     public void RecordChoices_AlignCheckboxesBesideLabelsAndClearConflictingSelections()
@@ -61,7 +110,14 @@ public sealed class ChatIntakeUiContractTests
         Assert.Contains("FocusDetailAsync(item.Prompt)", page);
         Assert.Contains("await _messageInput.FocusAsync()", page);
         Assert.Contains("Captured details are not approval", page);
-        Assert.Contains("if (_draft is null || _busy || !_draft.Resolution.CanCreate || DecisionsChanged) return;", page);
+        Assert.Contains("if (_draft is null || _busy || !_showConfirm || !_approvalAccepted || !_draft.Resolution.CanCreate || HasUnsavedChanges) return;", page);
+        Assert.Contains("_approvalAccepted = false;", page);
+        Assert.Contains("disabled=\"@(_busy || !_approvalAccepted)\"", page);
+        Assert.Contains("Reviewed document names", page);
+        Assert.Contains("Reviewed task details", page);
+        Assert.Contains("<NavigationLock ConfirmExternalNavigation=\"@HasUnsavedChanges\"", page);
+        Assert.Contains("cai-unsaved-title", page);
+        Assert.Contains("Your message has not been analyzed", page);
         Assert.Contains("aria-modal=\"true\"", page);
         Assert.Contains("StableRequestId(draft.ChatIntakeDraftId, draft.Version)", page);
         Assert.Contains("/submissions/{result.SubmissionId}", page);

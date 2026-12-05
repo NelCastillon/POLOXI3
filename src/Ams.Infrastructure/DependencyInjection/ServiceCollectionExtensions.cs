@@ -43,7 +43,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ISqlConnectionFactory, SqlConnectionFactory>();
         services.AddScoped<IPromotionTransaction, PromotionTransaction>();
         services.AddScoped<IChatIntakeRepository, ChatIntakeRepository>();
+        services.AddScoped<IAiModelSetupRepository, AiModelSetupRepository>();
         services.AddScoped<IChatIntakeService, ChatIntakeService>();
+        services.AddScoped<IChatIntakeKnowledgeAdvisor, ChatIntakeKnowledgeAdvisor>();
         services.AddTransient<DatabaseMigrator>();
         services.AddSingleton<TokenCredential>(_ => new DefaultAzureCredential());
         services.AddScoped<IAddressLocationRepository, AddressLocationRepository>();
@@ -567,6 +569,7 @@ public static class ServiceCollectionExtensions
 
         // ── Policy Config repositories & services ────────────────────
         services.AddScoped<ICoverageTypeRepository, CoverageTypeRepository>();
+        services.AddScoped<IIntakeCoverageCatalogRepository, IntakeCoverageCatalogRepository>();
         services.AddScoped<ICoverageTypeService, CoverageTypeService>();
         services.AddScoped<IPolicyCoverageRepository, PolicyCoverageRepository>();
         services.AddScoped<IPolicyCoverageService, PolicyCoverageService>();

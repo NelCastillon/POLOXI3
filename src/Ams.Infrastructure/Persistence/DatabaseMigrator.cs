@@ -418,6 +418,18 @@ public sealed partial class DatabaseMigrator
         new("0362_Account_Number_Configuration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0119_AccountNumberConfiguration.sql")),
         new("0363_Chat_AI_Submission_Intake", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0172_ChatAiSubmissionIntake.sql")),
         new("0364_Chat_Intake_Schema_Repair", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0173_ChatIntakeSchemaRepair.sql")),
+        new("0365_Chat_Intake_Prompt_Completion", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0174_ChatIntakePromptCompletion.sql")),
+        new("0366_Chat_Intake_Contact", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0175_ChatIntakeContact.sql")),
+        new("0367_Chat_Intake_Submission_Relationships", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0176_ChatIntakeSubmissionRelationships.sql")),
+        new("0368_Chat_Intake_Assignments_Tasks", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0177_ChatIntakeAssignmentsTasks.sql")),
+        new("0369_Chat_Intake_Document_Links", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0178_ChatIntakeDocumentLinks.sql")),
+        new("0370_AI_Model_Setup", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0179_AiModelSetup.sql")),
+        new("0371_Chat_Intake_Account_Opportunity_Review", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0180_ChatIntakeAccountOpportunityReview.sql")),
+        new("0372_Submission_Line_Coverage_Requirements", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0181_SubmissionLineCoverageRequirements.sql")),
+        new("0373_Chat_Intake_Coverage_Requirements", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0182_ChatIntakeCoverageRequirements.sql")),
+        new("0374_Submission_Coverage_Catalog", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0183_SubmissionCoverageCatalog.sql")),
+        new("0375_Chat_Intake_Configured_Coverages", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0184_ChatIntakeConfiguredCoverages.sql")),
+        new("0376_Commercial_Intake_Coverage_Mappings", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0185_CommercialIntakeCoverageMappings.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

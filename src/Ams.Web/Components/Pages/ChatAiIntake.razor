@@ -1,5 +1,6 @@
 @page "/submissions/chat-intake"
 @using System.ComponentModel.DataAnnotations
+@using Ams.Application.Common.Validation
 @using Ams.Application.Features.ChatIntake
 @using Microsoft.AspNetCore.Components.Forms
 @attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = Ams.Web.Security.DocumentIntakePolicies.Read)]
@@ -7,6 +8,7 @@
 @inject NavigationManager Nav
 
 <PageTitle>Chat AI Intake — AgencyBinder</PageTitle>
+<NavigationLock ConfirmExternalNavigation="@HasUnsavedChanges" OnBeforeInternalNavigation="BeforeNavigation" />
 <div class="cai-page">
     <header class="cai-command-header">
         <div class="cai-brand"><span class="cai-brand-icon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.7"><path d="M4 4h16v12H9l-5 4V4Z"/><path d="M8 8h8M8 12h5"/></svg></span><div><span class="cai-eyebrow">AGENCYBINDER INTELLIGENCE</span><h1>Chat AI Intake</h1><p>From a conversation to a considered submission. Resolve, review, then create.</p></div></div>
@@ -47,7 +49,16 @@
                 }
                 @if (_busy) { <div class="cai-working" role="status"><i class="bi bi-arrow-repeat um-spin" aria-hidden="true"></i> @_workingText</div> }
             </div>
-            <div class="cai-composer"><EditForm Model="_composer" OnValidSubmit="SendAsync"><DataAnnotationsValidator/><div class="cai-composer-heading"><label for="cai-message">Your instruction or source conversation</label><span><i class="bi bi-lock" aria-hidden="true"></i> Private draft</span></div><textarea id="cai-message" @ref="_messageInput" @bind="_composer.Message" @bind:event="oninput" rows="7" maxlength="16000" placeholder="Include the named insured, requested coverage, effective date with year, and risk state. You can also paste an email thread here." disabled="@(_busy || _draft?.SubmissionId is not null)" aria-describedby="cai-composer-help"></textarea><div class="cai-composer-footer"><small id="cai-composer-help">@_composer.Message.Length.ToString("N0") / 16,000 characters · Nothing is created when you analyze.</small><button type="submit" class="um-btn um-btn-primary" disabled="@(_busy || string.IsNullOrWhiteSpace(_composer.Message) || _draft?.SubmissionId is not null || string.IsNullOrEmpty(_inputKind))"><i class="bi bi-stars" aria-hidden="true"></i> @(_busy ? "Working…" : "Analyze request")</button></div></EditForm></div>
+            <div class="cai-composer"><EditForm Model="_composer" OnValidSubmit="SendAsync"><DataAnnotationsValidator/><div class="cai-composer-heading"><label for="cai-message">Your instruction or source conversation</label><span><i class="bi bi-lock" aria-hidden="true"></i> Private draft</span></div><textarea id="cai-message" @ref="_messageInput" @bind="_composer.Message" @bind:event="oninput" rows="7" maxlength="16000" placeholder="Include the named insured, requested coverage, effective date with year, and risk state. You can also paste an email thread here." disabled="@(_busy || _draft?.SubmissionId is not null)" aria-describedby="cai-composer-help"></textarea><div class="cai-composer-footer"><small id="cai-composer-help">@_composer.Message.Length.ToString("N0") / 16,000 characters · Nothing is created when you analyze.</small>
+                <div class="cai-model-picker">
+                    <label for="cai-model"><i class="bi bi-cpu" aria-hidden="true"></i> AI model</label>
+                    <select id="cai-model" @bind="_selectedModelId" disabled="@(_busy || _models.Count == 0 || _draft?.SubmissionId is not null)" aria-describedby="cai-model-help">
+                        @if (_models.Count == 0) { <option value="">No available models</option> }
+                        @foreach (var model in _models) { <option value="@model.ModelDeploymentId">@model.DisplayName@(model.IsDefault ? " · Default" : string.Empty)</option> }
+                    </select>
+                    <span id="cai-model-help">Configured default: @(_models.FirstOrDefault(m => m.IsDefault)?.DisplayName ?? "Unavailable")</span>
+                </div>
+                <button type="submit" class="um-btn um-btn-primary" disabled="@(_busy || !_selectedModelId.HasValue || string.IsNullOrWhiteSpace(_composer.Message) || _draft?.SubmissionId is not null || string.IsNullOrEmpty(_inputKind))"><i class="bi bi-stars" aria-hidden="true"></i> @(_busy ? "Working…" : "Analyze request")</button></div></EditForm></div>
         </section>
         <aside class="cai-preview" aria-label="Proposed submission preview">
             <div class="cai-panel-heading"><h2><i class="bi bi-file-earmark-check" aria-hidden="true"></i> Submission preview</h2><span>REVIEW FIRST</span></div>
@@ -66,43 +77,255 @@
                     <div class="cai-insured"><small>NAMED INSURED</small><h3>@(_draft.Facts.BusinessName ?? "Not resolved")</h3><p>@TransactionLabel · @(_draft.Facts.EffectiveDate?.ToString("MMM d, yyyy") ?? "Date needed")</p></div>
                     <dl class="cai-facts"><div><dt>Coverage</dt><dd>@string.Join(", ", _draft.Facts.LinesOfBusiness)</dd></div><div><dt>Risk state</dt><dd>@(_draft.Facts.State ?? "Needed")</dd></div><div><dt>Prior policy reference</dt><dd>@(_draft.Facts.PolicyNumber ?? "Not provided")</dd></div><div><dt>Estimated premium</dt><dd>@(_draft.Facts.EstimatedPremium?.ToString("C") ?? "Not provided")</dd></div></dl>
                     <fieldset disabled="@_busy" class="cai-decisions"><legend>Resolve record links</legend>
+                    <div class="cai-link-section" aria-label="Structured submission fields">
+                        <strong>Submission field plan</strong>
+                        <dl class="cai-facts"><div><dt>Priority</dt><dd>@(_draft.Facts.PriorityCode ?? "Configured default")</dd></div><div><dt>Expiration</dt><dd>@(_draft.Facts.ExpirationDate?.ToString("MMM d, yyyy") ?? "Configured term")</dd></div><div><dt>Rush</dt><dd>@(_draft.Facts.IsRush?.ToString() ?? "Not requested")</dd></div><div><dt>Description</dt><dd>@(_draft.Facts.Description ?? "Not provided")</dd></div></dl>
+                    </div>
+                    @if (_draft.Facts.CoverageRequirements.Count > 0)
+                    {
+                        <div class="cai-link-section" aria-label="Configured coverage review">
+                            <strong>Requested coverage types and fields</strong>
+                            @foreach (var coverage in _draft.Facts.CoverageRequirements)
+                            {
+                                var definition = _draft.Resolution.CoverageCatalog.FirstOrDefault(d => d.IntakeCoverageDefinitionId == coverage.IntakeCoverageDefinitionId);
+                                <details class="cai-evidence"><summary>@(definition?.CoverageName ?? "Coverage type needs clarification") · @coverage.LineOfBusiness</summary>
+                                    <dl class="cai-facts">
+                                        @if (coverage.OccurrenceLimit.HasValue) { <div><dt>Occurrence limit</dt><dd>@coverage.OccurrenceLimit.Value.ToString("N2")</dd></div> }
+                                        @if (coverage.AggregateLimit.HasValue) { <div><dt>Aggregate limit</dt><dd>@coverage.AggregateLimit.Value.ToString("N2")</dd></div> }
+                                        @foreach (var field in coverage.Fields)
+                                        {
+                                            var configured = definition?.Fields.FirstOrDefault(f => string.Equals(f.FieldCode, field.FieldCode, StringComparison.OrdinalIgnoreCase));
+                                            <div><dt>@(configured?.FieldLabel ?? field.FieldCode)</dt><dd>@(field.ValueText ?? field.ValueDecimal?.ToString("G29") ?? field.ValueBoolean?.ToString() ?? field.ValueDate?.ToString("yyyy-MM-dd")) @configured?.UnitOfMeasureCode</dd></div>
+                                        }
+                                    </dl><p>@coverage.CoveredOperations</p><blockquote>@coverage.SourceQuote</blockquote>
+                                </details>
+                            }
+                            <small>Correct coverage details in chat, then re-analyze. No quote or policy coverage is created.</small>
+                        </div>
+                    }
+                    @if (_draft.Facts.RelationshipRequests.Count > 0)
+                    {
+                        <div class="cai-pending" role="status">Additional linked actions still require their workflow handlers and block creation.</div>
+                    }
+                    @if (_draft.Facts.ProducerName is not null || _draft.Facts.CsrName is not null || _draft.Facts.FollowUpTasks.Count > 0)
+                    {
+                        <div class="cai-link-section" aria-label="Assignments and follow-up tasks">
+                            <strong>Assignments and follow-up tasks</strong>
+                            <dl class="cai-facts"><div><dt>Producer</dt><dd>@(_draft.Resolution.Producers.FirstOrDefault()?.Label ?? _draft.Facts.ProducerName ?? "Not requested")</dd></div><div><dt>CSR</dt><dd>@(_draft.Resolution.Csrs.FirstOrDefault()?.Label ?? _draft.Facts.CsrName ?? "Not requested")</dd></div></dl>
+                            @foreach (var task in _draft.Facts.FollowUpTasks)
+                            {
+                                <details class="cai-evidence"><summary>@task.Title · @task.PriorityCode</summary><p>@task.Description</p><p>Due: @(task.DueDate?.ToString("MMM d, yyyy") ?? "Not supplied") · Assignee: @(task.AssignedToUserId?.ToString() ?? "Unassigned")</p><blockquote>@task.SourceQuote</blockquote></details>
+                            }
+                            <small>Reviewed assignments and tasks are saved only with final submission approval.</small>
+                        </div>
+                    }
+                    @if (_draft.Facts.RelationshipRequests.Count > 0)
+                    {
+                        <div class="cai-link-section" aria-label="Related submission requests">
+                            <strong>Related record plan · @_draft.Facts.RelationshipRequests.Count requests</strong>
+                            <small>These requests are preserved as structured changes, not notes. Each requires a validated workflow handler before execution.</small>
+                            @foreach (var related in _draft.Facts.RelationshipRequests)
+                            {
+                                <details class="cai-evidence"><summary>@related.TableName · @related.Action</summary><p>@related.Instruction</p><dl class="cai-facts">@foreach (var value in related.Values ?? []) { <div><dt>@value.Key</dt><dd>@value.Value</dd></div> }</dl><blockquote>@related.SourceQuote</blockquote><small>Not executed by intake creation. See required next steps below.</small></details>
+                            }
+                        </div>
+                    }
+                    @if (_draft.Resolution.KnowledgeAdvice.Count > 0 || _draft.Resolution.KnowledgeWarning is not null)
+                    {
+                        <small>Knowledge evidence is optional and never grants record access.</small>
+                    }
+                    @if (_draft.Facts.DocumentIds.Count > 0)
+                    {
+                        <div class="cai-link-section" aria-label="Reviewed document links">
+                            <strong>Documents to attach</strong>
+                            @foreach (var document in _draft.Resolution.Documents) { <p>@document.Label · @document.Detail</p> }
+                            <small>Only your unlinked, clean-scanned tenant documents are eligible. Existing record links will not be moved. Attachments are saved only with final approval.</small>
+                        </div>
+                    }
+                    @if (_draft.Resolution.KnowledgeAdvice.Count > 0 || _draft.Resolution.KnowledgeWarning is not null)
+                    {
+                        <details class="cai-evidence"><summary>Knowledge mapping advice · advisory only</summary><p>Approved semantic mappings help explain terms. They do not select operational records or authorize changes.</p>@foreach (var advice in _draft.Resolution.KnowledgeAdvice) { <div><strong>@advice.Field</strong><p>@advice.PreferredLabel · @advice.ConceptCode · version @advice.Version</p></div> }@if (_draft.Resolution.KnowledgeWarning is not null) { <p>@_draft.Resolution.KnowledgeWarning</p> }</details>
+                    }
+                    @if (_draft.Facts.NewContact is { } contact)
+                    {
+                        <div class="cai-link-section" aria-label="New contact preview">
+                            <strong><i class="bi bi-person-plus" aria-hidden="true"></i> New account contact</strong>
+                            <dl class="cai-facts"><div><dt>First name</dt><dd>@(contact.FirstName ?? "Needs clarification")</dd></div><div><dt>Last name</dt><dd>@(contact.LastName ?? "Needs clarification")</dd></div><div><dt>Email</dt><dd>@(contact.Email ?? "Not provided")</dd></div><div><dt>Phone</dt><dd>@(contact.Phone ?? "Not provided")</dd></div><div><dt>Job title</dt><dd>@(contact.JobTitle ?? "Not provided")</dd></div><div><dt>Contact type</dt><dd>@(_draft.Resolution.ContactTypeName ?? "Configuration needed")</dd></div></dl>
+                            <small>This contact will be linked to the approved account and created only with final submission approval. Correct contact details in the conversation before approving.</small>
+                            <button type="button" class="um-btn um-btn-ghost" @onclick="CorrectContactAsync">Correct contact details</button>
+                        </div>
+                    }
                     <div class="cai-link-section">
+                        <strong><i class="bi bi-pencil-square" aria-hidden="true"></i> Account details / account lookup</strong>
+                        <small>Enter the exact insured name to refresh matching accounts. For a new account, these details are saved only with final submission approval.</small>
+                        <label for="cai-insured-name">Named insured / account name</label>
+                        <input id="cai-insured-name" class="form-control" @bind="_inline.BusinessName" maxlength="200" />
+                        <label for="cai-account-email">Account email</label>
+                        <input id="cai-account-email" type="email" class="form-control @(_emailError is not null ? "is-invalid" : null)" @bind="_inline.Email" @onblur="FormatEmail" maxlength="200" autocomplete="email" aria-invalid="@(_emailError is not null ? "true" : "false")" aria-describedby="cai-email-error" />
+                        <span id="cai-email-error" class="text-danger" role="status">@_emailError</span>
+                        <label for="cai-account-phone">Account phone</label>
+                        <input id="cai-account-phone" type="tel" class="form-control @(_phoneError is not null ? "is-invalid" : null)" @bind="_inline.Phone" @onblur="FormatPhone" maxlength="30" autocomplete="tel" aria-invalid="@(_phoneError is not null ? "true" : "false")" aria-describedby="cai-phone-error cai-phone-help" />
+                        <span id="cai-phone-error" class="text-danger" role="status">@_phoneError</span>
+                        <small id="cai-phone-help">Include the country code for international numbers. Extensions are supported.</small>
+                        <small>Existing account details will not be overwritten. Use Apply choices &amp; validate to search the entered insured name.</small>
                         <label for="cai-account">Verified account</label>
-                        <select id="cai-account" class="form-select" @bind="_accountId" @bind:after="AccountSelected"><option value="">Select an existing account</option>@foreach (var candidate in _draft.Resolution.Accounts) { <option value="@candidate.Id">@candidate.Label — @candidate.Detail</option> }</select>
+                        <select id="cai-account" class="form-select" @bind="_accountId" @bind:after="AccountSelected" disabled="@(_newAccount || _draft.Resolution.Accounts.Count == 0)"><option value="">@(_draft.Resolution.Accounts.Count == 0 ? "No matching accounts — review details above" : "Select an existing account")</option>@foreach (var candidate in _draft.Resolution.Accounts) { <option value="@candidate.Id">@candidate.Label — @candidate.Detail</option> }</select>
+                        @if (_draft.Resolution.Accounts.Count == 0) { <small>No matching account was found. Correct the name above and apply choices to search again, or explicitly choose new-account creation.</small> }
                         <div class="cai-checkbox-row"><input id="cai-new-account" type="checkbox" @bind="_newAccount" @bind:after="NewAccountChanged"/><label for="cai-new-account">Explicitly create a new account</label></div>
                     </div>
                     <div class="cai-link-section">
                         <label for="cai-opportunity">Eligible opportunity</label>
-                        <select id="cai-opportunity" class="form-select" @bind="_opportunityId" @bind:after="OpportunitySelected"><option value="">Select an eligible opportunity</option>@foreach (var candidate in _draft.Resolution.Opportunities) { <option value="@candidate.Id">@candidate.Label — @candidate.Detail</option> }</select>
+                        <select id="cai-opportunity" class="form-select" @bind="_opportunityId" @bind:after="OpportunitySelected" disabled="@(_newOpportunity || _draft.Resolution.Opportunities.Count == 0)"><option value="">@(_draft.Resolution.Opportunities.Count == 0 ? "No eligible opportunities" : "Select an eligible opportunity")</option>@foreach (var candidate in _draft.Resolution.Opportunities) { <option value="@candidate.Id">@candidate.Label — @candidate.Detail</option> }</select>
+                        @if (_draft.Resolution.Opportunities.Count == 0) { <small>Apply the account choice first. Existing opportunities must belong to that account and match the requested coverage and effective date. A new account needs a new opportunity.</small> }
                         <div class="cai-checkbox-row"><input id="cai-new-opportunity" type="checkbox" @bind="_newOpportunity" @bind:after="NewOpportunityChanged"/><label for="cai-new-opportunity">Create a new opportunity</label></div>
+                        @if (_newOpportunity)
+                        {
+                            <label for="cai-opportunity-name">New opportunity name (optional)</label>
+                            <input id="cai-opportunity-name" class="form-control" @bind="_inline.OpportunityName" maxlength="200" />
+                            <small>Leave blank to use the insured and coverage name. Coverage, effective date and estimated premium come from the reviewed submission above. Nothing is created until final approval.</small>
+                        }
                     </div>
+                    @if (_draft.Facts.UnresolvedInstructions.Count > 0)
+                    {
+                        <div class="cai-link-section" aria-label="Review unresolved instructions"><strong>Confirm instructions handled by your choices</strong><small>Check only instructions fully addressed by the reviewed details and account/opportunity choices. Other eligibility checks remain required.</small>
+                            @foreach (var instruction in _draft.Facts.UnresolvedInstructions)
+                            {
+                                <label class="cai-checkbox-row"><input type="checkbox" checked="@_resolvedInstructions.Contains(instruction)" @onchange="e => ResolveInstruction(instruction, e.Value is true)"/><span>@instruction</span></label>
+                            }
+                        </div>
+                    }
+                    @if (_reviewErrors.Count > 0) { <ul class="text-danger" role="alert">@foreach (var error in _reviewErrors) { <li>@error</li> }</ul> }
                     @if (_draft.Resolution.Policies.Count > 0) { <div class="cai-link-section"><label for="cai-policy">Verified prior policy</label><select id="cai-policy" class="form-select" @bind="_policyId"><option value="">Select a policy if applicable</option>@foreach (var candidate in _draft.Resolution.Policies) { <option value="@candidate.Id">@candidate.Label — @candidate.Detail</option> }</select></div> }
                     @if (_draft.Resolution.Duplicates.Count > 0) { <div class="cai-duplicates"><strong>Potential duplicates</strong>@foreach (var candidate in _draft.Resolution.Duplicates) { <a href="@($"/submissions/{candidate.Id}")" target="_blank" rel="noopener">@candidate.Label — @candidate.Detail <i class="bi bi-box-arrow-up-right" aria-hidden="true"></i></a> }<label class="cai-check"><input type="checkbox" @bind="_separate"/> I intend a separate submission</label></div> }
                     <div class="cai-decision-footer"><small>Record choices are checked again before creation.</small><button class="um-btn um-btn-primary" @onclick="SaveDecisionsAsync" disabled="@(!DecisionsChanged)" type="button"><i class="bi bi-check2-circle" aria-hidden="true"></i> Apply choices &amp; validate</button></div></fieldset>
                     @if (DecisionsChanged) { <div class="cai-pending" role="status"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> Unsaved record choices. Apply decisions to refresh eligibility before approval.</div> }
                     @if (!string.IsNullOrWhiteSpace(_draft.Resolution.AmbiguityExplanation)) { <details class="cai-evidence"><summary>POLOXI ambiguity evidence</summary><p>@_draft.Resolution.AmbiguityExplanation</p></details> }
-                    <div class="cai-readiness @(_draft.Resolution.CanCreate ? "is-ready" : null)"><strong>@(_draft.Resolution.CanCreate ? "Ready for your approval" : "Needs clarification")</strong>@foreach (var blocker in _draft.Resolution.Blockers) { <p>@blocker</p> }</div>
+                    <div class="cai-readiness @(_draft.Resolution.CanCreate ? "is-ready" : null)"><strong>@(_draft.Resolution.CanCreate ? "Ready for your approval" : "Next steps before creation")</strong>@if (!_draft.Resolution.CanCreate) { <ol>@foreach (var blocker in _draft.Resolution.Blockers) { <li>@blocker</li> }</ol> } else { <p>Review the insured, coverage and record choices, then approve the plan.</p> }</div>
+                    @if (!string.IsNullOrWhiteSpace(_composer.Message)) { <div class="cai-pending" role="status">Your message has not been analyzed. Analyze it or clear it before approving this preview.</div> }
                     @if (_draft.Facts.Provenance.Count > 0) { <details class="cai-evidence"><summary>Field evidence · @_draft.Facts.Provenance.Count sources</summary>@foreach (var source in _draft.Facts.Provenance) { <div><strong>@source.Field</strong><blockquote>@source.SourceQuote</blockquote><small>@source.Speaker @source.SourceDate</small></div> }</details> }
-                    <button type="button" class="um-btn um-btn-primary cai-create" @onclick="() => _showConfirm = true" disabled="@(_busy || !_draft.Resolution.CanCreate || DecisionsChanged)"><i class="bi bi-check2-shield" aria-hidden="true"></i> Review and create submission</button><small class="cai-muted">Creates internal records only. Carrier communication follows the existing approval workflow.</small>
+                    <button type="button" class="um-btn um-btn-primary cai-create" @onclick="OpenApproval" disabled="@(_busy || !_draft.Resolution.CanCreate || HasUnsavedChanges)"><i class="bi bi-check2-shield" aria-hidden="true"></i> Review and create submission</button><small class="cai-muted">Creates internal records only. Carrier communication follows the existing approval workflow.</small>
                 </div>
             }
         </aside>
     </div>
 </div>
+@if (_pendingChange is not null)
+{
+    <div class="cai-backdrop"><section class="cai-dialog" role="dialog" aria-modal="true" aria-labelledby="cai-unsaved-title"><div class="um-modal-header"><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span id="cai-unsaved-title">Keep your unsaved work?</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _pendingChange = null" aria-label="Close"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div><div class="um-modal-body"><div class="um-form-grid"><p>Your unsent message or record choices have not been saved. Continuing will discard those changes; your saved conversation remains available.</p></div></div><div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _pendingChange = null">Keep editing</button><button type="button" class="um-btn um-btn-primary" @onclick="DiscardAndContinueAsync">Discard changes &amp; continue</button></div></section></div>
+}
 @if (_showConfirm && _draft is not null)
 {
-    <div class="cai-backdrop"><section class="cai-dialog" role="dialog" aria-modal="true" aria-labelledby="cai-confirm-title"><div class="um-modal-header"><i class="bi bi-send-check" aria-hidden="true"></i><span id="cai-confirm-title">Approve this submission plan</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _showConfirm = false" disabled="@_busy" aria-label="Close"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div><div class="um-modal-body"><div class="um-form-grid"><p>Create the reviewed submission for <strong>@_draft.Facts.BusinessName</strong>, effective <strong>@_draft.Facts.EffectiveDate?.ToString("MMM d, yyyy")</strong>?</p><p>@(_draft.Resolution.CreateNewAccount ? "Create a new account." : "Reuse the selected account.") @(_draft.Resolution.CreateNewOpportunity ? "Create a new opportunity." : "Reuse the selected eligible opportunity.")</p><p>No carrier emails or portal submissions are sent by this action.</p></div></div><div class="um-modal-footer"><button class="um-btn um-btn-ghost" @onclick="() => _showConfirm = false" disabled="@_busy">Cancel</button><button class="um-btn um-btn-primary" @onclick="CreateAsync" disabled="@_busy">@(_busy ? "Creating…" : "Create submission")</button></div></section></div>
+    <div class="cai-backdrop"><section class="cai-dialog cai-approval" role="dialog" aria-modal="true" aria-labelledby="cai-confirm-title" aria-describedby="cai-approval-notice">
+        <div class="um-modal-header"><i class="bi bi-send-check" aria-hidden="true"></i><span id="cai-confirm-title">Approve this submission plan</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _showConfirm = false" disabled="@_busy" aria-label="Close"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+        <div class="cai-approval-viewport"><div class="um-modal-body">
+            <div class="cai-approval-summary">
+                <span class="cai-approval-emblem"><i class="bi bi-file-earmark-check" aria-hidden="true"></i></span>
+                <div><span class="cai-approval-eyebrow">REVIEWED SUBMISSION</span><h3>@_draft.Facts.BusinessName</h3><div class="cai-approval-meta"><span><i class="bi bi-calendar-check" aria-hidden="true"></i> Effective @_draft.Facts.EffectiveDate?.ToString("MMM d, yyyy")</span><span><i class="bi bi-layers" aria-hidden="true"></i> @string.Join(", ", _draft.Resolution.CanonicalLobNames)</span></div></div>
+            </div>
+            <div class="cai-approval-section-title">Your approved plan will include</div>
+            <dl class="cai-approval-details">
+                <div><dt>Transaction</dt><dd>@TransactionLabel</dd></div>
+                <div><dt>Risk state</dt><dd>@_draft.Facts.State</dd></div>
+                <div><dt>Expiration date</dt><dd>@(_draft.Facts.ExpirationDate?.ToString("MMM d, yyyy") ?? "Configured submission term")</dd></div>
+                <div><dt>Estimated premium</dt><dd>@(_draft.Facts.EstimatedPremium?.ToString("N2") ?? "Not provided")</dd></div>
+                <div><dt>Priority</dt><dd>@(_draft.Facts.PriorityCode ?? "Configured default")</dd></div>
+                <div><dt>Rush request</dt><dd>@(_draft.Facts.IsRush == true ? "Yes" : "No")</dd></div>
+                <div><dt>Account email</dt><dd>@(_draft.Facts.Email ?? "Not provided")</dd></div>
+                <div><dt>Account phone</dt><dd>@(_draft.Facts.Phone ?? "Not provided")</dd></div>
+                @if (_draft.Resolution.PolicyId.HasValue) { <div><dt>Prior policy</dt><dd>@_draft.Resolution.VerifiedPolicyNumber</dd></div> }
+                <div><dt>Draft version</dt><dd>@_draft.Version</dd></div>
+            </dl>
+            @if (!string.IsNullOrWhiteSpace(_draft.Facts.Description)) { <div class="cai-approval-text"><strong>Description</strong><p>@_draft.Facts.Description</p></div> }
+            @if (_draft.Facts.CoverageRequirements.Count > 0)
+            {
+                <section class="cai-approval-text" aria-labelledby="cai-approval-coverage-title">
+                    <strong id="cai-approval-coverage-title">Requested coverage</strong>
+                    <p>These requirements will be saved against the submission lines. They are not quoted or bound coverage.</p>
+                    @foreach (var coverage in _draft.Facts.CoverageRequirements)
+                    {
+                        var definition = _draft.Resolution.CoverageCatalog.FirstOrDefault(d => d.IntakeCoverageDefinitionId == coverage.IntakeCoverageDefinitionId);
+                        <strong>@(definition?.CoverageName ?? "Coverage type needs clarification") · @coverage.LineOfBusiness</strong>
+                        <dl class="cai-approval-details">
+                            @if (coverage.OccurrenceLimit.HasValue) { <div><dt>Each occurrence limit</dt><dd>@coverage.OccurrenceLimit.Value.ToString("N2")</dd></div> }
+                            @if (coverage.AggregateLimit.HasValue) { <div><dt>Aggregate limit</dt><dd>@coverage.AggregateLimit.Value.ToString("N2")</dd></div> }
+                            @if (coverage.Sublimit.HasValue) { <div><dt>Sublimit</dt><dd>@coverage.Sublimit.Value.ToString("N2")</dd></div> }
+                            @if (coverage.Deductible.HasValue) { <div><dt>Deductible</dt><dd>@coverage.Deductible.Value.ToString("N2")</dd></div> }
+                            @if (coverage.Retention.HasValue) { <div><dt>Retention</dt><dd>@coverage.Retention.Value.ToString("N2")</dd></div> }
+                            @foreach (var field in coverage.Fields)
+                            {
+                                var configured = definition?.Fields.FirstOrDefault(f => string.Equals(f.FieldCode, field.FieldCode, StringComparison.OrdinalIgnoreCase));
+                                <div><dt>@(configured?.FieldLabel ?? field.FieldCode)</dt><dd>@(field.ValueText ?? field.ValueDecimal?.ToString("G29") ?? field.ValueBoolean?.ToString() ?? field.ValueDate?.ToString("yyyy-MM-dd")) @configured?.UnitOfMeasureCode</dd></div>
+                            }
+                        </dl>
+                        @if (!string.IsNullOrWhiteSpace(coverage.CoveredOperations)) { <p><strong>Requested operations</strong><br/>@coverage.CoveredOperations</p> }
+                        @if (!string.IsNullOrWhiteSpace(coverage.FormsAndEndorsements)) { <p><strong>Forms and endorsements</strong><br/>@coverage.FormsAndEndorsements</p> }
+                        @if (!string.IsNullOrWhiteSpace(coverage.Exclusions)) { <p><strong>Exclusions</strong><br/>@coverage.Exclusions</p> }
+                        @if (!string.IsNullOrWhiteSpace(coverage.Conditions)) { <p><strong>Conditions</strong><br/>@coverage.Conditions</p> }
+                        @if (!string.IsNullOrWhiteSpace(coverage.SourceQuote)) { <p><strong>Source text</strong><br/>@coverage.SourceQuote</p> }
+                    }
+                </section>
+            }
+            @if (!string.IsNullOrWhiteSpace(_draft.Facts.Notes)) { <div class="cai-approval-text"><strong>Notes</strong><p>@_draft.Facts.Notes</p></div> }
+            <div class="cai-approval-records">
+                <div class="cai-approval-record"><i class="bi bi-building" aria-hidden="true"></i><div><strong>Account</strong><p>@(_draft.Resolution.CreateNewAccount ? "Create a new account." : "Reuse the selected account.")</p></div><span class="cai-approval-badge">@(_draft.Resolution.CreateNewAccount ? "NEW" : "EXISTING")</span></div>
+                <div class="cai-approval-record"><i class="bi bi-bullseye" aria-hidden="true"></i><div><strong>Opportunity</strong><p>@(_draft.Resolution.CreateNewOpportunity ? "Create a new opportunity." : "Reuse the selected eligible opportunity.")</p>@if (_draft.Resolution.CreateNewOpportunity && !string.IsNullOrWhiteSpace(_draft.Facts.OpportunityName)) { <small>@_draft.Facts.OpportunityName</small> }</div><span class="cai-approval-badge">@(_draft.Resolution.CreateNewOpportunity ? "NEW" : "EXISTING")</span></div>
+            @if (_draft.Facts.NewContact is { } approvedContact)
+            {
+                <div class="cai-approval-record"><i class="bi bi-person-plus" aria-hidden="true"></i><div><strong>Contact</strong><p>Also create the account-linked contact: <strong>@approvedContact.FirstName @approvedContact.LastName</strong>.</p></div><span class="cai-approval-badge">NEW</span></div>
+            }
+            @if (_draft.Facts.DocumentIds.Count > 0) { <div class="cai-approval-record"><i class="bi bi-paperclip" aria-hidden="true"></i><div><strong>Documents</strong><p>Also attach <strong>@_draft.Resolution.Documents.Count</strong> reviewed documents without moving existing links.</p></div></div> }
+            @if (_draft.Facts.ProducerName is not null) { <div class="cai-approval-record"><i class="bi bi-person-badge" aria-hidden="true"></i><div><strong>Producer assignment</strong><p>Assign producer: <strong>@_draft.Facts.ProducerName</strong>.</p></div></div> }
+            @if (_draft.Facts.CsrName is not null) { <div class="cai-approval-record"><i class="bi bi-headset" aria-hidden="true"></i><div><strong>CSR assignment</strong><p>Assign CSR: <strong>@_draft.Facts.CsrName</strong>.</p></div></div> }
+            @if (_draft.Facts.FollowUpTasks.Count > 0) { <div class="cai-approval-record"><i class="bi bi-list-check" aria-hidden="true"></i><div><strong>Follow-up tasks</strong><p>Also create <strong>@_draft.Facts.FollowUpTasks.Count</strong> reviewed follow-up tasks.</p></div></div> }
+            </div>
+            <dl class="cai-approval-details">
+                <div><dt>Account identity</dt><dd>@(_draft.Resolution.CreateNewAccount ? _draft.Facts.BusinessName : _draft.Resolution.Accounts.FirstOrDefault(a => a.Id == _draft.Resolution.AccountId)?.Label)</dd></div>
+                <div><dt>Opportunity identity</dt><dd>@(_draft.Resolution.CreateNewOpportunity ? _draft.Facts.OpportunityName ?? $"{_draft.Facts.BusinessName} - {_draft.Resolution.CanonicalLobNames.FirstOrDefault()}" : _draft.Resolution.Opportunities.FirstOrDefault(o => o.Id == _draft.Resolution.OpportunityId)?.Label)</dd></div>
+                @if (_draft.Facts.NewContact is { } contactDetails)
+                {
+                    <div><dt>Contact email</dt><dd>@(contactDetails.Email ?? "Not provided")</dd></div><div><dt>Contact phone</dt><dd>@(contactDetails.Phone ?? "Not provided")</dd></div><div><dt>Contact job title</dt><dd>@(contactDetails.JobTitle ?? "Not provided")</dd></div><div><dt>Contact type</dt><dd>@_draft.Resolution.ContactTypeName</dd></div>
+                }
+            </dl>
+            @if (_draft.Resolution.Documents.Count > 0) { <div class="cai-approval-text"><strong>Reviewed document names</strong><ul>@foreach (var document in _draft.Resolution.Documents) { <li>@document.Label <small>@document.Detail</small></li> }</ul></div> }
+            @if (_draft.Facts.FollowUpTasks.Count > 0) { <div class="cai-approval-text"><strong>Reviewed task details</strong><ul>@foreach (var task in _draft.Facts.FollowUpTasks) { <li><strong>@task.Title</strong><p>@task.Description</p><small>Priority: @task.PriorityCode · Due: @(task.DueDate?.ToString("MMM d, yyyy") ?? "Not specified") · Assignee: @(task.AssignedToUserId?.ToString() ?? "Unassigned")</small></li> }</ul></div> }
+            <div class="cai-approval-notice" id="cai-approval-notice"><i class="bi bi-shield-check" aria-hidden="true"></i><div><strong>Internal creation only</strong><p>No carrier emails or portal submissions are sent by this action.</p></div></div>
+            @if (_error is not null) { <div class="alert alert-danger" role="alert">@_error</div> }
+        </div></div>
+        <div class="um-modal-footer cai-approval-footer">
+            <div class="cai-approval-authorization"><strong>Approval required</strong><div class="cai-approval-consent"><input id="cai-approval-checkbox" type="checkbox" @bind="_approvalAccepted" disabled="@_busy"/><label for="cai-approval-checkbox">I reviewed these details and authorize creation of this submission and the new records listed above.</label></div></div>
+            <div class="cai-approval-actions"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _showConfirm = false" disabled="@_busy">Cancel</button><button type="button" class="um-btn um-btn-primary" @onclick="CreateAsync" disabled="@(_busy || !_approvalAccepted)"><i class="@(_busy ? "bi bi-arrow-repeat um-spin" : "bi bi-check2-circle")" aria-hidden="true"></i> @(_busy ? "Creating…" : "Create submission")</button></div>
+        </div>
+    </section></div>
 }
 @code {
+    private Task CorrectContactAsync() => FocusDetailAsync("Correct the new contact details: ");
     [SupplyParameterFromQuery(Name = "accountId")] public Guid? AccountId { get; set; }
     [SupplyParameterFromQuery(Name = "opportunityId")] public Guid? OpportunityId { get; set; }
     [SupplyParameterFromQuery(Name = "draftId")] public Guid? DraftId { get; set; }
     private List<ChatIntakeOption> _options = [];
+    private List<ChatIntakeModelOption> _models = [];
+    private Guid? _selectedModelId;
     private List<ChatIntakeDraft> _history = [];
     private ChatIntakeDraft? _draft;
+    private ChatIntakeInlineReview _inline = new();
+    private string? _emailError, _phoneError;
+    private void FormatEmail() { _inline.Email = ContactValueFormatter.Email(_inline.Email); _emailError = ValidateContactField(nameof(ChatIntakeInlineReview.Email), _inline.Email); }
+    private void FormatPhone() { _inline.Phone = ContactValueFormatter.Phone(_inline.Phone); _phoneError = ValidateContactField(nameof(ChatIntakeInlineReview.Phone), _inline.Phone); }
+    private string? ValidateContactField(string field, object? value)
+    {
+        var errors = new List<ValidationResult>();
+        Validator.TryValidateProperty(value, new ValidationContext(_inline) { MemberName = field }, errors);
+        return errors.FirstOrDefault()?.ErrorMessage;
+    }
+    private readonly HashSet<string> _resolvedInstructions = new(StringComparer.Ordinal);
+    private List<string> _reviewErrors = [];
+    private void ResolveInstruction(string instruction, bool resolved) { if (resolved) _resolvedInstructions.Add(instruction); else _resolvedInstructions.Remove(instruction); }
+    private bool InlineChanged => _draft is not null && (_inline.BusinessName != (_draft.Facts.BusinessName ?? string.Empty) || _inline.Email != _draft.Facts.Email || _inline.Phone != _draft.Facts.Phone || _inline.OpportunityName != _draft.Facts.OpportunityName || _resolvedInstructions.Count > 0);
     private readonly Composer _composer = new();
     private string _inputKind = string.Empty;
     private bool _busy, _showConfirm, _newAccount, _newOpportunity, _separate;
+    private bool _approvalAccepted;
+    private void OpenApproval() { if (_busy || _draft is null || !_draft.Resolution.CanCreate || HasUnsavedChanges) return; _approvalAccepted = false; _error = null; _showConfirm = true; }
     private string? _loadError, _error;
     private string _workingText = string.Empty;
     private Guid? _accountId, _opportunityId, _policyId;
@@ -121,6 +344,22 @@
     private void NewOpportunityChanged() { if (_newOpportunity) _opportunityId = null; }
     private Guid _creationRequestId = Guid.NewGuid();
     private ElementReference _messageInput;
+    private Func<Task>? _pendingChange;
+    private bool _allowNavigation;
+    private bool HasUnsavedChanges => !_allowNavigation && (!string.IsNullOrWhiteSpace(_composer.Message) || DecisionsChanged);
+    private void BeforeNavigation(Microsoft.AspNetCore.Components.Routing.LocationChangingContext context)
+    {
+        if (!HasUnsavedChanges && !_busy) return;
+        context.PreventNavigation();
+        if (_busy) return;
+        _pendingChange = () => { _allowNavigation = true; Nav.NavigateTo(context.TargetLocation); return Task.CompletedTask; };
+    }
+    private async Task DiscardAndContinueAsync()
+    {
+        var action = _pendingChange;
+        _pendingChange = null;
+        if (action is not null) await action();
+    }
     private IReadOnlyList<(string Label, bool Captured, string Prompt)> Essentials =>
     [
         ("Named insured", !string.IsNullOrWhiteSpace(_draft?.Facts.BusinessName), "The named insured is "),
@@ -136,43 +375,61 @@
         await _messageInput.FocusAsync();
     }
     private string TransactionLabel => _options.FirstOrDefault(o => o.OptionGroup == "TransactionType" && o.OptionCode == _draft?.Facts.TransactionTypeCode)?.DisplayName ?? "Transaction needed";
-    private bool DecisionsChanged => _draft is not null && (_accountId != _draft.Resolution.AccountId || _opportunityId != _draft.Resolution.OpportunityId || _policyId != _draft.Resolution.PolicyId || _newAccount != _draft.Resolution.CreateNewAccount || _newOpportunity != _draft.Resolution.CreateNewOpportunity || _separate != _draft.Resolution.SeparateSubmission);
+    private bool DecisionsChanged => InlineChanged || _draft is not null && (_accountId != _draft.Resolution.AccountId || _opportunityId != _draft.Resolution.OpportunityId || _policyId != _draft.Resolution.PolicyId || _newAccount != _draft.Resolution.CreateNewAccount || _newOpportunity != _draft.Resolution.CreateNewOpportunity || _separate != _draft.Resolution.SeparateSubmission);
     protected override Task OnInitializedAsync() => LoadAsync();
     private async Task LoadAsync()
     {
         if (_busy) return;
+        if (HasUnsavedChanges) { _pendingChange = async () => { _composer.Message = string.Empty; if (_draft is not null) SetDraft(_draft); await LoadAsync(); }; return; }
         _busy = true;
         _workingText = "Loading your secure workspace…";
         _loadError = null;
-        try { _options = await Api.GetChatIntakeOptionsAsync(); _history = await Api.GetChatIntakesAsync(); if (_draft is not null) SetDraft(await Api.GetChatIntakeAsync(_draft.ChatIntakeDraftId)); else if (DraftId.HasValue) SetDraft(await Api.GetChatIntakeAsync(DraftId.Value)); if (string.IsNullOrEmpty(_inputKind)) _inputKind = _options.FirstOrDefault(o => o.OptionGroup == "InputKind")?.OptionCode ?? string.Empty; }
+        try { _options = await Api.GetChatIntakeOptionsAsync(); _models = await Api.GetChatIntakeModelsAsync(); if (!_models.Any(m => m.ModelDeploymentId == _selectedModelId)) _selectedModelId = _models.FirstOrDefault(m => m.IsDefault)?.ModelDeploymentId; _history = await Api.GetChatIntakesAsync(); if (_draft is not null) SetDraft(await Api.GetChatIntakeAsync(_draft.ChatIntakeDraftId)); else if (DraftId.HasValue) SetDraft(await Api.GetChatIntakeAsync(DraftId.Value)); if (string.IsNullOrEmpty(_inputKind)) _inputKind = _options.FirstOrDefault(o => o.OptionGroup == "InputKind")?.OptionCode ?? string.Empty; }
         catch (Exception ex) { _loadError = $"Load failed: {ex.Message}"; }
         finally { _busy = false; }
     }
-    private void NewChat() { _draft = null; _composer.Message = string.Empty; _error = null; _creationRequestId = Guid.NewGuid(); }
-    private async Task OpenAsync(Guid id) { if (_busy) return; _busy = true; _workingText = "Opening saved conversation…"; try { SetDraft(await Api.GetChatIntakeAsync(id)); _composer.Message = string.Empty; _error = null; } catch (Exception ex) { _error = $"Load failed: {ex.Message}"; } finally { _busy = false; } }
-    private void SetDraft(ChatIntakeDraft draft) { _draft = draft; _inputKind = draft.InputKind; _accountId = draft.Resolution.AccountId; _opportunityId = draft.Resolution.OpportunityId; _policyId = draft.Resolution.PolicyId; _newAccount = draft.Resolution.CreateNewAccount; _newOpportunity = draft.Resolution.CreateNewOpportunity; _separate = draft.Resolution.SeparateSubmission; _creationRequestId = draft.CreationRequestId ?? StableRequestId(draft.ChatIntakeDraftId, draft.Version); }
+    private void NewChat()
+    {
+        if (_busy) return;
+        if (HasUnsavedChanges) { _pendingChange = () => { ResetChat(); return Task.CompletedTask; }; return; }
+        ResetChat();
+    }
+    private void ResetChat() { _draft = null; _composer.Message = string.Empty; _error = null; _showConfirm = false; _accountId = _opportunityId = _policyId = null; _newAccount = _newOpportunity = _separate = false; AccountId = OpportunityId = DraftId = null; _creationRequestId = Guid.NewGuid(); }
+    private Task OpenAsync(Guid id)
+    {
+        if (_busy) return Task.CompletedTask;
+        if (HasUnsavedChanges) { _pendingChange = () => OpenSavedAsync(id); return Task.CompletedTask; }
+        return OpenSavedAsync(id);
+    }
+    private async Task OpenSavedAsync(Guid id) { _busy = true; _workingText = "Opening saved conversation…"; try { SetDraft(await Api.GetChatIntakeAsync(id)); _composer.Message = string.Empty; _error = null; } catch (Exception ex) { _error = $"Load failed: {ex.Message}"; } finally { _busy = false; } }
+    private void SetDraft(ChatIntakeDraft draft) { _draft = draft; _inline = new() { BusinessName = draft.Facts.BusinessName ?? string.Empty, Email = draft.Facts.Email, Phone = draft.Facts.Phone, OpportunityName = draft.Facts.OpportunityName }; _resolvedInstructions.Clear(); _reviewErrors.Clear(); _inputKind = draft.InputKind; _accountId = draft.Resolution.AccountId; _opportunityId = draft.Resolution.OpportunityId; _policyId = draft.Resolution.PolicyId; _newAccount = draft.Resolution.CreateNewAccount; _newOpportunity = draft.Resolution.CreateNewOpportunity; _separate = draft.Resolution.SeparateSubmission; _creationRequestId = draft.CreationRequestId ?? StableRequestId(draft.ChatIntakeDraftId, draft.Version); }
     private static Guid StableRequestId(Guid id, int version) { var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{id:D}:{version}")); return new Guid(bytes.AsSpan(0, 16)); }
     private async Task SendAsync()
     {
-        if (_busy || _composer.Message.Trim().Length < 2) return;
+        if (_busy || !_selectedModelId.HasValue || _composer.Message.Trim().Length < 2) return;
         _busy = true; _error = null; _workingText = "Analyzing evidence and resolving verified records…";
-        try { _draft ??= await Api.StartChatIntakeAsync(new(_inputKind, AccountId, OpportunityId)); SetDraft(await Api.AnalyzeChatIntakeAsync(_draft.ChatIntakeDraftId, new(_composer.Message, _draft.Version))); _composer.Message = string.Empty; _history = await Api.GetChatIntakesAsync(); }
+        try { _draft ??= await Api.StartChatIntakeAsync(new(_inputKind, AccountId, OpportunityId)); SetDraft(await Api.AnalyzeChatIntakeAsync(_draft.ChatIntakeDraftId, new(_composer.Message, _draft.Version, _selectedModelId))); _composer.Message = string.Empty; _history = await Api.GetChatIntakesAsync(); }
         catch (Exception ex) { _error = $"Analysis failed: {ex.Message}"; }
         finally { _busy = false; }
     }
     private async Task SaveDecisionsAsync()
     {
         if (_draft is null || _busy) return;
+        var validation = new List<ValidationResult>();
+        FormatEmail();
+        FormatPhone();
+        _reviewErrors.Clear();
+        if (!Validator.TryValidateObject(_inline, new ValidationContext(_inline), validation, true)) { _reviewErrors = validation.Select(v => v.ErrorMessage ?? "Invalid review details.").ToList(); return; }
         _busy = true; _error = null; _workingText = "Revalidating your selected records…";
-        try { SetDraft(await Api.UpdateChatIntakeAsync(_draft.ChatIntakeDraftId, new(_accountId, _opportunityId, _policyId, _newAccount, _newOpportunity, _separate, _draft.Version))); }
+        try { SetDraft(await Api.UpdateChatIntakeAsync(_draft.ChatIntakeDraftId, new ChatIntakeDecisions(_accountId, _opportunityId, _policyId, _newAccount, _newOpportunity, _separate, _draft.Version) { InlineReview = _inline, ResolvedInstructions = _resolvedInstructions.ToList() })); }
         catch (Exception ex) { _error = $"Update failed: {ex.Message}"; }
         finally { _busy = false; }
     }
     private async Task CreateAsync()
     {
-        if (_draft is null || _busy || !_draft.Resolution.CanCreate || DecisionsChanged) return;
+        if (_draft is null || _busy || !_showConfirm || !_approvalAccepted || !_draft.Resolution.CanCreate || HasUnsavedChanges) return;
         _busy = true; _error = null; _workingText = "Creating your approved records atomically…";
-        try { var result = await Api.CreateChatIntakeSubmissionAsync(_draft.ChatIntakeDraftId, new(_draft.Version, _creationRequestId)); Nav.NavigateTo($"/submissions/{result.SubmissionId}"); }
+        try { var result = await Api.CreateChatIntakeSubmissionAsync(_draft.ChatIntakeDraftId, new(_draft.Version, _creationRequestId)); _allowNavigation = true; _busy = false; Nav.NavigateTo($"/submissions/{result.SubmissionId}"); }
         catch (Exception ex) { _error = $"Create failed: {ex.Message}"; _showConfirm = false; }
         finally { _busy = false; }
     }

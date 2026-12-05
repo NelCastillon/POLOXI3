@@ -1,4 +1,6 @@
 using System.Net;
+using System.ComponentModel.DataAnnotations;
+using Ams.Infrastructure.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 
@@ -29,6 +31,16 @@ public sealed class ExceptionHandlingMiddleware
         {
             _logger.LogWarning(ex, "Business rule validation failed.");
             await WriteProblemAsync(context, HttpStatusCode.Conflict, "Business rule validation failed", ex.Message);
+        }
+        catch (AiSafetyViolationException ex)
+        {
+            _logger.LogWarning(ex, "AI safety validation failed.");
+            await WriteProblemAsync(context, HttpStatusCode.UnprocessableEntity, "AI safety validation failed", ex.Message);
+        }
+        catch (ValidationException ex)
+        {
+            _logger.LogWarning(ex, "Request validation failed.");
+            await WriteProblemAsync(context, HttpStatusCode.BadRequest, "Request validation failed", ex.Message);
         }
         catch (ArgumentException ex)
         {

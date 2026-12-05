@@ -40,6 +40,8 @@ public sealed class SubmissionActivityDto
 
 public sealed class SubmissionLineDto
 {
+    public SubmissionCoverageRequirementDto? CoverageRequirement { get; set; }
+    public List<SubmissionCoverageRequirementDto> CoverageRequirements { get; set; } = [];
     public Guid SubmissionLineId { get; set; }
     public Guid TenantId { get; set; }
     public Guid SubmissionId { get; set; }

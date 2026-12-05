@@ -12,6 +12,162 @@ public sealed class DocumentIntakeSqlIntegrationTests
 {
     [SqlIntegrationFact]
     [Trait("Category", "SqlIntegration")]
+    public async Task ChatDocumentLinks_EnforceOwnershipCleanScanAndRollback()
+    {
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = RequiredConnectionString() }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var repository = new ChatIntakeRepository(factory);
+        using var probe = await factory.CreateOpenConnectionAsync();
+        var parent = await probe.QueryFirstAsync<(Guid TenantId, Guid SubmissionId)>("SELECT TOP(1) TenantId,SubmissionId FROM Submissions.Submission WHERE IsDeleted=0 ORDER BY CreatedDateUtc;");
+        var id = Guid.NewGuid();
+        var actor = await probe.QueryFirstAsync<Guid>("SELECT TOP(1) UserId FROM IAM.[User] WHERE TenantId=@TenantId AND IsDeleted=0;", new { parent.TenantId });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync(parent.TenantId, Guid.NewGuid(), async () =>
+        {
+            using var c = await factory.CreateOpenConnectionAsync();
+            Assert.Equal(1, await c.ExecuteAsync(@"INSERT DMS.Document(DocumentId,TenantId,DocumentTypeCode,FileName,StoragePath,VersionNumber,StatusCode,CreatedDateUtc,CreatedByUserId,IsDeleted)
+SELECT TOP(1) @id,TenantId,DocumentTypeCode,FileName,StoragePath,VersionNumber,StatusCode,SYSUTCDATETIME(),@actor,0 FROM DMS.Document WHERE TenantId=@TenantId AND IsDeleted=0;", new { id, actor, parent.TenantId }));
+            var draft = new Ams.Application.Features.ChatIntake.ChatIntakeDraft { TenantId = parent.TenantId, OwnerUserId = actor, Facts = new() { DocumentIds = [id] } };
+            var blocked = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.Empty(blocked.Documents);
+            await c.ExecuteAsync(@"INSERT DMS.IntakeMalwareScan(TenantId,DocumentId,StoragePath,ProviderCode,StatusCode,ScanCompletedDateUtc)
+SELECT TenantId,DocumentId,StoragePath,N'TEST',N'CLEAN',SYSUTCDATETIME() FROM DMS.Document WHERE DocumentId=@id;", new { id });
+            var clean = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.Single(clean.Documents);
+            draft.OwnerUserId = Guid.NewGuid();
+            Assert.Empty((await repository.ResolveAsync(draft, null, CancellationToken.None)).Documents);
+            draft.OwnerUserId = actor;
+            draft.TenantId = Guid.NewGuid();
+            Assert.Empty((await repository.ResolveAsync(draft, null, CancellationToken.None)).Documents);
+            draft.TenantId = parent.TenantId;
+            await repository.LinkDocumentsAsync(draft, parent.SubmissionId, CancellationToken.None);
+            Assert.Equal(parent.SubmissionId, await c.ExecuteScalarAsync<Guid>("SELECT EntityId FROM DMS.Document WHERE DocumentId=@id;", new { id }));
+            Assert.Empty((await repository.ResolveAsync(draft, null, CancellationToken.None)).Documents);
+            await Assert.ThrowsAsync<SqlException>(() => repository.LinkDocumentsAsync(draft, parent.SubmissionId, CancellationToken.None));
+            return await Task.FromException<bool>(new InvalidOperationException("Rollback document test"));
+        }, CancellationToken.None));
+        Assert.Equal(0, await probe.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM DMS.Document WHERE DocumentId=@id;", new { id }));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task ChatFollowUpTask_UsesExistingWriterAndRollsBack()
+    {
+        SqlMapper.AddTypeHandler(new Ams.Infrastructure.Persistence.TypeHandlers.DateOnlyTypeHandler());
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = RequiredConnectionString() }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        using var connection = await factory.CreateOpenConnectionAsync();
+        var parent = await connection.QueryFirstAsync<(Guid TenantId, Guid SubmissionId)>("SELECT TOP(1) TenantId,SubmissionId FROM Submissions.Submission WHERE IsDeleted=0 ORDER BY CreatedDateUtc;");
+        var priority = await connection.QueryFirstAsync<string>("SELECT TOP(1) PriorityCode FROM Master.TaskPriority ORDER BY SortOrder;");
+        Guid taskId = Guid.Empty;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync(parent.TenantId, Guid.NewGuid(), async () =>
+        {
+            taskId = await new SubmissionRepository(factory).CreateFollowUpTaskAsync(parent.SubmissionId,
+                new Ams.Application.Features.Submissions.CreateSubmissionFollowUpTaskRequest(parent.TenantId, "Chat rollback test", null, priority, null, null, null));
+            var task = await new Ams.Infrastructure.Persistence.Repositories.TaskItemRepository(factory).GetByIdAsync(taskId);
+            Assert.NotNull(task);
+            Assert.Equal(parent.SubmissionId, task.RelatedEntityId);
+            Assert.Equal(parent.TenantId, task.TenantId);
+            return await Task.FromException<bool>(new InvalidOperationException("Rollback follow-up test"));
+        }, CancellationToken.None));
+        Assert.NotEqual(Guid.Empty, taskId);
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM OPS.TaskItem WHERE TaskItemId=@taskId;", new { taskId }));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task ChatRelationships_AreDatabaseGroundedAndCannotBypassHandlers()
+    {
+        var factory = new TestConnectionFactory(RequiredConnectionString());
+        var repository = new ChatIntakeRepository(factory);
+        var schema = await repository.GetSubmissionSchemaAsync(CancellationToken.None);
+        Assert.Contains(schema, field => field.TableName == "Submissions.Submission" && field.ColumnName == "Description" && field.MaxLength == 4000);
+        Assert.Contains(schema, field => field.TableName == "Submissions.QuoteRequest" && field.ColumnName == "SubmissionId");
+        Assert.Contains(schema, field => string.Equals(field.TableName, "OPS.TaskItem", StringComparison.OrdinalIgnoreCase) && field.ColumnName == "RelatedEntityId");
+        using var connection = await factory.CreateOpenConnectionAsync();
+        var tenantId = await connection.QueryFirstAsync<Guid>("SELECT TOP(1) TenantId FROM Client.Account WHERE IsDeleted=0;");
+        var draft = new Ams.Application.Features.ChatIntake.ChatIntakeDraft
+        {
+            TenantId = tenantId,
+            Facts = new()
+            {
+                PriorityCode = Guid.NewGuid().ToString("N"), EffectiveDate = DateTime.UtcNow.Date,
+                ExpirationDate = DateTime.UtcNow.Date.AddDays(-1),
+                RelationshipRequests = [new() { TableName = "Submissions.QuoteRequest", Action = "create", Instruction = "Request pricing", SourceQuote = "Request pricing", Values = new() { ["NotAColumn"] = "test" } }]
+            }
+        };
+        var resolution = await repository.ResolveAsync(draft, null, CancellationToken.None);
+        Assert.False(resolution.CanCreate);
+        Assert.Contains(resolution.Blockers, message => message.Contains("authorized workflow handler"));
+        Assert.Contains(resolution.Blockers, message => message.Contains("not a verified database field"));
+        Assert.Contains(resolution.Blockers, message => message.Contains("expiration must be after"));
+        Assert.Contains(resolution.Blockers, message => message.Contains("active configured submission priority"));
+        Assert.Null(draft.Facts.Notes);
+        var prompt = await repository.GetPromptAsync(Guid.NewGuid(), CancellationToken.None);
+        using var output = JsonDocument.Parse(prompt.OutputSchemaJson);
+        Assert.True(output.RootElement.GetProperty("properties").TryGetProperty("relationshipRequests", out _));
+        Assert.True(output.RootElement.GetProperty("properties").TryGetProperty("followUpTasks", out _));
+        draft.Facts.ProducerName = Guid.NewGuid().ToString("N");
+        draft.Facts.CsrName = Guid.NewGuid().ToString("N");
+        draft.Facts.FollowUpTasks = [new() { Title = "Test follow-up", SourceQuote = "Create test follow-up", PriorityCode = Guid.NewGuid().ToString("N"), AssignedToUserId = Guid.NewGuid() }];
+        var invalid = await repository.ResolveAsync(draft, null, CancellationToken.None);
+        Assert.Contains(invalid.Blockers, message => message.Contains("Clarify the Producer"));
+        Assert.Contains(invalid.Blockers, message => message.Contains("Clarify the CSR"));
+        Assert.Contains(invalid.Blockers, message => message.Contains("configured task priority"));
+        Assert.Contains(invalid.Blockers, message => message.Contains("assignee is not an active tenant user"));
+        draft.Facts.FollowUpTasks[0].PriorityCode = await connection.QueryFirstAsync<string>("SELECT TOP(1) PriorityCode FROM Master.TaskPriority ORDER BY SortOrder;");
+        draft.Facts.FollowUpTasks[0].AssignedToUserId = null;
+        var validTask = await repository.ResolveAsync(draft, null, CancellationToken.None);
+        Assert.DoesNotContain(validTask.Blockers, message => message.StartsWith("Follow-up task"));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task ChatContact_UsesConfiguredDefaultsDetectsDuplicatesAndRollsBack()
+    {
+        var factory = new Ams.Infrastructure.Persistence.ConnectionFactory.SqlConnectionFactory(
+            Microsoft.Extensions.Options.Options.Create(new Ams.Infrastructure.Configuration.SqlOptions { ConnectionString = RequiredConnectionString() }));
+        var runner = new Ams.Infrastructure.Persistence.ConnectionFactory.PromotionTransaction(factory);
+        var repository = new ChatIntakeRepository(factory);
+        using var connection = await factory.CreateOpenConnectionAsync();
+        var account = await connection.QueryFirstAsync<(Guid TenantId, Guid AccountId, string AccountName)>("SELECT TOP(1) TenantId,AccountId,AccountName FROM Client.Account WHERE IsDeleted=0 ORDER BY CreatedDateUtc;");
+        var draft = new Ams.Application.Features.ChatIntake.ChatIntakeDraft
+        {
+            TenantId = account.TenantId, ContextAccountId = account.AccountId,
+            Facts = new() { BusinessName = account.AccountName, NewContact = new() { FirstName = "ContactTest", LastName = Guid.NewGuid().ToString("N") } }
+        };
+        Guid contactId = Guid.Empty;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ExecuteAsync(account.TenantId, Guid.NewGuid(), async () =>
+        {
+            await repository.AcquireCreationLockAsync(account.TenantId, CancellationToken.None);
+            var preview = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.NotNull(preview.ContactTypeCode);
+            Assert.True(preview.ContactStatusCodeId > 0);
+            Assert.DoesNotContain(preview.Blockers, message => message.StartsWith("New contact:") || message.Contains("matching contact"));
+            var writer = new ContactRepository(factory);
+            var request = new Ams.Application.Features.Contacts.CreateContactRequest
+            {
+                TenantId = account.TenantId, AccountId = account.AccountId,
+                FirstName = draft.Facts.NewContact.FirstName!, LastName = draft.Facts.NewContact.LastName!,
+                ContactTypeCode = preview.ContactTypeCode!, StatusCode = preview.ContactStatusCode!, StatusCodeId = preview.ContactStatusCodeId!.Value
+            };
+            contactId = await writer.CreateAsync(request);
+            var duplicate = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.Contains(duplicate.Blockers, message => message.Contains("matching contact name or email"));
+            request.TenantId = Guid.NewGuid();
+            await Assert.ThrowsAsync<SqlException>(() => writer.CreateAsync(request));
+            return await Task.FromException<bool>(new InvalidOperationException("Rollback contact test"));
+        }, CancellationToken.None));
+        Assert.NotEqual(Guid.Empty, contactId);
+        Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Client.Contact WHERE ContactId=@contactId;", new { contactId }));
+        var prompt = await repository.GetPromptAsync(account.TenantId, CancellationToken.None);
+        using var schema = JsonDocument.Parse(prompt.OutputSchemaJson);
+        Assert.True(schema.RootElement.GetProperty("properties").TryGetProperty("newContact", out _));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
     public async Task ChatPrompt_RepairIsValidIdempotentAndLoadable()
     {
         var factory = new TestConnectionFactory(RequiredConnectionString());
@@ -121,11 +277,28 @@ public sealed class DocumentIntakeSqlIntegrationTests
             var selected = await repository.ResolveAsync(draft,
                 new(account.AccountId, null, null, false, true, false, 0), CancellationToken.None);
             Assert.Equal(account.AccountId, selected.AccountId);
+            draft.Facts.AccountNumber = await connection.QuerySingleAsync<string>("SELECT AccountNumber FROM Client.Account WHERE TenantId=@TenantId AND AccountId=@AccountId;", new { account.TenantId, account.AccountId });
+            draft.ContextAccountId = null;
+            draft.Resolution = new();
+            var numbered = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.Equal(account.AccountId, numbered.AccountId);
+            Assert.Single(numbered.CanonicalLobNames);
+            var lobCode = await connection.QueryFirstAsync<string>("SELECT LobCode FROM Agency.LineOfBusiness WHERE TenantId=@TenantId AND LobName=@lob AND IsActive=1 AND IsDeleted=0;", new { account.TenantId, lob });
+            draft.Facts.LinesOfBusiness.Add(lobCode);
+            var canonical = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.Single(canonical.LobIds);
+            Assert.Single(canonical.CanonicalLobNames);
+            draft.Facts.BusinessName = "Mismatch regression insured";
+            var conflict = await repository.ResolveAsync(draft, null, CancellationToken.None);
+            Assert.False(conflict.CanCreate);
+            Assert.Contains(conflict.Blockers, blocker => blocker.Contains("account number and named insured", StringComparison.OrdinalIgnoreCase));
+            draft.Facts.BusinessName = account.AccountName;
             draft.Resolution = selected;
             await repository.SaveAsync(draft, 0, "Regression evidence", "Review required", CancellationToken.None);
             var saved = await repository.GetAsync(account.TenantId, userId, id, CancellationToken.None);
             Assert.Equal(1, saved!.Version);
             Assert.Equal(2, saved.Messages.Count);
+            Assert.Null(saved.ContextAccountId);
             await Assert.ThrowsAsync<SqlException>(() => repository.SaveAsync(draft, 0, "Stale", "Must not persist", CancellationToken.None));
             saved = await repository.GetAsync(account.TenantId, userId, id, CancellationToken.None);
             Assert.Equal(1, saved!.Version);
