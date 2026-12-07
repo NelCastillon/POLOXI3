@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Microsoft.AspNetCore.Authorization.Authorize(Policy = "PlatformAdmin")]
 [Route("api/[controller]")]
 public sealed class TenantsController : ControllerBase
 {

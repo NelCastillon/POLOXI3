@@ -103,8 +103,7 @@ public sealed class PolicyBindController : ControllerBase
         return User.HasClaim("permission", permission)
             || User.HasClaim("permission", "NAV_ALL")
             || User.IsInRole("SYSTEM_ADMIN")
-            || User.IsInRole("TENANT_ADMIN")
-            || User.Identity?.AuthenticationType == "Development";
+            || User.IsInRole("TENANT_ADMIN");
     }
 
     private Guid? GetUserId()

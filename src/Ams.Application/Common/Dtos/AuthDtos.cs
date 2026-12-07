@@ -83,6 +83,8 @@ public sealed class TwoFactorSmsMessage
 
 public sealed class AuthenticatedUserDto
 {
+    public string? AccessToken { get; set; }
+    public DateTimeOffset? AccessTokenExpiresUtc { get; set; }
     public Guid UserId { get; set; }
     public Guid TenantId { get; set; }
     public string TenantCode { get; set; } = string.Empty;

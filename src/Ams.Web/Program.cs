@@ -81,8 +81,8 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.LoginPath = "/login";
         options.LogoutPath = "/auth/sign-out";
         options.AccessDeniedPath = "/login";
-        options.SlidingExpiration = true;
-        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = false;
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(30);
     });
 builder.Services.AddAuthorization(options =>
 {
@@ -131,15 +131,26 @@ builder.Services.AddScoped<CurrentUserContext>();
 builder.Services.AddTransient<LeadScoringRealtimeClient>();
 
 builder.Services.AddHttpContextAccessor();
-builder.Services.AddTransient<ActingUserHeaderHandler>();
-
-builder.Services.AddHttpClient<ApiClient>(client =>
+builder.Services.AddHttpClient("AmsApi", client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["Api:BaseUrl"] ?? "https://localhost:7051/");
     // Long-running intelligence searches (POLOXI Wide progressive disambiguation) can exceed the
     // 100-second HttpClient default; the pipeline governs its own budgets via AI.FeaturePolicy.
     client.Timeout = TimeSpan.FromSeconds(300);
-}).AddHttpMessageHandler<ActingUserHeaderHandler>();
+});
+builder.Services.AddScoped<ApiClient>(services =>
+{
+    var handler = new ApiCredentialHandler(services.GetRequiredService<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>(), services.GetRequiredService<IHttpContextAccessor>())
+    {
+        InnerHandler = services.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("AmsApi")
+    };
+    var client = new HttpClient(handler)
+    {
+        BaseAddress = new Uri(builder.Configuration["Api:BaseUrl"] ?? "https://localhost:7051/"),
+        Timeout = TimeSpan.FromSeconds(300)
+    };
+    return new ApiClient(client);
+});
 
 var app = builder.Build();
 
@@ -175,21 +186,15 @@ app.MapPost("/auth/sign-in", async (
         return Results.Redirect(loginRedirect("Enter your organization, email, and password.", form));
     }
 
-    PagedResult<TenantDto>? tenantResult;
+    TenantDto? tenant;
     try
     {
-        tenantResult = await apiClient.SearchTenantsAsync(tenantText, 1, 25, cancellationToken);
+        tenant = await apiClient.ResolveLoginOrganizationAsync(tenantText, cancellationToken);
     }
     catch (HttpRequestException ex)
     {
         return Results.Redirect(loginRedirect($"The AMS API could not be reached or returned an error: {ex.Message}", form));
     }
-
-    var tenant = tenantResult?.Items.FirstOrDefault(t =>
-        string.Equals(t.TenantCode, tenantText, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(t.TenantName, tenantText, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(t.PrimaryDomain, tenantText, StringComparison.OrdinalIgnoreCase))
-        ?? tenantResult?.Items.FirstOrDefault();
 
     if (tenant is null || !tenant.IsActive || !string.Equals(tenant.StatusCode, "Active", StringComparison.OrdinalIgnoreCase))
     {
@@ -222,7 +227,7 @@ app.MapPost("/auth/sign-in", async (
         return Results.Redirect(twoFactorUrl);
     }
 
-    if (loginResult.User is null)
+    if (loginResult.User is null || loginResult.User.TenantId!=tenant.TenantId || string.IsNullOrWhiteSpace(loginResult.User.AccessToken))
     {
         return Results.Redirect(loginRedirect("The credentials provided could not be verified.", form));
     }
@@ -272,21 +277,11 @@ app.MapPost("/auth/2fa/verify", async (
         return Results.Redirect(verifyRedirect("The SMS verification code could not be verified.", form));
     }
 
-    PagedResult<TenantDto>? tenantResult;
-    try
-    {
-        tenantResult = await apiClient.SearchTenantsAsync(user.TenantId.ToString(), 1, 1, cancellationToken);
-    }
-    catch (HttpRequestException ex)
-    {
-        return Results.Redirect(verifyRedirect($"The AMS API could not load the tenant context: {ex.Message}", form));
-    }
-
-    var tenant = tenantResult?.Items.FirstOrDefault(t => t.TenantId == user.TenantId);
-    if (tenant is null)
+    if (user.TenantId!=form.TenantId || string.IsNullOrWhiteSpace(user.AccessToken))
     {
         return Results.Redirect(verifyRedirect("The organization context could not be loaded.", form));
     }
+    var tenant=new TenantDto { TenantId=user.TenantId,TenantCode=user.TenantCode,TenantName=user.TenantName,IsActive=true,StatusCode="Active" };
 
     await SignInAuthenticatedUserAsync(httpContext, user, tenant, form.RememberMe);
 
@@ -301,6 +296,8 @@ app.MapPost("/auth/2fa/verify", async (
 
 static async Task SignInAuthenticatedUserAsync(HttpContext httpContext, AuthenticatedUserDto user, TenantDto tenant, bool rememberMe)
 {
+    if(user.TenantId!=tenant.TenantId || string.IsNullOrWhiteSpace(user.AccessToken) || user.AccessTokenExpiresUtc is null || user.AccessTokenExpiresUtc<=DateTimeOffset.UtcNow)
+        throw new InvalidOperationException("Authenticated organization or API credential is invalid.");
     var claims = new List<Claim>
     {
         new(ClaimTypes.NameIdentifier, user.UserId.ToString()),
@@ -312,7 +309,8 @@ static async Task SignInAuthenticatedUserAsync(HttpContext httpContext, Authenti
         new("tenant_code", tenant.TenantCode),
         new("tenant_name", tenant.TenantName),
         new("user_name", user.UserName),
-        new("mfa_enabled", user.MfaEnabled.ToString())
+        new("mfa_enabled", user.MfaEnabled.ToString()),
+        new("ams_api_access_token",user.AccessToken)
     };
 
     foreach (var role in user.RoleCodes)
@@ -330,8 +328,8 @@ static async Task SignInAuthenticatedUserAsync(HttpContext httpContext, Authenti
     var properties = new AuthenticationProperties
     {
         IsPersistent = rememberMe,
-        ExpiresUtc = DateTimeOffset.UtcNow.Add(rememberMe ? TimeSpan.FromDays(14) : TimeSpan.FromHours(8)),
-        AllowRefresh = true
+        ExpiresUtc = user.AccessTokenExpiresUtc,
+        AllowRefresh = false
     };
 
     await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal, properties);

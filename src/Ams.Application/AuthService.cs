@@ -135,7 +135,11 @@ public sealed class AuthService : IAuthService
             return null;
         }
 
-        await _repository.ConsumeTwoFactorChallengeAsync(challenge.ChallengeId, cancellationToken);
+        if (!await _repository.ConsumeTwoFactorChallengeAsync(request.TenantId, challenge.ChallengeId, challenge.UserId, cancellationToken))
+        {
+            await _repository.RecordLoginAttemptAsync(request.TenantId, challenge.UserId, challenge.UserName, ipAddress, userAgent, false, "TwoFactorChallengeUnavailable", cancellationToken);
+            return null;
+        }
         await _repository.RecordLoginSuccessAsync(challenge.UserId, cancellationToken);
         await _repository.RecordLoginAttemptAsync(challenge.TenantId, challenge.UserId, challenge.UserName, ipAddress, userAgent, true, null, cancellationToken);
 

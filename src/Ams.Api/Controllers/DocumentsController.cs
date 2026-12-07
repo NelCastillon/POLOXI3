@@ -326,8 +326,7 @@ public sealed class DocumentsController : ControllerBase
                 || User.HasClaim("permission", "POLICY_VIEW")
                 || User.HasClaim("permission", "NAV_ALL")
                 || User.IsInRole("SYSTEM_ADMIN")
-                || User.IsInRole("TENANT_ADMIN")
-                || User.Identity?.AuthenticationType == "Development");
+                || User.IsInRole("TENANT_ADMIN"));
 }
 
 public sealed class UploadDocumentForm

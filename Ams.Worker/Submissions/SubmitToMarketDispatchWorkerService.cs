@@ -126,6 +126,7 @@ END;
           AND LOWER(COALESCE(setting.SettingValue, setting.DefaultValue, N'true')) IN (N'false', N'0', N'no', N'off')
     ) disabled
     WHERE d.IsDeleted = 0
+      AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = d.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
       AND d.DispatchStatusCode IN (N'Pending', N'Failed')
       AND d.AttemptCount < d.MaxAttemptCount
       AND d.NextAttemptDateUtc <= SYSUTCDATETIME()

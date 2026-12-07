@@ -40,7 +40,7 @@ public static class AuthenticatedRequestContext
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        if (user.Identity?.AuthenticationType == "Development" || user.IsInRole("SYSTEM_ADMIN") || user.IsInRole("TENANT_ADMIN"))
+        if (user.IsInRole("SYSTEM_ADMIN") || user.IsInRole("TENANT_ADMIN"))
             permissions.Add("NAV_ALL");
 
         return permissions;
@@ -77,8 +77,7 @@ public static class AuthenticatedRequestContext
     }
 
     private static bool HasAnyPermission(ClaimsPrincipal user, params string[] permissions)
-        => user.Identity?.AuthenticationType == "Development"
-            || user.HasClaim("permission", "NAV_ALL")
+        => user.HasClaim("permission", "NAV_ALL")
             || user.IsInRole("SYSTEM_ADMIN")
             || user.IsInRole("TENANT_ADMIN")
             || permissions.Any(permission => user.HasClaim("permission", permission));

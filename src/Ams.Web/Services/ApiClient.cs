@@ -65,7 +65,7 @@ using Ams.Application.Features.Workbench;
 
 namespace Ams.Web.Services;
 
-public sealed partial class ApiClient
+public sealed partial class ApiClient : IDisposable
 {
     private readonly HttpClient _httpClient;
 
@@ -73,6 +73,7 @@ public sealed partial class ApiClient
     {
         _httpClient = httpClient;
     }
+    public void Dispose() => _httpClient.Dispose();
 
     // -- Automation Scheduler ---------------------------------
     public Task<AutomationSchedulerDashboardDto?> GetAutomationSchedulerDashboardAsync(Guid tenantId, CancellationToken cancellationToken = default)
@@ -612,8 +613,19 @@ public sealed partial class ApiClient
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task<TenantDto?> ResolveLoginOrganizationAsync(string organization, CancellationToken cancellationToken = default)
+    {
+        var response=await _httpClient.PostAsJsonAsync("api/auth/organization",new { Organization=organization },cancellationToken);
+        if(response.StatusCode==HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        var tenant=await response.Content.ReadFromJsonAsync<TenantDto>(cancellationToken:cancellationToken);
+        if(tenant is not null) { tenant.IsActive=true; tenant.StatusCode="Active"; }
+        return tenant;
+    }
+
     public async Task<LoginValidationResultDto?> ValidateLoginAsync(Guid tenantId, string userNameOrEmail, string password, CancellationToken cancellationToken = default)
     {
+        PrepareAuthenticationClientContext();
         var response = await _httpClient.PostAsJsonAsync("api/auth/validate", new { TenantId = tenantId, UserNameOrEmail = userNameOrEmail, Password = password }, cancellationToken);
 
         if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -627,6 +639,7 @@ public sealed partial class ApiClient
 
     public async Task<AuthenticatedUserDto?> VerifyTwoFactorAsync(VerifyTwoFactorRequest request, CancellationToken cancellationToken = default)
     {
+        PrepareAuthenticationClientContext();
         var response = await _httpClient.PostAsJsonAsync("api/auth/2fa/verify", request, cancellationToken);
 
         if (response.StatusCode == HttpStatusCode.Unauthorized)
@@ -636,6 +649,11 @@ public sealed partial class ApiClient
 
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<AuthenticatedUserDto>(cancellationToken: cancellationToken);
+    }
+
+    private void PrepareAuthenticationClientContext()
+    {
+        _httpClient.DefaultRequestHeaders.Authorization = null;
     }
 
     public async Task<Guid> RegisterLoginUserAsync(RegisterLoginUserRequest request, CancellationToken cancellationToken = default)

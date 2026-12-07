@@ -5,6 +5,80 @@ namespace Ams.Application.Tests;
 public sealed class DocumentIntakeCenterUiContractTests
 {
     [Fact]
+    public void ProcessingProgressUsesPersistedScheduledWorkNotSimulatedPercentages()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var page = File.ReadAllText(Path.Combine(root, "src", "Ams.Web", "Components", "Pages", "DocumentIntake", "DocumentIntakeDetail.razor"));
+        Assert.Contains("<progress class=\"di-work-progress\" max=\"@_detail.WorkItems.Count\" value=\"@CompletedWorkCount\"", page);
+        Assert.Contains("_detail.WorkItems.GroupBy(x => x.WorkTypeCode)", page);
+        Assert.Contains("stage.Select(x => x.StatusCode.Replace('_', ' ')).Distinct()", page);
+        Assert.Contains("Scheduled work progress", page);
+        Assert.Contains("Additional stages may be scheduled", page);
+    }
+
+    [Fact]
+    public void LiveStatusIsDistinctAndShowsPersistedSyncAndReviewActions()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var folder = Path.Combine(root, "src", "Ams.Web", "Components", "Pages", "DocumentIntake");
+        var page = File.ReadAllText(Path.Combine(folder, "DocumentIntakeDetail.razor"));
+        var css = File.ReadAllText(Path.Combine(folder, "DocumentIntakeDetail.razor.css"));
+        Assert.Contains("di-live-workflow @WorkflowTone", page);
+        Assert.Contains("di-workflow-tile @WorkflowTone", page);
+        Assert.Contains("_lastStatusRefresh = DateTimeOffset.UtcNow", page);
+        Assert.Contains("AUTO-REFRESH · every 3 seconds", page);
+        Assert.Contains("LIVE UPDATE INTERRUPTED", page);
+        Assert.Contains("ShouldRefreshStatus", page);
+        Assert.Contains("x.StatusCode == DocumentIntakeWorkStatuses.Processing", page);
+        Assert.Contains("href=\"#di-reviewed-fields\"", page);
+        Assert.Contains("href=\"#di-intake-issues\"", page);
+        Assert.Contains("di-tone-review", css);
+        Assert.Contains("di-tone-success", css);
+        Assert.Contains("prefers-reduced-motion", css);
+        Assert.Contains("var(--um-surface)", css);
+    }
+
+    [Fact]
+    public void ManualCreationOpensModuleConfiguredUploadStep()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var folder = Path.Combine(root, "src", "Ams.Web", "Components", "Pages", "DocumentIntake");
+        var center = File.ReadAllText(Path.Combine(folder, "DocumentIntakeCenter.razor"));
+        var detail = File.ReadAllText(Path.Combine(folder, "DocumentIntakeDetail.razor"));
+        Assert.Contains("?upload=true", center);
+        Assert.Contains("SupplyParameterFromQuery(Name = \"upload\")", detail);
+        Assert.Contains("OpenUploadOnCreate", detail);
+        Assert.Contains("_detail.Documents.Count == 0", detail);
+        Assert.Contains("SearchDocumentGroupsAsync(_tenantId", detail);
+        Assert.Contains("SearchDocumentConfigItemsAsync(_tenantId, \"DocumentCategory\"", detail);
+        Assert.Contains("DefaultDocumentTypeCode=\"@_uploadDocumentTypeCode\"", detail);
+        Assert.Contains("DefaultCategoryCode=\"@_uploadCategoryCode\"", detail);
+        Assert.DoesNotContain("DefaultDocumentTypeCode=\"General\"", detail);
+        Assert.DoesNotContain("DefaultCategoryCode=\"Other\"", detail);
+    }
+
+    [Fact]
+    public void ProcessingShowsAcceptancePersistedStatusAndNextSteps()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var page = File.ReadAllText(Path.Combine(root, "src", "Ams.Web", "Components", "Pages", "DocumentIntake", "DocumentIntakeDetail.razor"));
+        Assert.Contains("class=\"di-processing-status\" role=\"status\" aria-live=\"polite\"", page);
+        Assert.Contains("Refresh status", page);
+        Assert.Contains("Processing request accepted", page);
+        Assert.Contains("Reprocessing request accepted", page);
+        Assert.Contains("Documents queued — waiting for a worker", page);
+        Assert.Contains("Processing finished — review required", page);
+        Assert.Contains("Processing needs attention", page);
+        Assert.Contains("PollProcessingAsync(_processingPolling.Token)", page);
+        Assert.Contains("GetDocumentIntakeAsync(Id, cancellationToken)", page);
+        Assert.Contains("_processingPolling.Cancel()", page);
+        Assert.Contains("Processing may still be running", page);
+        Assert.Contains("_detail.WorkItems.Count(x => x.StatusCode == DocumentIntakeWorkStatuses.Completed)", page);
+        Assert.Contains("Additional stages may be scheduled", page);
+        Assert.Contains("_saving || _queueAccepted", page);
+    }
+
+    [Fact]
     public void PromotionShowsRealBackendStagesAndRecoveryActions()
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));

@@ -75,7 +75,7 @@ public sealed class ClientAcceptancesController : ControllerBase
         denied = Forbid();
         var claim = User.FindFirstValue("tenant_id") ?? User.FindFirstValue("tenantId") ?? User.FindFirstValue("TenantId");
         if (tenantId == Guid.Empty || !Guid.TryParse(claim, out var authenticatedTenantId) || authenticatedTenantId != tenantId) return false;
-        return User.HasClaim("permission", permission) || User.HasClaim("permission", "NAV_ALL") || User.IsInRole("SYSTEM_ADMIN") || User.IsInRole("TENANT_ADMIN") || User.Identity?.AuthenticationType == "Development";
+        return User.HasClaim("permission", permission) || User.HasClaim("permission", "NAV_ALL") || User.IsInRole("SYSTEM_ADMIN") || User.IsInRole("TENANT_ADMIN");
     }
 
     private Guid? GetUserId()

@@ -57,6 +57,7 @@ DECLARE @Claimed TABLE(PolicyGenerationRequestId UNIQUEIDENTIFIER,TenantId UNIQU
  SELECT TOP (@BatchSize) * FROM Submissions.PolicyGenerationRequest WITH(UPDLOCK,READPAST,ROWLOCK)
  WHERE ((StatusCode IN(N'Queued',N'Failed') AND COALESCE(NextAttemptDateUtc,RequestedDateUtc)<=SYSUTCDATETIME()) OR (StatusCode=N'Processing' AND ProcessingStartedDateUtc<DATEADD(minute,-@ClaimLeaseMinutes,SYSUTCDATETIME())))
    AND IsDeleted=0 AND AttemptCount<@MaxAttempts
+   AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = Submissions.PolicyGenerationRequest.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
  ORDER BY RequestedDateUtc
 )
 UPDATE next_batch SET StatusCode=N'Processing',ProcessingStartedDateUtc=SYSUTCDATETIME(),AttemptCount=AttemptCount+1,WorkerId=@WorkerId,ErrorDetails=NULL,ModifiedDateUtc=SYSUTCDATETIME()

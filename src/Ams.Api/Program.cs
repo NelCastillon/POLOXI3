@@ -21,7 +21,7 @@ using Azure.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddControllers(options => options.Filters.Add<EntityAuditActionFilter>());
+builder.Services.AddControllers(options => { options.Filters.Add<TenantBoundaryActionFilter>(); options.Filters.Add<EntityAuditActionFilter>(); });
 builder.Services.AddSignalR();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -41,10 +41,15 @@ builder.Services.AddOpenTelemetry()
         metrics.AddMeter(DocumentIntakeTelemetry.SourceName).AddAspNetCoreInstrumentation().AddHttpClientInstrumentation();
         if(Uri.TryCreate(intakeOtlpEndpoint,UriKind.Absolute,out var endpoint))metrics.AddOtlpExporter(options=>options.Endpoint=endpoint);
     });
-builder.Services.AddAuthentication(DevelopmentAuthenticationHandler.SchemeName)
-    .AddScheme<AuthenticationSchemeOptions, DevelopmentAuthenticationHandler>(DevelopmentAuthenticationHandler.SchemeName, _ => { });
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<ApiAccessTokenService>();
+builder.Services.AddAuthentication(ApiAccessTokenService.Scheme)
+    .AddScheme<AuthenticationSchemeOptions, ApiBearerAuthenticationHandler>(ApiAccessTokenService.Scheme, _ => { });
 builder.Services.AddAuthorization(options =>
 {
+    options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+    options.AddPolicy("PlatformAdmin", policy => policy.RequireAuthenticatedUser().RequireRole("SYSTEM_ADMIN"));
     foreach (var permission in new[]
     {
         KnowledgePolicies.ConceptsRead,
@@ -109,7 +114,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 app.MapHub<LeadScoringHub>("/hubs/lead-scoring");
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health").AllowAnonymous();
 app.MapHealthChecks("/health/ready",new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {
     Predicate=registration=>registration.Tags.Contains("ready"),

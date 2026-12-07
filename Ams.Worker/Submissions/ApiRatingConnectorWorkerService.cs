@@ -147,6 +147,7 @@ DECLARE @Batch TABLE (CarrierTransmissionId UNIQUEIDENTIFIER NOT NULL PRIMARY KE
           AND LOWER(COALESCE(setting.SettingValue, setting.DefaultValue, N'true')) IN (N'false', N'0', N'no', N'off')
     ) disabled
     WHERE t.IsDeleted = 0
+      AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = t.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
       AND t.TransmissionTypeCode = N'QuoteRequest'
       AND t.ChannelCode = N'API'
       AND t.StatusCode IN (N'AwaitingExternalConnector', N'Queued', N'Failed')
@@ -174,7 +175,7 @@ SELECT t.CarrierTransmissionId, t.TenantId, t.SubmissionId, t.SubmissionMarketId
        COALESCE(TRY_CONVERT(INT, COALESCE(NULLIF(timeoutSeconds.SettingValue, N''), NULLIF(timeoutSeconds.DefaultValue, N''))), 30) AS TimeoutSeconds
 FROM Submissions.CarrierTransmission t
 INNER JOIN @Batch b ON b.CarrierTransmissionId = t.CarrierTransmissionId
-LEFT JOIN Agency.CarrierExternalConnector c ON c.CarrierExternalConnectorId = t.CarrierExternalConnectorId AND c.IsDeleted = 0
+LEFT JOIN Agency.CarrierExternalConnector c ON c.CarrierExternalConnectorId = t.CarrierExternalConnectorId AND c.TenantId = t.TenantId AND c.IsActive = 1 AND c.IsDeleted = 0
 OUTER APPLY (SELECT TOP 1 SettingValue, DefaultValue FROM Agency.CarrierSetting WHERE TenantId = t.TenantId AND CarrierId = t.CarrierId AND SettingCode = N'CARRIER_RATING_API_ENDPOINT' AND IsActive = 1 AND IsDeleted = 0 ORDER BY ModifiedDateUtc DESC, CreatedDateUtc DESC) ratingEndpoint
 OUTER APPLY (SELECT TOP 1 SettingValue, DefaultValue FROM Agency.CarrierSetting WHERE TenantId = t.TenantId AND CarrierId = t.CarrierId AND SettingCode = N'CARRIER_RATING_API_AUTH_MODE' AND IsActive = 1 AND IsDeleted = 0 ORDER BY ModifiedDateUtc DESC, CreatedDateUtc DESC) authMode
 OUTER APPLY (SELECT TOP 1 SettingValue, DefaultValue FROM Agency.CarrierSetting WHERE TenantId = t.TenantId AND CarrierId = t.CarrierId AND SettingCode = N'CARRIER_RATING_API_KEY' AND IsActive = 1 AND IsDeleted = 0 ORDER BY ModifiedDateUtc DESC, CreatedDateUtc DESC) apiKey

@@ -103,6 +103,7 @@ INNER JOIN Submissions.ProposalDeliveryProvider provider
  AND provider.IsActive = 1
  AND provider.IsDeleted = 0
 WHERE dispatch.StatusCode = N'Queued'
+  AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = dispatch.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
   AND dispatch.IsDeleted = 0
   AND dispatch.AttemptCount < dispatch.MaxAttempts
   AND COALESCE(dispatch.NextAttemptDateUtc, dispatch.CreatedDateUtc) <= SYSUTCDATETIME()
@@ -142,12 +143,16 @@ SELECT dispatch.ProposalDeliveryDispatchId, dispatch.TenantId, dispatch.Submissi
                            ORDER BY line.SortOrder, line.LineOfBusiness FOR JSON PATH)) AS Lines
         FROM Submissions.ProposalQuote pq
         INNER JOIN Submissions.Quote q ON q.QuoteId = pq.QuoteId AND q.IsDeleted = 0
+        INNER JOIN Submissions.Submission quoteSubmission ON quoteSubmission.SubmissionId = q.SubmissionId AND quoteSubmission.TenantId = dispatch.TenantId AND quoteSubmission.SubmissionId = dispatch.SubmissionId AND quoteSubmission.IsDeleted = 0
         INNER JOIN Core.Carrier carrier ON carrier.CarrierId = q.CarrierId AND carrier.IsDeleted = 0
         WHERE pq.ProposalId = dispatch.ProposalId AND pq.TenantId = dispatch.TenantId AND pq.IsDeleted = 0
         ORDER BY pq.SortOrder FOR JSON PATH) AS PackageJson
 FROM Submissions.ProposalDeliveryDispatch dispatch
 INNER JOIN Submissions.ProposalDeliveryProvider provider
   ON provider.ProposalDeliveryProviderId = dispatch.ProposalDeliveryProviderId
+ AND provider.TenantId = dispatch.TenantId
+ AND provider.IsActive = 1
+ AND provider.IsDeleted = 0
 LEFT JOIN Submissions.Proposal proposal
   ON proposal.ProposalId = dispatch.ProposalId AND proposal.TenantId = dispatch.TenantId AND proposal.IsDeleted = 0
 LEFT JOIN Submissions.Submission submission

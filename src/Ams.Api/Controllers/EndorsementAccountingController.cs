@@ -60,7 +60,7 @@ public sealed class EndorsementAccountingController(IEndorsementAccountingReposi
     {
         var claim = User.FindFirstValue("tenant_id") ?? User.FindFirstValue("tenantId") ?? User.FindFirstValue("TenantId");
         return tenantId != Guid.Empty && Guid.TryParse(claim, out var authenticatedTenant) && authenticatedTenant == tenantId
-            && (User.HasClaim("permission", manage ? "ACCOUNTING_MANAGE" : "ACCOUNTING_VIEW") || User.HasClaim("permission", "NAV_ALL") || User.IsInRole("SYSTEM_ADMIN") || User.IsInRole("TENANT_ADMIN") || User.Identity?.AuthenticationType == "Development");
+            && (User.HasClaim("permission", manage ? "ACCOUNTING_MANAGE" : "ACCOUNTING_VIEW") || User.HasClaim("permission", "NAV_ALL") || User.IsInRole("SYSTEM_ADMIN") || User.IsInRole("TENANT_ADMIN"));
     }
 
     private Guid? Actor()

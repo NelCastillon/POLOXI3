@@ -48,16 +48,14 @@ public sealed class PolicyAccountingController(IPolicyAccountingService service)
                 || User.HasClaim("permission", "POLICY_VIEW")
                 || User.HasClaim("permission", "NAV_ALL")
                 || User.IsInRole("SYSTEM_ADMIN")
-                || User.IsInRole("TENANT_ADMIN")
-                || User.Identity?.AuthenticationType == "Development");
+                || User.IsInRole("TENANT_ADMIN"));
     }
 
     private bool CanManageAccounting()
         => User.HasClaim("permission", "ACCOUNTING_MANAGE")
             || User.HasClaim("permission", "NAV_ALL")
             || User.IsInRole("SYSTEM_ADMIN")
-            || User.IsInRole("TENANT_ADMIN")
-            || User.Identity?.AuthenticationType == "Development";
+            || User.IsInRole("TENANT_ADMIN");
 
     private Guid? GetAuthenticatedUserId()
     {

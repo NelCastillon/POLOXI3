@@ -37,6 +37,7 @@ INSERT INTO #EffectivePermissions (UserId, TenantId, PermissionCode)
 SELECT DISTINCT ur.UserId, ur.TenantId, p.PermissionCode
 FROM IAM.[User] u
 INNER JOIN IAM.UserRole ur ON ur.UserId = u.UserId AND ur.TenantId = u.TenantId
+INNER JOIN IAM.Role r ON r.RoleId=ur.RoleId AND (r.TenantId=u.TenantId OR r.TenantId IS NULL) AND r.IsActive=1 AND r.IsDeleted=0
 INNER JOIN IAM.RolePermission rp ON rp.RoleId = ur.RoleId
 INNER JOIN IAM.Permission p ON p.PermissionId = rp.PermissionId
 WHERE u.TenantId = @TenantId
@@ -44,6 +45,7 @@ WHERE u.TenantId = @TenantId
   AND (LOWER(u.Email) = LOWER(@UserNameOrEmail) OR LOWER(u.UserName) = LOWER(@UserNameOrEmail))
   AND ur.IsActive = 1
   AND ur.IsDeleted = 0
+  AND ur.EffectiveStartDateUtc <= SYSUTCDATETIME()
   AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())'
         + CASE WHEN @RolePermissionHasIsDeleted = 1 THEN N'
   AND rp.IsDeleted = 0' ELSE N'' END
@@ -108,6 +110,8 @@ SELECT TOP 1
        AND ur.TenantId = u.TenantId
        AND ur.IsActive = 1
        AND ur.IsDeleted = 0
+       AND ur.EffectiveStartDateUtc <= SYSUTCDATETIME()
+       AND (r.TenantId=u.TenantId OR r.TenantId IS NULL)
        AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())
        AND r.IsActive = 1
        AND r.IsDeleted = 0) AS AssignedRoleCodes,
@@ -118,6 +122,8 @@ SELECT TOP 1
        AND ur.TenantId = u.TenantId
        AND ur.IsActive = 1
        AND ur.IsDeleted = 0
+       AND ur.EffectiveStartDateUtc <= SYSUTCDATETIME()
+       AND (r.TenantId=u.TenantId OR r.TenantId IS NULL)
        AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())
        AND r.IsActive = 1
        AND r.IsDeleted = 0) AS AssignedRoleNames,
@@ -143,6 +149,9 @@ OUTER APPLY (
 ) sms
 WHERE u.TenantId = @TenantId
   AND u.IsDeleted = 0
+  AND u.IsActive=1 AND u.IsLocked=0
+  AND (u.AccountExpirationDateUtc IS NULL OR u.AccountExpirationDateUtc>SYSUTCDATETIME())
+  AND EXISTS(SELECT 1 FROM Core.Tenant t WHERE t.TenantId=u.TenantId AND t.IsActive=1 AND t.IsDeleted=0 AND t.StatusCode=N'Active')
   AND (LOWER(u.Email) = LOWER(@UserNameOrEmail) OR LOWER(u.UserName) = LOWER(@UserNameOrEmail));";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -153,6 +162,14 @@ WHERE u.TenantId = @TenantId
     public async Task<Guid> RegisterLoginUserAsync(RegisterLoginUserRequest request, string passwordHash, string passwordSalt, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS(SELECT 1 FROM Core.Tenant WHERE TenantId=@TenantId AND IsActive=1 AND IsDeleted=0 AND StatusCode=N'Active')
+    THROW 51000,'Organization is unavailable.',1;
+IF NOT EXISTS(SELECT 1 FROM IAM.Role WHERE RoleId=@RoleId AND (TenantId=@TenantId OR TenantId IS NULL) AND IsActive=1 AND IsDeleted=0)
+    THROW 51000,'Selected role is unavailable for this organization.',1;
+IF @BranchId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.Branch WHERE BranchId=@BranchId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 51000,'Selected branch belongs to another organization or is unavailable.',1;
 DECLARE @ExistingUserId UNIQUEIDENTIFIER =
 (
     SELECT TOP 1 UserId
@@ -202,7 +219,8 @@ BEGIN
         SYSUTCDATETIME(), 1, 'Registration', 'Assigned during enterprise login registration', @CreatedByUserId,
         'Tenant', CONVERT(NVARCHAR(36), @TenantId), SYSUTCDATETIME(), 0
     );
-END;";
+END;
+COMMIT TRANSACTION;";
 
         var userId = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -408,7 +426,7 @@ WHERE TwoFactorChallengeId = @ChallengeId
         await cn.ExecuteAsync(new CommandDefinition(sql, new { ChallengeId = challengeId, FailureReason = failureReason }, cancellationToken: cancellationToken));
     }
 
-    public async Task ConsumeTwoFactorChallengeAsync(Guid challengeId, CancellationToken cancellationToken = default)
+    public async Task<bool> ConsumeTwoFactorChallengeAsync(Guid tenantId, Guid challengeId, Guid userId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 UPDATE IAM.TwoFactorChallenge
@@ -416,11 +434,15 @@ SET ConsumedDateUtc = SYSUTCDATETIME(),
     FailureReason = NULL,
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE TwoFactorChallengeId = @ChallengeId
+  AND TenantId = @TenantId
+  AND UserId = @UserId
   AND ConsumedDateUtc IS NULL
+  AND ExpiresDateUtc > SYSUTCDATETIME()
+  AND AttemptCount < MaxAttemptCount
   AND IsDeleted = 0;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { ChallengeId = challengeId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, ChallengeId = challengeId, UserId = userId }, cancellationToken: cancellationToken)) == 1;
     }
 
     public async Task RecordLoginAttemptAsync(Guid tenantId, Guid? userId, string userName, string? ipAddress, string? userAgent, bool isSuccessful, string? failureReason, CancellationToken cancellationToken = default)

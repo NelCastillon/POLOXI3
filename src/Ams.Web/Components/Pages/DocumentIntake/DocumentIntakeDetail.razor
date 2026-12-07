@@ -19,8 +19,8 @@
                           EntityId="Id"
                           Title="Upload Intake Evidence"
                           IntroText="Upload legal evidence to Azure Blob Storage and attach the persisted DMS document to this governed intake session."
-                          DefaultDocumentTypeCode="General"
-                          DefaultCategoryCode="Other"
+                          DefaultDocumentTypeCode="@_uploadDocumentTypeCode"
+                          DefaultCategoryCode="@_uploadCategoryCode"
                           DefaultRetentionDate="@DateOnly.FromDateTime(DateTime.Today.AddYears(7))"
                           OnUploaded="HandleUploadedAsync"
                           OnUploadFailed="HandleUploadFailed" />
@@ -39,14 +39,15 @@
                 <div><span class="di-record-eyebrow">INTAKE REVIEW</span><h1>@_detail.Session.SessionNumber</h1><p>@SessionSubtitle</p></div>
             </div>
                 <div class="intake-actions di-command-actions">
-                    @if (_detail.Session.StatusCode == DocumentIntakeStatuses.Draft)
+                    <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@(_saving || _loading)"><i class="bi bi-arrow-clockwise"></i> Refresh status</button>
+                    @if (_detail.Session.StatusCode == DocumentIntakeStatuses.Draft && !_queueAccepted)
                     {
                         <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Upload">
                             <button class="um-btn um-btn-ghost" @onclick="OpenUpload" disabled="@_saving"><i class="bi bi-cloud-arrow-up"></i> Manual upload</button>
-                            <button class="um-btn um-btn-primary" @onclick="QueueAsync" disabled="@(_saving || _detail.Documents.Count == 0)"><i class="bi bi-play-circle"></i> Queue processing</button>
+                            <button class="um-btn @(_detail.Documents.Count == 0 ? "um-btn-ghost" : "um-btn-primary")" @onclick="QueueAsync" disabled="@(_saving || _detail.Documents.Count == 0)" title="@(_detail.Documents.Count == 0 ? "Attach a source document before starting processing." : "Send attached documents for processing.")"><i class="bi @(_detail.Documents.Count == 0 ? "bi-cloud-arrow-up" : "bi-play-circle")"></i> @(_detail.Documents.Count == 0 ? "Upload a document first" : "Start processing")</button>
                         </AuthorizeView>
                     }
-                    @if (_detail.Session.StatusCode is DocumentIntakeStatuses.Failed or DocumentIntakeStatuses.ReviewRequired or DocumentIntakeStatuses.Ready)
+                    @if (!_queueAccepted && _detail.Session.StatusCode is (DocumentIntakeStatuses.Failed or DocumentIntakeStatuses.ReviewRequired or DocumentIntakeStatuses.Ready))
                     {
                         <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Reprocess">
                             <button class="um-btn um-btn-ghost" @onclick="OpenReprocess" disabled="@_saving"><i class="bi bi-arrow-repeat"></i> Reprocess</button>
@@ -69,6 +70,51 @@
                     }
                 </div>
         </header>
+
+        <section class="di-processing-status" role="status" aria-live="polite" aria-atomic="true">
+            <div class="di-live-workflow @WorkflowTone">
+            <span class="di-workflow-emblem"><i class="bi @WorkflowIcon" aria-hidden="true"></i></span>
+            <div class="di-workflow-copy">
+                <span class="di-workflow-eyebrow">DOCUMENT INTELLIGENCE · @WorkflowLabel</span>
+                <strong>@ProcessingTitle</strong>
+                <p>@ProcessingNextStep</p>
+                <div class="di-workflow-sync"><span class="di-sync-dot"></span>@RefreshLabel</div>
+                @if (IsProcessingActive)
+                { <div class="di-current-stage"><i class="bi bi-cpu"></i> @CurrentProcessingStage</div> }
+                @if (_detail.WorkItems.Count > 0)
+                {
+                    <div class="di-progress-panel">
+                        <div class="di-progress-heading"><span><i class="bi bi-activity"></i> Scheduled work progress</span><strong>@CompletedWorkCount / @_detail.WorkItems.Count completed</strong></div>
+                        <progress class="di-work-progress" max="@_detail.WorkItems.Count" value="@CompletedWorkCount" aria-label="Completed scheduled processing work items">@CompletedWorkCount / @_detail.WorkItems.Count</progress>
+                        <div class="di-progress-stages" aria-label="Persisted processing stages">
+                            @foreach (var stage in _detail.WorkItems.GroupBy(x => x.WorkTypeCode))
+                            {
+                                var completed = stage.Count(x => x.StatusCode == DocumentIntakeWorkStatuses.Completed);
+                                var active = stage.Any(x => x.StatusCode == DocumentIntakeWorkStatuses.Processing);
+                                var failed = stage.Any(x => x.StatusCode is DocumentIntakeWorkStatuses.Failed or DocumentIntakeWorkStatuses.DeadLettered);
+                                <div class="di-progress-stage @(failed ? "is-failed" : completed == stage.Count() ? "is-complete" : active ? "is-active" : "is-pending")">
+                                    <i class="bi @(failed ? "bi-exclamation-octagon" : completed == stage.Count() ? "bi-check-circle-fill" : active ? "bi-cpu" : "bi-hourglass")" aria-hidden="true"></i>
+                                    <div><strong>@stage.Key.Replace('_', ' ')</strong><span>@completed / @stage.Count() completed</span><small>@string.Join(" · ", stage.Select(x => x.StatusCode.Replace('_', ' ')).Distinct())</small></div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                    <small>@_detail.WorkItems.Count(x => x.StatusCode == DocumentIntakeWorkStatuses.Completed) of @_detail.WorkItems.Count currently scheduled work items completed. Additional stages may be scheduled as processing advances.</small>
+                }
+                @if (IsProcessingActive || _queueAccepted)
+                { <small>Status refreshes automatically. If it stays queued, check AI Processing or Operations for worker availability; do not submit it again.</small> }
+                @if (_detail.Session.StatusCode is DocumentIntakeStatuses.ReviewRequired or DocumentIntakeStatuses.Ready or DocumentIntakeStatuses.Failed)
+                {
+                    <div class="di-workflow-actions"><a class="um-btn um-btn-ghost" href="#di-reviewed-fields"><i class="bi bi-ui-checks"></i> Review extracted fields</a><a class="um-btn um-btn-ghost" href="#di-intake-issues"><i class="bi bi-exclamation-triangle"></i> Resolve issues (@_detail.Session.ErrorCount)</a></div>
+                }
+            </div>
+            <span class="di-workflow-label">@WorkflowLabel</span>
+            </div>
+        </section>
+        @if (_error is not null || _processingPollWarning is not null)
+        {
+            <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@(_error ?? _processingPollWarning)</div>
+        }
 
         <div class="di-command-center">
             @if (_detail.Session.ModuleCode == DocumentIntakeModules.Submission)
@@ -96,13 +142,14 @@
                     else
                     {
                         <div class="alert alert-danger di-readiness-alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">
-                            <strong><i class="bi bi-lock" aria-hidden="true"></i> Review required before promotion</strong>
+                            <div class="di-blocker-heading"><span class="di-blocker-icon"><i class="bi bi-shield-lock"></i></span><div><strong>Review required before promotion</strong><small>@(_detail.PromotionReadiness?.Blockers.Count ?? 0) readiness checks need attention · official creation is locked</small></div></div>
                             <ul class="mb-0 mt-2">
                                 @foreach (var blocker in _detail.PromotionReadiness?.Blockers ?? [])
                                 {
                                     <li>@blocker</li>
                                 }
                             </ul>
+                            <a class="um-btn um-btn-ghost" href="#di-reviewed-fields"><i class="bi bi-arrow-down-circle"></i> Go to review</a>
                         </div>
                     }
                 </section>
@@ -117,7 +164,7 @@
                     </div>
                 </div>
                 <div class="di-properties-grid">
-                    <div class="di-property"><span>Workflow status</span><strong><AppStatusBadge Status="@_detail.Session.StatusCode" /></strong></div>
+                    <div class="di-workflow-tile @WorkflowTone"><span>Workflow status</span><strong><i class="bi @WorkflowIcon"></i> @WorkflowLabel</strong><small>@RefreshLabel</small></div>
                     <div class="di-property"><span>Overall confidence</span><strong>@FormatConfidence(_detail.Session.OverallConfidence)</strong></div>
                     <div class="di-property"><span>Warnings</span><strong>@_detail.Session.WarningCount</strong></div>
                     <div class="di-property"><span>Blocking errors</span><strong>@_detail.Session.ErrorCount</strong></div>
@@ -169,7 +216,7 @@
             <div class="di-section-heading">
                 <span><i class="bi bi-ui-checks-grid"></i></span>
                 <div>
-                    <h2 class="h5">Extracted and normalized values</h2>
+                    <h2 class="h5" id="di-reviewed-fields" tabindex="-1">Extracted and normalized values</h2>
                     <p>Compare OCR extraction, knowledge normalization, and reviewer-approved values.</p>
                 </div>
             </div>
@@ -215,7 +262,7 @@
             <div class="di-section-heading">
                 <span><i class="bi bi-exclamation-octagon"></i></span>
                 <div>
-                    <h2 class="h5">Warnings and conflicts</h2>
+                    <h2 class="h5" id="di-intake-issues" tabindex="-1">Warnings and conflicts</h2>
                     <p>Review open AI, validation, and reconciliation issues before promotion.</p>
                 </div>
             </div>
@@ -272,7 +319,7 @@
             <div class="di-pipeline-list">
                 @if (_detail.WorkItems.Count == 0)
                 {
-                    <div class="di-empty-state"><i class="bi bi-cpu" aria-hidden="true"></i><div><strong>Processing has not started</strong><p>Upload evidence and queue processing to track each stage and its results.</p></div></div>
+                    <div class="di-empty-state"><i class="bi bi-cpu" aria-hidden="true"></i><div><strong>Processing has not started</strong><p>Upload evidence and use Start processing to track each stage and its results.</p></div></div>
                 }
                 @foreach (var workItem in _detail.WorkItems)
                 {
@@ -522,10 +569,65 @@
     private string? _promotionError, _promotionPollWarning;
     private CancellationTokenSource? _promotionPolling;
     [Parameter] public Guid Id { get; set; }
+    [SupplyParameterFromQuery(Name = "upload")] public bool OpenUploadOnCreate { get; set; }
+    private string? _uploadDocumentTypeCode, _uploadCategoryCode;
     private DocumentIntakeDetailDto? _detail;
     private Guid _tenantId, _userId;
     private bool _loading = true, _saving, _uploadOpen, _correctionDrawer, _reprocessDrawer, _issueDrawer;
     private string? _error;
+    private string? _processingPollWarning;
+    private readonly CancellationTokenSource _processingPolling = new();
+    private bool _queueAccepted, _disposed;
+    private int CompletedWorkCount => _detail?.WorkItems.Count(x => x.StatusCode == DocumentIntakeWorkStatuses.Completed) ?? 0;
+    private DateTimeOffset? _lastStatusRefresh;
+    private bool ShouldRefreshStatus => _detail is not null && _detail.Session.StatusCode is not (DocumentIntakeStatuses.Completed or DocumentIntakeStatuses.Cancelled or DocumentIntakeStatuses.Draft);
+    private string WorkflowTone => _processingPollWarning is not null || _error is not null ? "di-tone-error" : _detail?.Session.StatusCode switch
+    {
+        DocumentIntakeStatuses.Failed => "di-tone-error",
+        DocumentIntakeStatuses.ReviewRequired => "di-tone-review",
+        DocumentIntakeStatuses.Ready or DocumentIntakeStatuses.Completed => "di-tone-success",
+        DocumentIntakeStatuses.Queued or DocumentIntakeStatuses.Processing => "di-tone-active",
+        _ => "di-tone-neutral"
+    };
+    private string WorkflowIcon => _detail?.Session.StatusCode switch
+    {
+        DocumentIntakeStatuses.Processing => "bi-cpu",
+        DocumentIntakeStatuses.Queued => "bi-hourglass-split",
+        DocumentIntakeStatuses.ReviewRequired => "bi-person-check",
+        DocumentIntakeStatuses.Failed => "bi-exclamation-octagon",
+        DocumentIntakeStatuses.Ready or DocumentIntakeStatuses.Completed => "bi-check2-circle",
+        _ => "bi-file-earmark"
+    };
+    private string WorkflowLabel => _detail?.Session.StatusCode?.Replace('_', ' ') ?? "AWAITING STATUS";
+    private string RefreshLabel => _processingPollWarning is not null || _error is not null ? "LIVE UPDATE INTERRUPTED · use Refresh status" :
+        _lastStatusRefresh.HasValue ? $"{(ShouldRefreshStatus ? "AUTO-REFRESH · every 3 seconds" : "SNAPSHOT")} · Last synced {_lastStatusRefresh.Value.ToLocalTime():HH:mm:ss}" : "Waiting for persisted status";
+    private string CurrentProcessingStage => string.Join(" · ", _detail?.WorkItems.Where(x => x.StatusCode == DocumentIntakeWorkStatuses.Processing).Select(x => x.WorkTypeCode.Replace('_', ' ')).Distinct() ?? []) is { Length: > 0 } stages ? $"Running: {stages}" :
+        _detail?.WorkItems.Any(x => x.StatusCode == DocumentIntakeWorkStatuses.RetryScheduled) == true ? "Retry scheduled — waiting for the next worker attempt" : "Waiting for the next scheduled stage";
+    private bool IsProcessingActive => _detail?.Session.StatusCode is DocumentIntakeStatuses.Queued or DocumentIntakeStatuses.Processing;
+    private string ProcessingTitle => _queueAccepted ? "Processing request accepted" : _detail?.Session.StatusCode switch
+    {
+        DocumentIntakeStatuses.Draft => "Upload evidence to begin",
+        DocumentIntakeStatuses.Queued => "Documents queued — waiting for a worker",
+        DocumentIntakeStatuses.Processing => "Document processing is underway",
+        DocumentIntakeStatuses.ReviewRequired => "Processing finished — review required",
+        DocumentIntakeStatuses.Ready => "Review readiness reached",
+        DocumentIntakeStatuses.Failed => "Processing needs attention",
+        DocumentIntakeStatuses.Completed => "Official record created",
+        DocumentIntakeStatuses.Cancelled => "Intake cancelled",
+        _ => "Intake status"
+    };
+    private string ProcessingNextStep => _queueAccepted ? "Your request was accepted. Waiting for the latest persisted status; do not start another request." : _detail?.Session.StatusCode switch
+    {
+        DocumentIntakeStatuses.Draft => "Attach a source document using Manual upload, then choose Start processing.",
+        DocumentIntakeStatuses.Queued => "The background worker will pick up the attached documents. Upload and start actions are unavailable while this request is queued.",
+        DocumentIntakeStatuses.Processing => "The worker is processing your evidence. Follow the persisted stages and errors in Processing pipeline below. No official record is created at this step.",
+        DocumentIntakeStatuses.ReviewRequired => "Review extracted fields and resolve the reported issues below. Correct evidence or configuration and use Reprocess when needed.",
+        DocumentIntakeStatuses.Ready => "Check promotion readiness and reviewed values. An official record is created only after you explicitly approve Create.",
+        DocumentIntakeStatuses.Failed => "Check Processing pipeline for the retained error and retry state. Resolve the cause before using Reprocess; Operations can help with worker or configuration failures.",
+        DocumentIntakeStatuses.Completed => "Use Open Submission to view the created record and linked evidence.",
+        DocumentIntakeStatuses.Cancelled => "The intake was cancelled. No further user action is available on this session.",
+        _ => "Refresh status to retrieve the current workflow state."
+    };
     private string? _issueError;
     private string? _correctionError;
     private bool _focusCorrection;
@@ -553,13 +655,68 @@
     private string SessionSubtitle => _detail is null ? "" : $"{ModuleLabel} · {_detail.Session.EntryPointCode.Replace('_', ' ')}";
     private string ModuleLabel => _detail?.Session.ModuleCode.Replace('_', ' ') ?? "record";
 
-    protected override async Task OnInitializedAsync() { _correctionContext = new(_correctionForm); _reprocessContext = new(_reprocessForm); _issueContext = new(_issueForm); var user = await CurrentUser.RequireAsync(); _tenantId = user.TenantId; _userId = user.UserId; Breadcrumbs.SetCrumbs(new("Home", "/"), new("Document Intake", "/operations/document-intake"), new("Review")); await LoadAsync(); }
-    private async Task LoadAsync() { _loading = true; try { _detail = await Api.GetDocumentIntakeAsync(Id); _error = null; } catch (Exception ex) { _error = ex.Message; } finally { _loading = false; } }
-    private void OpenUpload() => _uploadOpen = true;
+    protected override async Task OnInitializedAsync() { _correctionContext = new(_correctionForm); _reprocessContext = new(_reprocessForm); _issueContext = new(_issueForm); var user = await CurrentUser.RequireAsync(); _tenantId = user.TenantId; _userId = user.UserId; Breadcrumbs.SetCrumbs(new("Home", "/"), new("Document Intake", "/operations/document-intake"), new("Review")); await LoadAsync(); if (!_disposed) _ = PollProcessingAsync(_processingPolling.Token); }
+    private async Task LoadAsync() { _loading = true; try { var detail = await Api.GetDocumentIntakeAsync(Id, _processingPolling.Token); if (!_disposed) { ApplyProcessingDetail(detail); _error = _processingPollWarning = null; } } catch (OperationCanceledException) when (_disposed) { return; } catch (Exception ex) { _error = $"Intake status could not be loaded: {ex.Message}"; } finally { _loading = false; } }
+    private void ApplyProcessingDetail(DocumentIntakeDetailDto? detail)
+    {
+        var wasActive = IsProcessingActive || _queueAccepted;
+        _detail = detail;
+        if (detail is null) return;
+        _lastStatusRefresh = DateTimeOffset.UtcNow;
+        _queueAccepted = false;
+        if (wasActive && !IsProcessingActive)
+            Notifications.Add(new(Guid.NewGuid(), ProcessingTitle, ProcessingNextStep, "bi-info-circle", detail.Session.StatusCode == DocumentIntakeStatuses.Failed ? "danger" : "info"));
+    }
+    private async Task PollProcessingAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+                if ((!ShouldRefreshStatus && !_queueAccepted) || _saving || _loading || _correctionDrawer || _issueDrawer || _reprocessDrawer) continue;
+                try
+                {
+                    var detail = await Api.GetDocumentIntakeAsync(Id, cancellationToken);
+                    if (_disposed || _saving || _loading) continue;
+                    if (detail is null) { _processingPollWarning = "The intake is no longer available. Return to Intake Center or refresh status."; }
+                    else { ApplyProcessingDetail(detail); _processingPollWarning = _error = null; }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+                catch (Exception ex) { _processingPollWarning = $"Live status could not be refreshed: {ex.Message}. Processing may still be running; use Refresh status before retrying an action."; }
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+        finally { _processingPolling.Dispose(); }
+    }
+    private async Task OpenUpload()
+    {
+        if (_detail?.Session.StatusCode != DocumentIntakeStatuses.Draft || _saving || _queueAccepted) return;
+        _uploadDocumentTypeCode = _uploadCategoryCode = null;
+        try
+        {
+            var groups = await Api.SearchDocumentGroupsAsync(_tenantId, pageSize: 1000);
+            var categories = await Api.SearchDocumentConfigItemsAsync(_tenantId, "DocumentCategory", pageSize: 1000);
+            var module = _detail.Session.ModuleCode;
+            var matches = groups?.Items.Where(x => x.IsActive && string.Equals(x.Code, module, StringComparison.OrdinalIgnoreCase)).ToList();
+            var group = matches?.Count == 1 ? matches[0] : null;
+            _uploadDocumentTypeCode = group?.Code;
+            var categoryMatches = categories?.Items.Where(x => x.IsActive &&
+                (string.Equals(x.Name, group?.Category, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(x.Code, module, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(x.Code, module + "S", StringComparison.OrdinalIgnoreCase))).ToList();
+            _uploadCategoryCode = categoryMatches?.Count == 1 ? categoryMatches[0].Code : null;
+            if (_uploadDocumentTypeCode is null || _uploadCategoryCode is null)
+                Fail($"Upload defaults for {module} are missing or ambiguous in document configuration. Select the configured document type and category before uploading.");
+            _uploadOpen = true;
+        }
+        catch (Exception ex) { Fail($"Upload configuration could not be loaded: {ex.Message}"); }
+    }
     private void OpenReprocess() { _reprocessForm = new(); _reprocessContext = new(_reprocessForm); _reprocessDrawer = true; }
     private async Task HandleUploadedAsync(Guid documentId) { if (_saving) return; _saving = true; try { await Api.AttachDocumentToIntakeAsync(Id, new(_tenantId, Id, documentId, "SOURCE", null, (_detail?.Documents.Count ?? 0) + 1, _userId)); _uploadOpen = false; await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
     private void HandleUploadFailed(string message) => Fail(message);
-    private async Task QueueAsync() { if (_detail is null || _saving) return; _saving = true; try { await Api.QueueDocumentIntakeAsync(Id, new(_tenantId, Id, "Queued evidence for governed AI processing", Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
+    private async Task QueueAsync() { if (_detail is null || _saving || _queueAccepted || _detail.Session.StatusCode != DocumentIntakeStatuses.Draft || _detail.Documents.Count == 0) return; _saving = true; try { await Api.QueueDocumentIntakeAsync(Id, new(_tenantId, Id, "Queued evidence for governed AI processing", Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); _queueAccepted = true; Notifications.Add(new(Guid.NewGuid(), "Processing request accepted", "Your documents were queued. Status refreshes automatically; review the extracted results when processing finishes. No official record has been created.", "bi-check-circle", "success")); await LoadAsync(); } catch (Exception ex) { Fail($"Processing could not be started: {ex.Message}"); } finally { _saving = false; } }
     private void OpenCorrection(DocumentIntakeDraftFieldDto field) { if (_saving || !CanReviewIssues) return; _selectedField = field; _correctionForm = new() { Value = field.ReviewedValue ?? field.NormalizedValue ?? field.ExtractedValue ?? "", Reason = "Corrected against source evidence" }; _correctionContext = new(_correctionForm); _correctionError = null; _correctionDrawer = true; _focusCorrection = true; }
     private void CloseCorrection() { if (!_saving) _correctionDrawer = false; }
     private void HandleCorrectionKeyDown(KeyboardEventArgs args) { if (args.Key == "Escape") CloseCorrection(); }
@@ -607,6 +764,12 @@
     private void HandleResolveKeyDown(KeyboardEventArgs args) { if (args.Key == "Escape") CloseIssueResolution(); }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender && OpenUploadOnCreate && _detail?.Session.StatusCode == DocumentIntakeStatuses.Draft &&
+            _detail.Session.EntryPointCode == "MANUAL_UPLOAD" && _detail.Documents.Count == 0)
+        {
+            await OpenUpload();
+            await InvokeAsync(StateHasChanged);
+        }
         if (_focusResolve && _issueDrawer) { _focusResolve = false; await _resolveModal.FocusAsync(); }
         if (_focusCorrection && _correctionDrawer) { _focusCorrection = false; await _correctionModal.FocusAsync(); }
     }
@@ -645,7 +808,7 @@
         catch (Exception ex) { _issueError = $"Issue update failed: {ex.Message}"; Fail(_issueError); }
         finally { _saving = false; }
     }
-    private async Task ReprocessAsync() { if (_detail is null || !_reprocessContext.Validate() || _saving) return; _saving = true; try { await Api.ReprocessDocumentIntakeAsync(Id, new(_tenantId, Id, _reprocessForm.WorkTypeCode, _reprocessForm.Reason, Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); _reprocessDrawer = false; await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
+    private async Task ReprocessAsync() { if (_detail is null || _queueAccepted || !_reprocessContext.Validate() || _saving) return; _saving = true; try { await Api.ReprocessDocumentIntakeAsync(Id, new(_tenantId, Id, _reprocessForm.WorkTypeCode, _reprocessForm.Reason, Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); _queueAccepted = true; _reprocessDrawer = false; Notifications.Add(new(Guid.NewGuid(), "Reprocessing request accepted", "The requested stage was queued. Status refreshes automatically; review the updated results when it finishes.", "bi-check-circle", "success")); await LoadAsync(); } catch (Exception ex) { Fail($"Reprocessing could not be started: {ex.Message}"); } finally { _saving = false; } }
     private async Task CancelAsync() { if (_detail is null || _saving || !await Confirmations.ConfirmAsync("Cancel intake", "Cancel this intake session and pending work?")) return; _saving = true; try { await Api.CancelDocumentIntakeAsync(Id, new(_tenantId, Id, "Cancelled by reviewer", Guid.NewGuid().ToString("N"), _userId, _detail.Session.RowVersion)); await LoadAsync(); } catch (Exception ex) { Fail(ex.Message); } finally { _saving = false; } }
     private async Task PromoteAsync()
     {
@@ -703,7 +866,7 @@
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
         catch (Exception ex) { _promotionPollWarning = $"Live progress could not be refreshed: {ex.Message}. The backend request may still be running."; }
     }
-    public void Dispose() => _promotionPolling?.Cancel();
+    public void Dispose() { _disposed = true; _processingPolling.Cancel(); _promotionPolling?.Cancel(); }
     private void OpenPromotedRecord() { if (_detail?.Session.PromotedEntityId is Guid submissionId) Nav.NavigateTo($"/submissions/{submissionId}"); }
     private void Fail(string message) => Notifications.Add(new(Guid.NewGuid(), "Document intake operation failed", message, "bi-exclamation-triangle", "danger"));
     private static string FormatConfidence(decimal? value) => value.HasValue ? value.Value.ToString("P0") : "—";
