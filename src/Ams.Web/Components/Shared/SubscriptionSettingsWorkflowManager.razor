@@ -43,7 +43,7 @@
                                 <div class="tset-row-actions">
                                     <button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => AdvanceAsync(item)">Advance</button>
                                     <button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
-                                    <button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => DeleteAsync(item.WorkflowItemId)"><i class="bi bi-trash" aria-hidden="true"></i></button>
+                                    <button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => ConfirmDelete(item.WorkflowItemId)"><i class="bi bi-trash" aria-hidden="true"></i></button>
                                 </div>
                             </td>
                         </tr>
@@ -53,6 +53,11 @@
         }
     </div>
 </section>
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
+<AppConfirmActionDialog @bind-Visible="_showDelete" Title="Remove workflow item" Message="Remove this item from the selected agency?" Detail="The record will be soft-deleted. Other agencies are unaffected." ConfirmText="Remove" Variant="danger" IsBusy="_deleting" OnConfirm="ExecuteDeleteAsync" />
 
 <AppModal @bind-Visible="_showDialog" Width="620px" IsModal="true" ShowCloseIcon="true">
     <DialogTemplates>
@@ -90,6 +95,7 @@
 
 @code {
     [Parameter] public Guid? TenantId { get; set; }
+    [Parameter] public Guid? PlatformTenantId { get; set; }
     [Parameter, EditorRequired] public string PageCode { get; set; } = string.Empty;
     [Parameter] public string Label { get; set; } = "Workflow items";
     [Parameter] public string DefaultStage { get; set; } = "Open";
@@ -102,10 +108,16 @@
     private string? _formError;
     private bool _loading;
     private bool _showDialog;
+    private string? _loadError;
+    private Guid _deleteId;
+    private bool _showDelete, _deleting;
 
     protected override async Task OnParametersSetAsync()
     {
-        TenantId ??= (await CurrentUser.RequireAsync()).TenantId;
+        var actor = await CurrentUser.RequireAsync();
+        if (PlatformTenantId.HasValue && !actor.RoleCodes.Contains("SYSTEM_ADMIN", StringComparer.OrdinalIgnoreCase))
+        { _workflow = []; _loadError = "Only platform administrators can manage a selected agency."; return; }
+        TenantId = PlatformTenantId ?? TenantId ?? actor.TenantId;
         await LoadWorkflowAsync();
     }
 
@@ -113,7 +125,9 @@
     {
         if (string.IsNullOrWhiteSpace(PageCode)) return;
         _loading = true;
-        try { _workflow = await Api.GetSubscriptionSettingsWorkflowAsync(TenantId!.Value, PageCode) ?? []; }
+        _loadError = null;
+        try { _workflow = await Api.GetSubscriptionSettingsWorkflowAsync(TenantId!.Value, PageCode, platformTenantId: PlatformTenantId) ?? []; }
+        catch (Exception ex) { _workflow = []; _loadError = $"Unable to load workflow: {ex.Message}"; }
         finally { _loading = false; }
     }
 
@@ -172,7 +186,7 @@
                     RiskCode = _form.RiskCode,
                     ControlCode = _form.ControlCode,
                     SortOrder = _form.SortOrder
-                });
+                }, platformTenantId: PlatformTenantId, pageCode: PageCode);
             }
             else
             {
@@ -191,7 +205,7 @@
                     RiskCode = _form.RiskCode,
                     ControlCode = _form.ControlCode,
                     SortOrder = _form.SortOrder
-                });
+                }, platformTenantId: PlatformTenantId);
             }
         }
         catch (HttpRequestException ex)
@@ -230,14 +244,27 @@
     private async Task AdvanceAsync(SubscriptionSettingsWorkflowItemDto item)
     {
         var nextStatus = item.Status.Equals("Complete", StringComparison.OrdinalIgnoreCase) ? "Open" : "Complete";
-        await Api.AdvanceSubscriptionSettingsWorkflowAsync(item.WorkflowItemId, new() { Status = nextStatus });
-        await LoadWorkflowAsync();
+        try
+        {
+            await Api.AdvanceSubscriptionSettingsWorkflowAsync(item.WorkflowItemId, new() { Status = nextStatus }, platformTenantId: PlatformTenantId, pageCode: PageCode);
+            await LoadWorkflowAsync();
+        }
+        catch (Exception ex) { _loadError = $"Update failed: {ex.Message}"; }
     }
 
-    private async Task DeleteAsync(Guid workflowItemId)
+    private void ConfirmDelete(Guid workflowItemId) { _deleteId = workflowItemId; _showDelete = true; }
+    private async Task ExecuteDeleteAsync()
     {
-        await Api.DeleteSubscriptionSettingsWorkflowAsync(workflowItemId);
-        await LoadWorkflowAsync();
+        if (_deleting) return;
+        _deleting = true;
+        try
+        {
+            await Api.DeleteSubscriptionSettingsWorkflowAsync(_deleteId, platformTenantId: PlatformTenantId, pageCode: PageCode);
+            _showDelete = false;
+            await LoadWorkflowAsync();
+        }
+        catch (Exception ex) { _loadError = $"Delete failed: {ex.Message}"; }
+        finally { _deleting = false; }
     }
 
     private static string RiskCss(string risk) => risk == "High" ? "tset-status-high" : risk == "Medium" ? "tset-status-medium" : "tset-status-low";

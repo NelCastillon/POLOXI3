@@ -26,8 +26,16 @@ public sealed class TenantsController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateTenantRequest request, CancellationToken cancellationToken)
     {
+        request.CreatedByUserId = Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User);
         var id = await _service.CreateAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id }, new { id });
+    }
+
+    [HttpGet("{id:guid}/readiness")]
+    public async Task<IActionResult> Readiness(Guid id, CancellationToken cancellationToken)
+    {
+        var readiness = await _service.GetReadinessAsync(id, cancellationToken);
+        return readiness is null ? NotFound() : Ok(readiness);
     }
 
     [HttpPut("{id:guid}")]
@@ -40,21 +48,21 @@ public sealed class TenantsController : ControllerBase
     [HttpPatch("{id:guid}/suspend")]
     public async Task<IActionResult> Suspend(Guid id, CancellationToken cancellationToken)
     {
-        await _service.SetStatusAsync(id, "Suspended", cancellationToken: cancellationToken);
+        await _service.SetStatusAsync(id, "Suspended", Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User), cancellationToken);
         return NoContent();
     }
 
     [HttpPatch("{id:guid}/activate")]
     public async Task<IActionResult> Activate(Guid id, CancellationToken cancellationToken)
     {
-        await _service.SetStatusAsync(id, "Active", cancellationToken: cancellationToken);
+        await _service.SetStatusAsync(id, "Active", Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User), cancellationToken);
         return NoContent();
     }
 
     [HttpPatch("{id:guid}/terminate")]
     public async Task<IActionResult> Terminate(Guid id, CancellationToken cancellationToken)
     {
-        await _service.SetStatusAsync(id, "Terminated", cancellationToken: cancellationToken);
+        await _service.SetStatusAsync(id, "Terminated", Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User), cancellationToken);
         return NoContent();
     }
 }

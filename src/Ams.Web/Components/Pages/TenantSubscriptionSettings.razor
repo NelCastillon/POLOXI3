@@ -1,8 +1,24 @@
 @namespace Ams.Web.Components.Pages
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
+@inject CurrentUserContext CurrentUser
+@inject ApiClient Api
 
 <PageTitle>Subscription & Tenant Settings - AMS</PageTitle>
+@if (_contextError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_contextError</div>
+}
+else if (!_contextReady)
+{
+    <p role="status">Loading agency context…</p>
+}
+else
+{
+@if (PlatformTenantId.HasValue)
+{
+    <div class="alert alert-info" role="status"><i class="bi bi-buildings"></i> Managing <strong>@_tenantName</strong> · Selected agency <code>@PlatformTenantId</code> <a href="/platform/tenants">Return to tenant registry</a></div>
+}
 
 <AppPageHeader Title="Subscription & Tenant Settings"
                Subtitle="Tenant admin control center for subscription, feature entitlement, usage limits, storage, seats, billing contact, preferences, branding, notifications, and support"
@@ -11,7 +27,7 @@
         <button class="um-btn um-btn-ghost" @onclick="ResetFilters">
             <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Reset
         </button>
-        <button class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/tenant/subscription")'>
+        <button class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo(ContextUrl("/tenant/subscription"))'>
             <i class="bi bi-card-checklist" aria-hidden="true"></i> Subscription Overview
         </button>
     </Actions>
@@ -24,9 +40,9 @@
         <p>Govern subscription status, entitled features, tenant usage, storage, seats, billing contact, preferences, branding, notification policy, and support readiness.</p>
     </div>
     <div class="tenant-hero-grid">
-        @foreach (var action in _quickActions)
+        @foreach (var action in _quickActions.Where(x => !PlatformTenantId.HasValue || x.Url.StartsWith("/tenant/subscription", StringComparison.Ordinal)))
         {
-            <button class="tenant-quick-action" @onclick="() => Nav.NavigateTo(action.Url)">
+            <button class="tenant-quick-action" @onclick="() => Nav.NavigateTo(ContextUrl(action.Url))">
                 <i class="bi @action.Icon" aria-hidden="true"></i>
                 <span>@action.Label</span>
             </button>
@@ -34,12 +50,6 @@
     </div>
 </section>
 
-<section class="tenant-kpi-grid" aria-label="Subscription and tenant settings metrics">
-    @Kpi("Plan", "Enterprise", "Active subscription", "bi-award", "tenant-tone-blue")
-    @Kpi("Usage", "72%", "Average entitlement use", "bi-speedometer", "tenant-tone-amber")
-    @Kpi("Seats", "184 / 250", "Licensed users", "bi-people", "tenant-tone-green")
-    @Kpi("Support", "2 Open", "Active support cases", "bi-question-circle", "tenant-tone-red")
-</section>
 
 <section class="tenant-command-bar" aria-label="Tenant settings filters">
     <div class="tenant-search-wrap">
@@ -61,20 +71,20 @@
     </div>
 </section>
 
-<SubscriptionSettingsWorkflowManager PageCode="@PageCode"
+<SubscriptionSettingsWorkflowManager @key="(PlatformTenantId, PageCode)" TenantId="_effectiveTenantId" PlatformTenantId="PlatformTenantId" PageCode="@PageCode"
                                      Label="@WorkflowLabel"
                                      DefaultStage="@DefaultStage"
                                      DefaultCategory="@DefaultCategory" />
 
-<SubscriptionConfigManager Kind="@ConfigKind"
+<SubscriptionConfigManager @key="(PlatformTenantId, ConfigKind)" PlatformTenantId="PlatformTenantId" Kind="@ConfigKind"
                            Title="@ConfigTitle"
                            Subtitle="@ConfigSubtitle"
                            Icon="@ConfigIcon" />
 
 <section class="tenant-module-grid" aria-label="Subscription and tenant settings modules">
-    @foreach (var module in _modules)
+    @foreach (var module in _modules.Where(x => !PlatformTenantId.HasValue || x.Url.StartsWith("/tenant/subscription", StringComparison.Ordinal)))
     {
-        <button class="tenant-module-card" @onclick="() => Nav.NavigateTo(module.Url)">
+        <button class="tenant-module-card" @onclick="() => Nav.NavigateTo(ContextUrl(module.Url))">
             <span class="tenant-module-icon @ToneCss(module.Domain)"><i class="bi @module.Icon" aria-hidden="true"></i></span>
             <span class="tenant-module-content">
                 <strong>@module.Title</strong>
@@ -84,8 +94,37 @@
         </button>
     }
 </section>
+}
 
 @code {
+    [SupplyParameterFromQuery(Name = "tenantId")] public Guid? PlatformTenantId { get; set; }
+    private Guid _effectiveTenantId;
+    private string? _tenantName, _contextError;
+    private bool _contextReady;
+    private string ContextUrl(string url) => PlatformTenantId.HasValue ? $"{url}?tenantId={PlatformTenantId.Value}" : url;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _contextReady = false;
+        _contextError = null;
+        try
+        {
+            var actor = await CurrentUser.RequireAsync();
+            if (actor.TenantId == Guid.Empty) return;
+            if (PlatformTenantId.HasValue)
+            {
+                if (!actor.RoleCodes.Contains("SYSTEM_ADMIN", StringComparer.OrdinalIgnoreCase))
+                    throw new UnauthorizedAccessException("Only platform administrators can manage a selected agency.");
+                var tenant = await Api.GetTenantByIdAsync(PlatformTenantId.Value) ?? throw new InvalidOperationException("The selected agency was not found.");
+                _effectiveTenantId = tenant.TenantId;
+                _tenantName = tenant.TenantName;
+            }
+            else { _effectiveTenantId = actor.TenantId; _tenantName = actor.TenantName; }
+            _contextReady = true;
+            Breadcrumbs.SetCrumbs(new("Home", "/"), new("Subscription & Settings", ContextUrl("/tenant/subscription")));
+        }
+        catch (Exception ex) { _contextError = $"Unable to open subscription settings: {ex.Message}"; }
+    }
     [Parameter, EditorRequired] public string PageCode { get; set; } = string.Empty;
     [Parameter, EditorRequired] public string WorkflowLabel { get; set; } = string.Empty;
     [Parameter] public string DefaultStage { get; set; } = "Open";

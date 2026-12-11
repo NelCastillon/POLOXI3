@@ -1,0 +1,85 @@
+@page "/signup/verify"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@layout LoginLayout
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.AspNetCore.Components.Forms
+@inject ApiClient Api
+
+<PageTitle>Verify onboarding email | AgencyBinder</PageTitle>
+<div class="verify-page">
+    <header class="verify-topbar">
+        <a href="/signup" class="verify-brand" aria-label="AgencyBinder onboarding"><span class="verify-logo"><img src="/image/AgencyBinder.png" width="187" height="152" alt="AgencyBinder" /></span><span>AGENCY ONBOARDING<small>Insurance operations &amp; governed intelligence</small></span></a>
+        <a href="/login" class="verify-back"><i class="bi bi-arrow-left" aria-hidden="true"></i> Back to sign in</a>
+    </header>
+    <main class="verify-workspace">
+        <section class="verify-overview" aria-labelledby="verify-title">
+            <span class="verify-eyebrow"><i class="bi bi-shield-check" aria-hidden="true"></i> AGENCYBINDER · VERIFIED IDENTITY</span>
+            <div class="verify-emblem"><i class="bi @(_verified ? "bi-envelope-check" : "bi-envelope-open")" aria-hidden="true"></i></div>
+            <h1 id="verify-title">One verified identity.<br />A controlled next step.</h1>
+            <p>Confirm access to your administrator email before your agency request moves to platform review.</p>
+            <ol class="verify-steps" aria-label="Onboarding sequence">
+                <li><span>01</span><div><strong>Agency request</strong><small>Start with your agency and administrator details.</small></div></li>
+                <li class="verify-step-current" aria-current="step"><span>02</span><div><strong>Email verification</strong><small>@(_verified ? "Verified. Your request can now be reviewed." : "Paste the single-use code from your email.")</small></div></li>
+                <li><span>03</span><div><strong>Platform review &amp; setup</strong><small>Approval and provisioning are required before activation.</small></div></li>
+            </ol>
+            <div class="verify-security"><i class="bi bi-lock" aria-hidden="true"></i><span>Verification does not create an active tenant or grant application access.</span></div>
+        </section>
+        <section class="verify-card" aria-labelledby="verify-form-title">
+            <div class="verify-card-heading"><span class="verify-card-icon"><i class="bi @(_verified ? "bi-check-circle" : "bi-envelope-check")" aria-hidden="true"></i></span><div><span class="verify-eyebrow">STEP 02 · EMAIL VERIFICATION</span><h2 id="verify-form-title">@(_verified ? "Email verified" : "Verify your administrator email")</h2></div></div>
+            @if (_verified)
+            {
+                <div class="verify-success" role="status" aria-live="polite"><i class="bi bi-check-circle" aria-hidden="true"></i><div><strong>Verification complete</strong><p>Your request is awaiting platform review. Approved-template provisioning and administrator setup are still required; no tenant access has been granted.</p></div></div>
+                <div class="verify-next"><h3>What happens next?</h3><p>The platform team must review your request before agency setup can proceed. You do not need to enter the code again.</p></div>
+                <a href="/login" class="um-btn um-btn-ghost verify-secondary">Return to sign in <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+            }
+            else
+            {
+                <p class="verify-description">Open your verification email and paste the complete code below. Your code can be used once and expires 30 minutes after your request.</p>
+                @if (_error is not null)
+                {
+                    <div class="alert alert-danger verify-error" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>@_error</span></div>
+                }
+                <EditForm EditContext="_editContext" OnSubmit="VerifyAsync" FormName="agency-email-verification" novalidate>
+                    <DataAnnotationsValidator />
+                    <fieldset disabled="@_saving">
+                        <legend class="visually-hidden">Email verification</legend>
+                        <label for="verify-token">Verification code <span aria-hidden="true">*</span></label>
+                        <InputTextArea id="verify-token" class="verify-code" @bind-Value="_form.Token" rows="3" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Paste the 64-character code from your email" aria-required="true" aria-invalid="@HasCodeErrors" aria-describedby="verify-code-hint verify-code-error" />
+                        <div id="verify-code-hint" class="verify-code-hint"><i class="bi bi-key" aria-hidden="true"></i> 64 characters · letters A–F and numbers 0–9</div>
+                        <div id="verify-code-error"><ValidationMessage For="() => _form.Token" class="text-danger" /></div>
+                    </fieldset>
+                    <button type="submit" class="um-btn um-btn-primary verify-submit" disabled="@_saving" aria-busy="@_saving"><i class="bi @(_saving ? "bi-hourglass-split" : "bi-shield-check")" aria-hidden="true"></i>@(_saving ? "Verifying your code…" : "Verify email")</button>
+                </EditForm>
+                <div class="verify-help"><i class="bi bi-info-circle" aria-hidden="true"></i><div><strong>Can't find your code?</strong><p>Check your inbox and spam folder. If your code has expired, submit a new onboarding request. This does not resend the previous code.</p><a href="/signup">Start a new onboarding request <i class="bi bi-arrow-right" aria-hidden="true"></i></a></div></div>
+            }
+        </section>
+    </main>
+    <footer class="verify-footer"><span>AgencyBinder · Agency onboarding</span><span><i class="bi bi-shield-lock" aria-hidden="true"></i> Verified identity. Reviewed access.</span></footer>
+</div>
+
+@code {
+    private readonly VerificationForm _form = new();
+    private EditContext _editContext = default!;
+    private bool _saving, _verified;
+    private string? _error;
+    protected override void OnInitialized() => _editContext = new(_form);
+    private bool HasCodeErrors => _editContext.GetValidationMessages(_editContext.Field(nameof(_form.Token))).Any();
+    private async Task VerifyAsync()
+    {
+        if (_saving) return;
+        _error = null;
+        _form.Token = _form.Token.Trim();
+        if (!_editContext.Validate()) return;
+        _saving = true;
+        try { await Api.VerifyTenantOnboardingAsync(_form.Token); _verified = true; _form.Token = string.Empty; }
+        catch (Exception ex) { _error = $"Verification failed: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+    private sealed class VerificationForm
+    {
+        [Required(ErrorMessage = "Paste the verification code from your email.")]
+        [StringLength(64, MinimumLength = 64, ErrorMessage = "The verification code must contain exactly 64 characters.")]
+        [RegularExpression("^[A-Fa-f0-9]+$", ErrorMessage = "Use the code exactly as emailed: only letters A–F and numbers 0–9.")]
+        public string Token { get; set; } = string.Empty;
+    }
+}

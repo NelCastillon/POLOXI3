@@ -78,14 +78,12 @@ INSERT INTO Core.Tenant
     (TenantId, TenantCode, TenantName, StatusCode, PlanCode,
      RegionCode, IsolationMode, PrimaryDomain,
      Locale, CurrencyCode, TimeZoneId, IsActive,
-     CreatedDateUtc, GoLiveDateUtc, IsDeleted)
+     CreatedDateUtc, CreatedByUserId, GoLiveDateUtc, IsDeleted)
 VALUES
-    (@TenantId, @TenantCode, @TenantName, 'Active', @PlanCode,
+    (@TenantId, @TenantCode, @TenantName, 'Provisioning', @PlanCode,
      @RegionCode, @IsolationMode, @PrimaryDomain,
-     @Locale, @CurrencyCode, @TimeZoneId, 1,
-     GETUTCDATE(), @GoLiveDateUtc, 0);
-
-EXEC Submissions.EnsureTenantBindWorkflowConfiguration @TenantId = @TenantId;
+     @Locale, @CurrencyCode, @TimeZoneId, 0,
+     GETUTCDATE(), @CreatedByUserId, @GoLiveDateUtc, 0);
 
 COMMIT TRANSACTION;";
         var id = Guid.NewGuid();
@@ -103,8 +101,49 @@ COMMIT TRANSACTION;";
             request.CurrencyCode,
             request.TimeZoneId,
             request.GoLiveDateUtc,
+            request.CreatedByUserId,
         }, cancellationToken: cancellationToken));
         return id;
+    }
+
+    private const string ReadinessSql = """
+SELECT N'Tenant is terminated and cannot be reactivated.' WHERE EXISTS
+    (SELECT 1 FROM Core.Tenant WHERE TenantId=@Id AND StatusCode=N'Terminated')
+UNION ALL SELECT N'Approved onboarding template and administrator invitation workflow are not yet implemented.' WHERE EXISTS
+    (SELECT 1 FROM Core.Tenant WHERE TenantId=@Id AND StatusCode=N'Provisioning')
+UNION ALL SELECT N'Only shared-database tenancy is supported.' WHERE EXISTS
+    (SELECT 1 FROM Core.Tenant WHERE TenantId=@Id AND IsolationMode<>N'Shared')
+UNION ALL SELECT N'Agency profile is missing.' WHERE NOT EXISTS
+    (SELECT 1 FROM Agency.AgencyProfile WHERE TenantId=@Id AND IsDeleted=0)
+UNION ALL SELECT N'Active branch is missing.' WHERE NOT EXISTS
+    (SELECT 1 FROM Agency.Branch WHERE TenantId=@Id AND IsActive=1 AND IsDeleted=0)
+UNION ALL SELECT N'Active administrator with password credentials and a current tenant-admin role is missing.' WHERE NOT EXISTS
+    (SELECT 1 FROM IAM.[User] u JOIN IAM.UserRole ur ON ur.UserId=u.UserId AND ur.TenantId=u.TenantId
+     JOIN IAM.Role r ON r.RoleId=ur.RoleId AND (r.TenantId=u.TenantId OR r.TenantId IS NULL)
+     WHERE u.TenantId=@Id AND u.IsActive=1 AND u.IsDeleted=0 AND u.StatusCode=N'Active'
+     AND u.IsLocked=0 AND u.IsLockedOut=0 AND NULLIF(u.PasswordHash,N'') IS NOT NULL AND NULLIF(u.PasswordSalt,N'') IS NOT NULL
+     AND (u.AccountExpirationDateUtc IS NULL OR u.AccountExpirationDateUtc>SYSUTCDATETIME())
+     AND ur.IsActive=1 AND ur.IsDeleted=0 AND ur.EffectiveStartDateUtc<=SYSUTCDATETIME()
+     AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc>SYSUTCDATETIME())
+     AND r.RoleCode=N'TENANT_ADMIN' AND r.IsActive=1 AND r.IsDeleted=0)
+UNION ALL SELECT N'Normalized document configuration is missing or has foreign relationships.' WHERE NOT EXISTS
+    (SELECT 1 FROM DMS.DocumentGroup g JOIN DMS.DocumentKind k ON k.DocumentKindId=g.DocumentKindId AND k.TenantId=g.TenantId
+     JOIN DMS.DocumentCategory c ON c.DocumentCategoryId=g.CategoryId AND c.TenantId=g.TenantId AND c.DocumentKindId=k.DocumentKindId
+     WHERE g.TenantId=@Id AND g.IsActive=1 AND g.IsDeleted=0 AND k.IsActive=1 AND k.IsDeleted=0 AND c.IsActive=1 AND c.IsDeleted=0)
+UNION ALL SELECT N'Active mapped intake coverage configuration is missing.' WHERE NOT EXISTS
+    (SELECT 1 FROM Submissions.IntakeCoverageDefinition WHERE TenantId=@Id AND IsActive=1 AND IsDeleted=0 AND LobId IS NOT NULL)
+UNION ALL SELECT N'Bind workflow configuration procedure is missing.' WHERE OBJECT_ID(N'Submissions.EnsureTenantBindWorkflowConfiguration',N'P') IS NULL
+UNION ALL SELECT N'Bind workflow status configuration is missing.' WHERE NOT EXISTS
+    (SELECT 1 FROM Submissions.PolicyBindStatus WHERE TenantId=@Id AND IsActive=1 AND IsDeleted=0);
+""";
+
+    public async Task<TenantReadinessDto?> GetReadinessAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        var exists = await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM Core.Tenant WHERE TenantId=@Id AND IsDeleted=0", new { Id = id }, cancellationToken: cancellationToken));
+        if (exists == 0) return null;
+        var blockers = (await cn.QueryAsync<string>(new CommandDefinition(ReadinessSql, new { Id = id }, cancellationToken: cancellationToken))).AsList();
+        return new(id, blockers);
     }
 
     public async Task UpdateAsync(Guid id, UpdateTenantRequest request, CancellationToken cancellationToken = default)
@@ -139,12 +178,29 @@ WHERE TenantId = @Id AND IsDeleted = 0;";
 
     public async Task SetStatusAsync(Guid id, string statusCode, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
     {
+        if (statusCode is not ("Active" or "Suspended" or "Terminated"))
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Unsupported tenant lifecycle action.");
         const string sql = @"
 UPDATE Core.Tenant SET
     StatusCode = @StatusCode,
-    IsActive   = CASE WHEN @StatusCode = 'Active' THEN 1 ELSE 0 END
+    IsActive   = CASE WHEN @StatusCode = 'Active' THEN 1 ELSE 0 END,
+    ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId
 WHERE TenantId = @Id AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, StatusCode = statusCode }, cancellationToken: cancellationToken));
+        using var transaction = cn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        var currentStatus = await cn.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT StatusCode FROM Core.Tenant WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@Id AND IsDeleted=0", new { Id = id }, transaction, cancellationToken: cancellationToken));
+        if (currentStatus is null) throw new System.ComponentModel.DataAnnotations.ValidationException("Tenant was not found.");
+        if (currentStatus == "Terminated" && statusCode != "Terminated")
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Terminated tenants cannot change lifecycle state.");
+        if (currentStatus == "Provisioning" && statusCode == "Suspended")
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Provisioning tenants cannot be suspended before onboarding approval.");
+        if (statusCode == "Active")
+        {
+            var blockers = (await cn.QueryAsync<string>(new CommandDefinition(ReadinessSql, new { Id = id }, transaction, cancellationToken: cancellationToken))).AsList();
+            if (blockers.Count > 0)
+                throw new System.ComponentModel.DataAnnotations.ValidationException($"Tenant activation blocked: {string.Join(" ", blockers)}");
+        }
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, StatusCode = statusCode, ModifiedByUserId = modifiedByUserId }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 }

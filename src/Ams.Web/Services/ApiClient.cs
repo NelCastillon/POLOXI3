@@ -294,6 +294,9 @@ public sealed partial class ApiClient : IDisposable
     public Task<TenantDto?> GetTenantByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<TenantDto>($"api/tenants/{id}", cancellationToken);
 
+    public Task<TenantReadinessDto?> GetTenantReadinessAsync(Guid id, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<TenantReadinessDto>($"api/tenants/{id}/readiness", cancellationToken);
+
     public async Task<Guid> CreateTenantAsync(CreateTenantRequest request, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PostAsJsonAsync("api/tenants", request, cancellationToken);

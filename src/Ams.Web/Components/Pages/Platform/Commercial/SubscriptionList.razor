@@ -1,4 +1,6 @@
 @page "/platform/subscriptions"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SYSTEM_ADMIN")]
+@using Ams.Web.Components.Pages.Platform.Tenants
 @using Ams.Application.Common.Dtos
 @using Ams.Application.Features.Subscriptions
 @inject ApiClient Api
@@ -8,6 +10,8 @@
 <PageTitle>Subscriptions ? Platform</PageTitle>
 
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="4000" NewestOnTop="true" />
+<TenantActionWorkspace TenantId="TenantId" Active="subscriptions" Title="Subscriptions" Description="Commercial agreements, renewal dates and plan assignments" Icon="bi-card-checklist">
+@if (_loadError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
 
 <AppPageHeader Title="Subscriptions"
                Subtitle="Tenant subscription management"
@@ -165,7 +169,7 @@
 </div>
 
 <!-- Create Dialog -->
-<AppModal @bind-Visible="_showCreateDialog" Width="560px" IsModal="true" ShowCloseIcon="true" Header="Add Subscription" CssClass="td-dialog">
+<TenantActionModal @bind-Visible="_showCreateDialog" IsBusy="_saving" Header="Add Subscription">
     <DialogTemplates>
         <Content>
             <div class="td-dialog-body">
@@ -209,10 +213,10 @@
         <DialogButton Content="Cancel" CssClass="um-btn um-btn-ghost" OnClick="() => _showCreateDialog = false" />
         <DialogButton Content="Add Subscription" IsPrimary="true" CssClass="um-btn um-btn-primary" OnClick="ConfirmCreate" Disabled="_saving" />
     </DialogButtons>
-</AppModal>
+</TenantActionModal>
 
 <!-- Upgrade Dialog -->
-<AppModal @bind-Visible="_showUpgradeDialog" Width="480px" IsModal="true" ShowCloseIcon="true" Header="Upgrade Subscription" CssClass="td-dialog">
+<TenantActionModal @bind-Visible="_showUpgradeDialog" IsBusy="_saving" Header="Upgrade Subscription">
     <DialogTemplates>
         <Content>
             <div class="td-dialog-body">
@@ -233,10 +237,10 @@
         <DialogButton Content="Cancel" CssClass="um-btn um-btn-ghost" OnClick="() => _showUpgradeDialog = false" />
         <DialogButton Content="Upgrade" IsPrimary="true" CssClass="um-btn um-btn-primary" OnClick="ConfirmUpgrade" Disabled="_saving" />
     </DialogButtons>
-</AppModal>
+</TenantActionModal>
 
 <!-- Downgrade Dialog -->
-<AppModal @bind-Visible="_showDowngradeDialog" Width="480px" IsModal="true" ShowCloseIcon="true" Header="Downgrade Subscription" CssClass="td-dialog">
+<TenantActionModal @bind-Visible="_showDowngradeDialog" IsBusy="_saving" Header="Downgrade Subscription">
     <DialogTemplates>
         <Content>
             <div class="td-dialog-body">
@@ -260,10 +264,10 @@
         <DialogButton Content="Cancel" CssClass="um-btn um-btn-ghost" OnClick="() => _showDowngradeDialog = false" />
         <DialogButton Content="Downgrade" CssClass="um-btn um-btn-warning" OnClick="ConfirmDowngrade" Disabled="_saving" />
     </DialogButtons>
-</AppModal>
+</TenantActionModal>
 
 <!-- Renew Dialog -->
-<AppModal @bind-Visible="_showRenewDialog" Width="440px" IsModal="true" ShowCloseIcon="true" Header="Renew Subscription" CssClass="td-dialog">
+<TenantActionModal @bind-Visible="_showRenewDialog" IsBusy="_saving" Header="Renew Subscription">
     <DialogTemplates>
         <Content>
             <div class="td-dialog-body">
@@ -279,10 +283,10 @@
         <DialogButton Content="Cancel" CssClass="um-btn um-btn-ghost" OnClick="() => _showRenewDialog = false" />
         <DialogButton Content="Renew" IsPrimary="true" CssClass="um-btn um-btn-primary" OnClick="ConfirmRenew" Disabled="_saving" />
     </DialogButtons>
-</AppModal>
+</TenantActionModal>
 
 <!-- Add Add-on Dialog -->
-<AppModal @bind-Visible="_showAddonDialog" Width="480px" IsModal="true" ShowCloseIcon="true" Header="Add Add-on" CssClass="td-dialog">
+<TenantActionModal @bind-Visible="_showAddonDialog" IsBusy="_saving" Header="Add Add-on">
     <DialogTemplates>
         <Content>
             <div class="td-dialog-body">
@@ -302,10 +306,10 @@
         <DialogButton Content="Cancel" CssClass="um-btn um-btn-ghost" OnClick="() => _showAddonDialog = false" />
         <DialogButton Content="Add Add-on" IsPrimary="true" CssClass="um-btn um-btn-primary" OnClick="ConfirmAddon" Disabled="_saving" />
     </DialogButtons>
-</AppModal>
+</TenantActionModal>
 
 <!-- Cancel Dialog -->
-<AppModal @bind-Visible="_showCancelDialog" Width="440px" IsModal="true" ShowCloseIcon="true" Header="Cancel Subscription" CssClass="td-dialog">
+<TenantActionModal @bind-Visible="_showCancelDialog" IsBusy="_saving" Header="Cancel Subscription">
     <DialogTemplates>
         <Content>
             <div class="td-dialog-body">
@@ -320,10 +324,10 @@
         <DialogButton Content="Keep Subscription" CssClass="um-btn um-btn-ghost" OnClick="() => _showCancelDialog = false" />
         <DialogButton Content="Cancel Subscription" CssClass="um-btn um-btn-warning" OnClick="ConfirmCancel" Disabled="_saving" />
     </DialogButtons>
-</AppModal>
+</TenantActionModal>
 
 <!-- Delete Dialog -->
-<AppModal @bind-Visible="_showDeleteDialog" Width="440px" IsModal="true" ShowCloseIcon="false">
+<TenantActionModal @bind-Visible="_showDeleteDialog" IsBusy="_saving" Header="Delete Subscription">
     <DialogTemplates>
         <Content>
             <div class="um-confirm-dialog">
@@ -339,9 +343,12 @@
             </div>
         </Content>
     </DialogTemplates>
-</AppModal>
+</TenantActionModal>
 
+</TenantActionWorkspace>
 @code {
+    [Parameter, SupplyParameterFromQuery] public Guid? TenantId { get; set; }
+    private string? _loadError;
     private AppGrid<SubscriptionDto>? _grid;
     private EnterpriseToast? _toast;
 
@@ -414,10 +421,12 @@
     private async Task LoadAsync()
     {
         _loading = true;
+        _loadError = null;
         StateHasChanged();
         try
         {
             var result = await Api.SearchSubscriptionsAsync(
+                tenantId: TenantId,
                 searchTerm:  _searchTerm,
                 planId:      _planIdFilter == Guid.Empty ? null : _planIdFilter,
                 statusCode:  _statusFilter,
@@ -426,8 +435,9 @@
                 pastDue:     _pastDueOnly ? true : null);
             _subscriptions = result?.Items?.ToList() ?? [];
         }
-        catch
+        catch (Exception ex)
         {
+            _loadError = $"Unable to load subscriptions: {ex.Message}";
             _subscriptions = [];
         }
         finally
@@ -444,8 +454,9 @@
             var result = await Api.SearchPlansAsync(null);
             _plans = result?.Items?.ToList() ?? [];
         }
-        catch
+        catch (Exception ex)
         {
+            _loadError = $"Unable to load subscription plans: {ex.Message}";
             _plans = [];
         }
     }
@@ -459,7 +470,7 @@
     private void OpenCreate()
     {
         _createForm = new CreateSubscriptionRequest { StartDateUtc = DateTime.UtcNow };
-        _createTenantIdStr = "";
+        _createTenantIdStr = TenantId?.ToString() ?? "";
         _showCreateDialog = true;
     }
 
@@ -561,10 +572,7 @@
         _saving = true;
         try
         {
-            // Add-on endpoint is a POST; fire and forget result for now
-            await Task.CompletedTask;
-            _showAddonDialog = false;
-            await ShowToast("Add-on Added", $"Add-on '{_addonCode.Trim()}' has been recorded for {_actionTarget.TenantName}.", "enterprise-toast-success");
+            await ShowToast("Unavailable", "Add-on persistence is not implemented. No add-on was created.", "enterprise-toast-danger");
         }
         finally { _saving = false; }
     }

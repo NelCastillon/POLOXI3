@@ -1,19 +1,22 @@
 @page "/platform/tenants"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SYSTEM_ADMIN")]
 @using Ams.Application.Features.Tenants
 @inject ApiClient Api
 @inject BreadcrumbService Breadcrumbs
 @inject NavigationManager Nav
 
 <PageTitle>Tenant Registry</PageTitle>
+<div class="tl-page">
 
 <AppPageHeader Title="Tenant Registry"
-               Subtitle="Master list of all tenants provisioned on the platform"
+               Subtitle="Tenant lifecycle, deployment configuration and agency access"
                Icon="bi-buildings">
     <Actions>
+        <button class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/platform/tenants/onboarding")'><i class="bi bi-shield-check"></i> Onboarding review</button>
         <button class="um-btn um-btn-ghost" @onclick="LoadAsync" title="Refresh" disabled="@_loading">
             <i class="bi bi-arrow-clockwise @(_loading ? "tl-spin" : "")" aria-hidden="true"></i> Refresh
         </button>
-        <button class="um-btn um-btn-ghost" @onclick="ExportAsync">
+        <button class="um-btn um-btn-ghost" disabled title="Tenant export is not implemented">
             <i class="bi bi-download" aria-hidden="true"></i> Export
         </button>
         <button class="um-btn um-btn-primary" @onclick="OpenCreate">
@@ -24,52 +27,12 @@
 
 @* -- KPI strip -------------------------------------------- *@
 <div class="tl-kpi-row">
-    <AppMetricCard Label="Total Tenants"
-                   Value="@_kpiTotal.ToString()"
-                   Icon="bi-buildings"
-                   Variant="blue"
-                   Loading="@_loading" />
-
-    <AppMetricCard Label="Active"
-                   Value="@_kpiActive.ToString()"
-                   Icon="bi-building-check"
-                   Variant="green"
-                   SubLabel="@($"{_kpiActiveRate}% of total")"
-                   Loading="@_loading"
-                   OnClick="@(() => QuickFilterStatus("Active"))">
-        <Footer>
-            <div class="tl-progress-bar">
-                <div class="tl-progress-fill tl-progress-fill--green" style="width:@_kpiActiveRate%"></div>
-            </div>
-        </Footer>
-    </AppMetricCard>
-
-    <AppMetricCard Label="Suspended"
-                   Value="@_kpiSuspended.ToString()"
-                   Icon="bi-building-exclamation"
-                   Variant="amber"
-                   Loading="@_loading"
-                   OnClick="@(() => QuickFilterStatus("Suspended"))" />
-
-    <AppMetricCard Label="Terminated"
-                   Value="@_kpiTerminated.ToString()"
-                   Icon="bi-building-x"
-                   Variant="red"
-                   Loading="@_loading"
-                   OnClick="@(() => QuickFilterStatus("Terminated"))" />
-
-    <AppMetricCard Label="Total Active Users"
-                   Value="@_kpiUsers.ToString("N0")"
-                   Icon="bi-people"
-                   Variant="blue"
-                   Loading="@_loading" />
-
-    <AppMetricCard Label="Dedicated Tenants"
-                   Value="@_kpiDedicated.ToString()"
-                   Icon="bi-hdd-rack"
-                   Variant="purple"
-                   SubLabel="@($"{_all.Count - _kpiDedicated} shared")"
-                   Loading="@_loading" />
+    <button class="tl-kpi @(_kpiFilter == "all" ? "tl-kpi--active" : "")" @onclick='() => SetKpi("all")' aria-pressed="@(_kpiFilter == "all")" title="Show all tenants"><span class="tl-kpi-top"><span>Tenant portfolio</span><i class="bi bi-buildings"></i></span><strong>@_kpiTotal</strong><small>All lifecycle stages <i class="bi bi-arrow-up-right"></i></small></button>
+    <button class="tl-kpi tl-kpi--green @(_kpiFilter == "Active" ? "tl-kpi--active" : "")" @onclick='() => SetKpi("Active")' aria-pressed="@(_kpiFilter == "Active")" title="Show active tenants"><span class="tl-kpi-top"><span>Active agencies</span><i class="bi bi-building-check"></i></span><strong>@_kpiActive</strong><small>@_kpiActiveRate% of portfolio <i class="bi bi-arrow-up-right"></i></small></button>
+    <button class="tl-kpi tl-kpi--amber @(_kpiFilter == "Suspended" ? "tl-kpi--active" : "")" @onclick='() => SetKpi("Suspended")' aria-pressed="@(_kpiFilter == "Suspended")" title="Show suspended tenants"><span class="tl-kpi-top"><span>Suspended</span><i class="bi bi-pause-circle"></i></span><strong>@_kpiSuspended</strong><small>Access temporarily paused <i class="bi bi-arrow-up-right"></i></small></button>
+    <button class="tl-kpi tl-kpi--red @(_kpiFilter == "Terminated" ? "tl-kpi--active" : "")" @onclick='() => SetKpi("Terminated")' aria-pressed="@(_kpiFilter == "Terminated")" title="Show terminated tenants"><span class="tl-kpi-top"><span>Terminated</span><i class="bi bi-building-x"></i></span><strong>@_kpiTerminated</strong><small>Closed lifecycle records <i class="bi bi-arrow-up-right"></i></small></button>
+    <button class="tl-kpi @(_kpiFilter == "users" ? "tl-kpi--active" : "")" @onclick='() => SetKpi("users")' aria-pressed="@(_kpiFilter == "users")" title="Show tenants with reported active users"><span class="tl-kpi-top"><span>Reported active users</span><i class="bi bi-people"></i></span><strong>@_kpiUsers.ToString("N0")</strong><small>Filter agencies with users <i class="bi bi-arrow-up-right"></i></small></button>
+    <button class="tl-kpi tl-kpi--purple @(_kpiFilter == "dedicated" ? "tl-kpi--active" : "")" @onclick='() => SetKpi("dedicated")' aria-pressed="@(_kpiFilter == "dedicated")" title="Show non-shared tenants"><span class="tl-kpi-top"><span>Non-shared tenants</span><i class="bi bi-hdd-rack"></i></span><strong>@_kpiDedicated</strong><small>@(_all.Count - _kpiDedicated) shared <i class="bi bi-arrow-up-right"></i></small></button>
 </div>
 
 @* -- Region / Plan breakdown strip ----------------------- *@
@@ -80,10 +43,9 @@
             <span class="tl-breakdown-label"><i class="bi bi-geo-alt"></i> By Region</span>
             @foreach (var grp in _all.GroupBy(x => x.RegionCode).OrderByDescending(g => g.Count()))
             {
-                var pct = (int)Math.Round(grp.Count() * 100.0 / _all.Count);
                 <span class="tl-breakdown-chip">
                     <span class="tl-breakdown-chip-dot tl-dot--blue"></span>
-                    @grp.Key
+                    @(string.IsNullOrWhiteSpace(grp.Key) ? "Region not set" : grp.Key)
                     <span class="tl-breakdown-chip-count">@grp.Count()</span>
                 </span>
             }
@@ -91,7 +53,7 @@
         <div class="tl-breakdown-sep"></div>
         <div class="tl-breakdown-group">
             <span class="tl-breakdown-label"><i class="bi bi-award"></i> By Plan</span>
-            @foreach (var grp in _all.GroupBy(x => string.IsNullOrWhiteSpace(x.PlanCode) ? "?" : x.PlanCode).OrderByDescending(g => g.Count()))
+            @foreach (var grp in _all.GroupBy(x => string.IsNullOrWhiteSpace(x.PlanCode) ? "Plan not set" : x.PlanCode).OrderByDescending(g => g.Count()))
             {
                 <span class="tl-breakdown-chip">
                     <span class="tl-breakdown-chip-dot tl-dot--purple"></span>
@@ -119,71 +81,30 @@
 }
 
 <!-- Filter toolbar -->
-<AppFilterPanel @bind-SearchValue="_search"
-                OnSearch="OnSearchAsync"
-                SearchPlaceholder="Search by code or name?">
-    <Filters>
-        <AppSelect TValue="string" TItem="LabelValue"
-                        DataSource="_statusOptions"
-                        Placeholder="Status"
-                        ShowClearButton="true"
-                        Width="140px"
-                        Value="_filterStatus"
-                        ValueChanged="@((string v) => { _filterStatus = v; ApplyFilters(); })">
-            
-        </AppSelect>
-        <AppSelect TValue="string" TItem="LabelValue"
-                        DataSource="_regionOptions"
-                        Placeholder="Region"
-                        ShowClearButton="true"
-                        Width="140px"
-                        Value="_filterRegion"
-                        ValueChanged="@((string v) => { _filterRegion = v; ApplyFilters(); })">
-            
-        </AppSelect>
-        <AppSelect TValue="string" TItem="LabelValue"
-                        DataSource="_isolationOptions"
-                        Placeholder="Isolation"
-                        ShowClearButton="true"
-                        Width="150px"
-                        Value="_filterIsolation"
-                        ValueChanged="@((string v) => { _filterIsolation = v; ApplyFilters(); })">
-            
-        </AppSelect>
-        <AppSelect TValue="string" TItem="LabelValue"
-                        DataSource="_planOptions"
-                        Placeholder="Plan"
-                        ShowClearButton="true"
-                        Width="140px"
-                        Value="_filterPlan"
-                        ValueChanged="@((string v) => { _filterPlan = v; ApplyFilters(); })">
-            
-        </AppSelect>
-        <AppSelect TValue="string" TItem="LabelValue"
-                        DataSource="_billingStatusOptions"
-                        Placeholder="Billing Status"
-                        ShowClearButton="true"
-                        Width="150px"
-                        Value="_filterBillingStatus"
-                        ValueChanged="@((string v) => { _filterBillingStatus = v; ApplyFilters(); })">
-            
-        </AppSelect>
-        <AppDatePicker TValue="DateTime?" Placeholder="Created from" Width="150px"
-                      Value="_filterCreatedFrom"
-                      ValueChanged="@((DateTime? v) => { _filterCreatedFrom = v; ApplyFilters(); })"
-                      Format="dd MMM yyyy" ShowClearButton="true" />
-        <AppDatePicker TValue="DateTime?" Placeholder="Created to" Width="150px"
-                      Value="_filterCreatedTo"
-                      ValueChanged="@((DateTime? v) => { _filterCreatedTo = v; ApplyFilters(); })"
-                      Format="dd MMM yyyy" ShowClearButton="true" />
-        <AppCheckBox @bind-Checked="_filterSuspendedOnly"
-                    Label="Suspended only"
-                    @onclick="() => { _filterSuspendedOnly = !_filterSuspendedOnly; ApplyFilters(); }" />
-    </Filters>
-</AppFilterPanel>
+<section class="tl-filters" aria-label="Tenant filters">
+    <div class="tl-filter-main">
+        <label class="tl-search"><span>Search tenants</span><div><i class="bi bi-search" aria-hidden="true"></i><input placeholder="Search name, code or domain" @bind="_search" @bind:event="oninput" @bind:after="ApplyFilters" /></div></label>
+        <label>Status<select @bind="_filterStatus" @bind:after="ApplyFilters"><option value="">All statuses</option>@foreach (var option in _statusOptions) { <option value="@option.Value">@option.Label</option> }</select></label>
+        <label>Region<select @bind="_filterRegion" @bind:after="ApplyFilters"><option value="">All regions</option>@foreach (var option in _regionOptions) { <option value="@option.Value">@option.Label</option> }</select></label>
+        <label>Isolation<select @bind="_filterIsolation" @bind:after="ApplyFilters"><option value="">All modes</option>@foreach (var option in _isolationOptions) { <option value="@option.Value">@option.Label</option> }</select></label>
+        <label>Plan<select @bind="_filterPlan" @bind:after="ApplyFilters"><option value="">All plans</option>@foreach (var option in _planOptions) { <option value="@option.Value">@option.Label</option> }</select></label>
+    </div>
+    <div class="tl-filter-secondary">
+        <label>Created from<input type="date" @bind="_filterCreatedFrom" @bind:after="ApplyFilters" /></label>
+        <label>Created to<input type="date" @bind="_filterCreatedTo" @bind:after="ApplyFilters" /></label>
+        <label class="tl-checkbox"><input type="checkbox" @bind="_filterSuspendedOnly" @bind:after="ApplyFilters" /> Suspended only</label>
+        <button class="um-btn um-btn-ghost um-btn-sm" @onclick="ClearFilters"><i class="bi bi-arrow-counterclockwise"></i> Reset filters</button>
+        <span class="tl-results">@_filtered.Count of @_all.Count tenants</span>
+    </div>
+</section>
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
 
 <!-- Grid -->
-<div class="um-grid-card app-datagrid">
+<section class="tl-registry">
+    <div class="tl-registry-heading"><div><span class="tl-eyebrow">PLATFORM DIRECTORY</span><h2>Agency tenants <span>@_filtered.Count</span></h2></div><span class="tl-muted">Select a row to manage its tenant</span></div>
     @if (_loading)
     {
         <div class="um-loading-overlay" aria-live="polite" aria-label="Loading?">
@@ -191,80 +112,64 @@
             <span>Loading tenants?</span>
         </div>
     }
-    <AppGrid @ref="_grid"
-            TValue="TenantDto"
-            DataSource="@_filtered"
-            AllowPaging="true"
-            AllowSorting="true"
-            EnableHover="true"
-            RowHeight="52">
-        
-        
-        <GridEvents TValue="TenantDto" RowSelected="OnRowSelected" RowDeselected="OnRowDeselected" OnRecordDoubleClick="OnRowDoubleClick" />
-        <GridColumns>
-            <GridColumn Field="@nameof(TenantDto.TenantCode)"    HeaderText="Code"           Width="110" />
-            <GridColumn Field="@nameof(TenantDto.TenantName)"    HeaderText="Name"           Width="190" />
-            <GridColumn Field="@nameof(TenantDto.StatusCode)"    HeaderText="Status"         Width="120">
-                <Template>
-                    @{ var row = (TenantDto)context; }
-                    <span class="@StatusBadgeClass(row.StatusCode)">@row.StatusCode</span>
-                </Template>
-            </GridColumn>
-            <GridColumn Field="@nameof(TenantDto.RegionCode)"    HeaderText="Region"         Width="110" />
-            <GridColumn Field="@nameof(TenantDto.PlanCode)"      HeaderText="Plan"           Width="110" />
-            <GridColumn Field="@nameof(TenantDto.IsolationMode)" HeaderText="Isolation"      Width="110" />
-            <GridColumn Field="@nameof(TenantDto.PrimaryDomain)" HeaderText="Primary Domain" Width="170" />
-            <GridColumn Field="@nameof(TenantDto.ActiveUsers)"   HeaderText="Active Users"   Width="100" TextAlign=@("Right") />
-            <GridColumn HeaderText="Storage Used" Width="110" AllowSorting="false">
-                <Template>
-                    <span class="tl-muted">?</span>
-                </Template>
-            </GridColumn>
-            <GridColumn Field="@nameof(TenantDto.CreatedDateUtc)" HeaderText="Created"        Format="d" Width="110" />
-            <GridColumn HeaderText="" Width="210" AllowSorting="false">
-                <Template>
-                    @{ var row = (TenantDto)context; }
+    <div class="tl-table-scroll">
+    <table class="tl-table">
+        <thead><tr><th><button @onclick='() => SortBy("name")'>Agency <i class="bi bi-arrow-down-up"></i></button></th><th><button @onclick='() => SortBy("status")'>Status <i class="bi bi-arrow-down-up"></i></button></th><th>Deployment</th><th>Plan</th><th class="tl-number">Reported users</th><th><button @onclick='() => SortBy("created")'>Created <i class="bi bi-arrow-down-up"></i></button></th><th class="tl-actions-heading">Actions</th></tr></thead>
+        <tbody>
+            @foreach (var row in VisibleRows)
+            {
+                <tr class="@(_selected?.TenantId == row.TenantId ? "tl-selected" : "")" @onclick="() => _selected = row" @ondblclick="() => OpenView(row)" @key="row.TenantId">
+                    <td><div class="tl-agency"><span class="tl-agency-icon"><i class="bi bi-buildings"></i></span><div><button class="tl-name" @onclick="() => OpenView(row)" @onclick:stopPropagation="true">@row.TenantName</button><div class="tl-agency-meta"><code>@row.TenantCode</code><span>@(string.IsNullOrWhiteSpace(row.PrimaryDomain) ? "Domain not set" : row.PrimaryDomain)</span></div></div></div></td>
+                    <td><span class="@StatusPillClass(row.StatusCode)">@row.StatusCode</span></td>
+                    <td><strong class="tl-cell-title">@(string.IsNullOrWhiteSpace(row.RegionCode) ? "Region not set" : row.RegionCode)</strong><small class="tl-cell-sub">@row.IsolationMode</small></td>
+                    <td><span class="tl-plan">@(string.IsNullOrWhiteSpace(row.PlanCode) ? "Not set" : row.PlanCode)</span></td>
+                    <td class="tl-number">@row.ActiveUsers.ToString("N0")</td>
+                    <td class="tl-date">@row.CreatedDateUtc.ToString("dd MMM yyyy")</td>
+                    <td @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
                     <div class="tl-row-actions">
-                        <button class="um-btn um-btn-xs um-btn-ghost" title="Open detail"
-                                @onclick="() => OpenView(row)">
-                            <i class="bi bi-eye" aria-hidden="true"></i>
+                        <button class="tl-open-action" title="Open tenant workspace"
+                                @onclick="() => OpenView(row)" @onclick:stopPropagation="true">
+                            <i class="bi bi-arrow-up-right" aria-hidden="true"></i> Open
                         </button>
-                        <button class="um-btn um-btn-xs um-btn-ghost" title="Features"
-                                @onclick='() => Nav.NavigateTo($"/platform/features?tenantId={row.TenantId}")'>
-                            <i class="bi bi-toggles" aria-hidden="true"></i>
+                        <details class="tl-action-menu"><summary aria-label="Manage @row.TenantName"><i class="bi bi-sliders2"></i> Manage <i class="bi bi-chevron-down"></i></summary><div class="tl-action-popover"><span class="tl-action-caption">@row.TenantName</span>
+                        <button @onclick='() => Nav.NavigateTo($"/tenant/subscription/features?tenantId={row.TenantId}")' @onclick:stopPropagation="true">
+                            <i class="bi bi-toggles" aria-hidden="true"></i><span>Enabled Features<small>Open existing subscription settings</small></span>
                         </button>
-                        <button class="um-btn um-btn-xs um-btn-ghost" title="Usage"
-                                @onclick='() => Nav.NavigateTo($"/platform/usage?tenantId={row.TenantId}")'>
-                            <i class="bi bi-bar-chart-line" aria-hidden="true"></i>
+                        <button @onclick='() => Nav.NavigateTo($"/tenant/subscription/usage?tenantId={row.TenantId}")' @onclick:stopPropagation="true">
+                            <i class="bi bi-bar-chart-line" aria-hidden="true"></i><span>Usage & Limits<small>Open existing usage settings</small></span>
                         </button>
-                        <button class="um-btn um-btn-xs um-btn-ghost" title="Subscription"
-                                @onclick='() => Nav.NavigateTo($"/platform/subscriptions?tenantId={row.TenantId}")'>
-                            <i class="bi bi-card-checklist" aria-hidden="true"></i>
+                        <button @onclick='() => Nav.NavigateTo($"/tenant/subscription?tenantId={row.TenantId}")' @onclick:stopPropagation="true">
+                            <i class="bi bi-card-checklist" aria-hidden="true"></i><span>Subscription Overview<small>Open existing subscription settings</small></span>
                         </button>
-                        <button class="um-btn um-btn-xs um-btn-ghost" title="Impersonate Admin"
-                                @onclick="() => OpenImpersonate(row)">
-                            <i class="bi bi-person-fill-gear" aria-hidden="true"></i>
+                        <button title="Administrator impersonation is not implemented" disabled>
+                            <i class="bi bi-person-fill-gear" aria-hidden="true"></i><span>Administrator access<small>Impersonation unavailable</small></span>
                         </button>
                         @if (row.StatusCode == "Active")
                         {
-                            <button class="um-btn um-btn-xs um-btn-warning" title="Suspend"
-                                    @onclick="() => OpenSuspend(row)">
-                                <i class="bi bi-pause-circle" aria-hidden="true"></i>
+                            <button class="tl-action-danger" @onclick="() => OpenSuspend(row)" @onclick:stopPropagation="true">
+                                <i class="bi bi-pause-circle" aria-hidden="true"></i><span>Suspend access<small>Requires confirmation</small></span>
                             </button>
                         }
                         else if (row.StatusCode == "Suspended")
                         {
-                            <button class="um-btn um-btn-xs um-btn-ghost" title="Activate"
-                                    @onclick="() => OpenActivate(row)">
-                                <i class="bi bi-play-circle" aria-hidden="true"></i>
+                            <button @onclick="() => OpenActivate(row)" @onclick:stopPropagation="true">
+                                <i class="bi bi-play-circle" aria-hidden="true"></i><span>Reactivate tenant<small>Subject to readiness checks</small></span>
                             </button>
                         }
+                        </div></details>
                     </div>
-                </Template>
-            </GridColumn>
-        </GridColumns>
-    </AppGrid>
-</div>
+                    </td>
+                </tr>
+            }
+            @if (!_loading && _filtered.Count == 0)
+            {
+                <tr><td colspan="7"><div class="tl-empty"><i class="bi bi-search"></i><strong>No tenants match these filters</strong><span>Adjust your search or reset the filters to see the portfolio.</span><button class="um-btn um-btn-ghost um-btn-sm" @onclick="ClearFilters">Reset filters</button></div></td></tr>
+            }
+        </tbody>
+    </table>
+    </div>
+    <div class="tl-table-footer"><span>@_filtered.Count matching tenants · Page @_page of @PageCount</span><div><label>Rows <select @bind="_pageSize" @bind:after="ResetPage"><option value="10">10</option><option value="25">25</option><option value="50">50</option></select></label><button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_page <= 1)" @onclick="() => _page--" aria-label="Previous page"><i class="bi bi-chevron-left"></i></button><button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_page >= PageCount)" @onclick="() => _page++" aria-label="Next page"><i class="bi bi-chevron-right"></i></button></div></div>
+</section>
 
 @* -- Contextual AppToolbar (shown when a row is selected) -- *@
 @if (_selected is not null)
@@ -275,64 +180,17 @@
             <strong>@_selected.TenantName</strong>
             <span class="@StatusBadgeClass(_selected.StatusCode)">@_selected.StatusCode</span>
         </div>
-        <AppToolbar CssClass="tl-action-toolbar">
-            <ToolbarEvents Clicked="OnToolbarClick" />
-            <ToolbarItems>
-                <ToolbarItem Id="tb-view"
-                             Text="View"
-                             TooltipText="Open detail"
-                             PrefixIcon="e-icons e-eye" />
-                <ToolbarItem Id="tb-edit"
-                             Text="Edit"
-                             TooltipText="Edit tenant"
-                             PrefixIcon="e-icons e-edit" />
-                <ToolbarItem Type="ItemType.Separator" />
-                <ToolbarItem Id="tb-plan"
-                             Text="Assign Plan"
-                             TooltipText="Assign or upgrade plan"
-                             PrefixIcon="e-icons e-award"
-                             Disabled="@(_selected.StatusCode == "Terminated")" />
-                <ToolbarItem Id="tb-region"
-                             Text="Move Region"
-                             TooltipText="Move to another region"
-                             PrefixIcon="e-icons e-location"
-                             Disabled="@(_selected.StatusCode == "Terminated")" />
-                <ToolbarItem Id="tb-usage"
-                             Text="View Usage"
-                             TooltipText="View tenant usage dashboard"
-                             PrefixIcon="e-icons e-chart" />
-                <ToolbarItem Type="ItemType.Separator" />
-                <ToolbarItem Id="tb-impersonate"
-                             Text="Impersonate Admin"
-                             TooltipText="Start impersonation session for this tenant's admin"
-                             PrefixIcon="e-icons e-user"
-                             CssClass="tl-tb-impersonate"
-                             Disabled="@(_selected.StatusCode != "Active")" />
-                <ToolbarItem Type="ItemType.Separator" />
-                <ToolbarItem Id="tb-suspend"
-                             Text="Suspend"
-                             TooltipText="Suspend tenant"
-                             PrefixIcon="e-icons e-pause"
-                             CssClass="tl-tb-warn"
-                             Disabled="@(_selected.StatusCode != "Active")" />
-                <ToolbarItem Id="tb-activate"
-                             Text="Activate"
-                             TooltipText="Reactivate suspended tenant"
-                             PrefixIcon="e-icons e-play"
-                             Disabled="@(_selected.StatusCode != "Suspended")" />
-                <ToolbarItem Id="tb-terminate"
-                             Text="Terminate"
-                             TooltipText="Permanently terminate tenant"
-                             PrefixIcon="e-icons e-close"
-                             CssClass="tl-tb-danger"
-                             Disabled="@(_selected.StatusCode == "Terminated")" />
-                <ToolbarItem Type="ItemType.Separator" />
-                <ToolbarItem Id="tb-export"
-                             Text="Export"
-                             TooltipText="Export filtered list"
-                             PrefixIcon="e-icons e-export" />
-            </ToolbarItems>
-        </AppToolbar>
+        <div class="tl-selected-actions">
+            <button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenView(_selected)"><i class="bi bi-eye"></i> View details</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil"></i> Edit tenant</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_selected.StatusCode == "Terminated")" @onclick="() => OpenUpgradePlan(_selected)"><i class="bi bi-award"></i> Assign plan</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_selected.StatusCode == "Terminated")" @onclick="() => OpenMoveRegion(_selected)"><i class="bi bi-geo-alt"></i> Move region</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo($"/tenant/subscription/usage?tenantId={_selected.TenantId}")'><i class="bi bi-bar-chart-line"></i> Usage & Limits</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" disabled title="Administrator impersonation is not implemented"><i class="bi bi-person-fill-gear"></i> Impersonate</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_selected.StatusCode != "Active")" @onclick="() => OpenSuspend(_selected)"><i class="bi bi-pause-circle"></i> Suspend</button>
+            <button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_selected.StatusCode != "Suspended")" @onclick="() => OpenActivate(_selected)"><i class="bi bi-play-circle"></i> Activate</button>
+            <button class="um-btn um-btn-danger um-btn-sm" disabled="@(_selected.StatusCode == "Terminated")" @onclick="() => OpenTerminate(_selected)"><i class="bi bi-x-circle"></i> Terminate</button>
+        </div>
     </div>
 }
 
@@ -342,32 +200,26 @@
                   OnSaved="OnDrawerSavedAsync" />
 
 <!-- Suspend confirm -->
-<AppConfirmActionDialog @bind-Visible="_showSuspend"
+<TenantLifecycleDialog @bind-Visible="_showSuspend" Tenant="_actionTarget"
                         Title="Suspend Tenant"
-                        Message="@($"Suspend \"{_actionTarget?.TenantName}\"?")"
                         Detail="The tenant and all its users will lose platform access until reactivated."
-                        Variant="warning"
-                        ConfirmText="Suspend"
+                        Icon="bi-pause-circle" Danger="true"
                         IsBusy="_confirming"
                         OnConfirm="ExecuteSuspendAsync" />
 
 <!-- Activate confirm -->
-<AppConfirmActionDialog @bind-Visible="_showActivate"
+<TenantLifecycleDialog @bind-Visible="_showActivate" Tenant="_actionTarget"
                         Title="Activate Tenant"
-                        Message="@($"Activate \"{_actionTarget?.TenantName}\"?")"
                         Detail="The tenant will regain full platform access."
-                        Variant="primary"
-                        ConfirmText="Activate"
+                        Icon="bi-play-circle"
                         IsBusy="_confirming"
                         OnConfirm="ExecuteActivateAsync" />
 
 <!-- Terminate confirm -->
-<AppConfirmActionDialog @bind-Visible="_showTerminate"
+<TenantLifecycleDialog @bind-Visible="_showTerminate" Tenant="_actionTarget"
                         Title="Terminate Tenant"
-                        Message="@($"Permanently terminate \"{_actionTarget?.TenantName}\"?")"
                         Detail="This action is irreversible. The tenant will be terminated and all access revoked."
-                        Variant="danger"
-                        ConfirmText="Terminate"
+                        Icon="bi-x-octagon" Danger="true"
                         IsBusy="_confirming"
                         OnConfirm="ExecuteTerminateAsync" />
 
@@ -469,10 +321,10 @@
 
 <!-- Toast -->
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="4000" NewestOnTop="true" />
+</div>
 
 @code {
     // -- Refs -------------------------------------------------------------------
-    private AppGrid<TenantDto>? _grid;
     private EnterpriseToast?           _toast;
 
     // -- Data -------------------------------------------------------------------
@@ -486,12 +338,33 @@
     private int    _kpiSuspended  => _all.Count(x => x.StatusCode == "Suspended");
     private int    _kpiTerminated => _all.Count(x => x.StatusCode == "Terminated");
     private int    _kpiUsers      => _all.Sum(x => x.ActiveUsers);
-    private int    _kpiDedicated  => _all.Count(x => x.IsolationMode == "Dedicated");
+    private int    _kpiDedicated  => _all.Count(x => x.IsolationMode != "Shared");
     private int    _kpiActiveRate => _kpiTotal == 0 ? 0 : (int)Math.Round(_kpiActive * 100.0 / _kpiTotal);
 
     // -- Loading / busy ---------------------------------------------------------
     private bool _loading    = false;
     private bool _confirming = false;
+    private string? _loadError;
+    private string _kpiFilter = "all";
+    private string _sort = "created";
+    private bool _sortDescending = true;
+    private int _page = 1;
+    private int _pageSize = 10;
+    private int PageCount => Math.Max(1, (int)Math.Ceiling(_filtered.Count / (double)_pageSize));
+    private IEnumerable<TenantDto> VisibleRows => _filtered.Skip((_page - 1) * _pageSize).Take(_pageSize);
+    private void ResetPage() => _page = 1;
+    private void SortBy(string column)
+    {
+        _sortDescending = _sort == column && !_sortDescending;
+        _sort = column;
+        ApplyFilters();
+    }
+    private void SetKpi(string filter)
+    {
+        ClearFilters();
+        _kpiFilter = filter;
+        ApplyFilters();
+    }
 
     // -- Dialog visibility ------------------------------------------------------
     private bool _showDrawer       = false;
@@ -518,43 +391,18 @@
     private string    _filterRegion        = string.Empty;
     private string    _filterIsolation     = string.Empty;
     private string    _filterPlan          = string.Empty;
-    private string    _filterBillingStatus = string.Empty;
     private DateTime? _filterCreatedFrom;
     private DateTime? _filterCreatedTo;
     private bool      _filterSuspendedOnly;
 
     // -- Options ----------------------------------------------------------------
-    private static readonly List<LabelValue> _statusOptions =
-    [
-        new("Active",     "Active"),
-        new("Suspended",  "Suspended"),
-        new("Terminated", "Terminated"),
-    ];
-    private static readonly List<LabelValue> _billingStatusOptions =
-    [
-        new("Current",     "Current"),
-        new("Overdue",     "Overdue"),
-        new("Delinquent",  "Delinquent"),
-        new("Grace Period","GracePeriod"),
-    ];
-    private static readonly List<LabelValue> _regionOptions =
-    [
-        new("US East",    "us-east-1"),
-        new("US West",    "us-west-2"),
-        new("EU West",    "eu-west-1"),
-        new("AP SE",      "ap-southeast-1"),
-    ];
-    private static readonly List<LabelValue> _isolationOptions =
-    [
-        new("Shared",     "Shared"),
-        new("Dedicated",  "Dedicated"),
-    ];
-    private static readonly List<LabelValue> _planOptions =
-    [
-        new("Starter",    "Starter"),
-        new("Growth",     "Growth"),
-        new("Enterprise", "Enterprise"),
-    ];
+    private List<LabelValue> _statusOptions => Options(_all.Select(x => x.StatusCode));
+    private List<LabelValue> _regionOptions => Options(_all.Select(x => x.RegionCode));
+    private List<LabelValue> _isolationOptions => Options(_all.Select(x => x.IsolationMode));
+    private List<LabelValue> _planOptions => Options(_all.Select(x => x.PlanCode));
+    private static List<LabelValue> Options(IEnumerable<string> values) => values
+        .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x).Select(x => new LabelValue(x, x)).ToList();
 
     // -- Lifecycle --------------------------------------------------------------
     protected override async Task OnInitializedAsync()
@@ -569,13 +417,27 @@
     private async Task LoadAsync()
     {
         _loading = true;
+        _loadError = null;
         StateHasChanged();
         try
         {
-            var result = await Api.SearchTenantsAsync(pageSize: 1000);
-            _all = result?.Items.ToList() ?? [];
+            var tenants = new List<TenantDto>();
+            var pageNumber = 1;
+            while (true)
+            {
+                var result = await Api.SearchTenantsAsync(pageNumber: pageNumber++, pageSize: 100);
+                if (result is null) throw new InvalidOperationException("The tenant directory returned no response.");
+                tenants.AddRange(result.Items);
+                if (tenants.Count >= result.TotalCount) break;
+                if (!result.Items.Any()) throw new InvalidOperationException("The tenant directory returned an incomplete page.");
+            }
+            _all = tenants.DistinctBy(x => x.TenantId).ToList();
             _selected = null;
             ApplyFilters();
+        }
+        catch (Exception ex)
+        {
+            _loadError = $"Unable to load tenants: {ex.Message}";
         }
         finally
         {
@@ -586,6 +448,13 @@
     private void ApplyFilters()
     {
         var q = _all.AsEnumerable();
+        q = _kpiFilter switch
+        {
+            "all" => q,
+            "users" => q.Where(x => x.ActiveUsers > 0),
+            "dedicated" => q.Where(x => x.IsolationMode != "Shared"),
+            _ => q.Where(x => x.StatusCode == _kpiFilter)
+        };
 
         if (!string.IsNullOrWhiteSpace(_search))
         {
@@ -615,11 +484,16 @@
             q = q.Where(x => x.CreatedDateUtc >= _filterCreatedFrom.Value);
 
         if (_filterCreatedTo.HasValue)
-            q = q.Where(x => x.CreatedDateUtc <= _filterCreatedTo.Value.AddDays(1));
+            q = q.Where(x => x.CreatedDateUtc < _filterCreatedTo.Value.Date.AddDays(1));
 
-        // Billing status is not on TenantDto; filter is a no-op until DTO is extended.
-
-        _filtered = q.ToList();
+        _filtered = (_sort switch
+        {
+            "name" => _sortDescending ? q.OrderByDescending(x => x.TenantName) : q.OrderBy(x => x.TenantName),
+            "status" => _sortDescending ? q.OrderByDescending(x => x.StatusCode) : q.OrderBy(x => x.StatusCode),
+            _ => _sortDescending ? q.OrderByDescending(x => x.CreatedDateUtc) : q.OrderBy(x => x.CreatedDateUtc)
+        }).ThenBy(x => x.TenantId).ToList();
+        _page = 1;
+        _selected = null;
     }
 
     private async Task OnSearchAsync()
@@ -641,7 +515,7 @@
         _filterRegion        = string.Empty;
         _filterIsolation     = string.Empty;
         _filterPlan          = string.Empty;
-        _filterBillingStatus = string.Empty;
+        _kpiFilter = "all";
         _filterCreatedFrom   = null;
         _filterCreatedTo     = null;
         _filterSuspendedOnly = false;
@@ -718,7 +592,7 @@
             await ShowToastAsync($"Plan updated to {_upgradePlanCode}.", "Success");
             await LoadAsync();
         }
-        catch { await ShowToastAsync("Failed to update plan.", "Error"); }
+        catch (Exception ex) { await ShowToastAsync($"Failed to update plan: {ex.Message}", "Error"); }
         finally { _confirming = false; }
     }
 
@@ -744,13 +618,13 @@
             await ShowToastAsync($"Region moved to {_moveRegionCode}.", "Success");
             await LoadAsync();
         }
-        catch { await ShowToastAsync("Failed to move region.", "Error"); }
+        catch (Exception ex) { await ShowToastAsync($"Failed to move region: {ex.Message}", "Error"); }
         finally { _confirming = false; }
     }
 
     private async Task ExportAsync()
     {
-        await ShowToastAsync("Export initiated. You will be notified when the file is ready.", "Export");
+        await ShowToastAsync("Tenant export is not implemented.", "Export unavailable");
     }
 
     private async Task ExecuteSuspendAsync()
@@ -764,7 +638,7 @@
             await ShowToastAsync($"\"{_actionTarget.TenantName}\" suspended.", "Success");
             await LoadAsync();
         }
-        catch { await ShowToastAsync("Failed to suspend tenant.", "Error"); }
+        catch (Exception ex) { await ShowToastAsync($"Failed to suspend tenant: {ex.Message}", "Error"); }
         finally { _confirming = false; }
     }
 
@@ -779,7 +653,7 @@
             await ShowToastAsync($"\"{_actionTarget.TenantName}\" activated.", "Success");
             await LoadAsync();
         }
-        catch { await ShowToastAsync("Failed to activate tenant.", "Error"); }
+        catch (Exception ex) { await ShowToastAsync($"Failed to activate tenant: {ex.Message}", "Error"); }
         finally { _confirming = false; }
     }
 
@@ -794,7 +668,7 @@
             await ShowToastAsync($"\"{_actionTarget.TenantName}\" terminated.", "Success");
             await LoadAsync();
         }
-        catch { await ShowToastAsync("Failed to terminate tenant.", "Error"); }
+        catch (Exception ex) { await ShowToastAsync($"Failed to terminate tenant: {ex.Message}", "Error"); }
         finally { _confirming = false; }
     }
 
@@ -812,14 +686,9 @@
         _impersonating = true;
         try
         {
-            // TODO: wire to Api.ImpersonateTenantAdminAsync when endpoint is available
-            await Task.Delay(500); // placeholder for the API call
-            _showImpersonate = false;
-            await ShowToastAsync(
-                $"Impersonation session started for \"{_actionTarget.TenantName}\". Session is fully audited.",
-                "Impersonation Active");
+            await ShowToastAsync("Administrator impersonation is not implemented. No session was started.", "Unavailable");
         }
-        catch { await ShowToastAsync("Failed to start impersonation session.", "Error"); }
+        catch (Exception ex) { await ShowToastAsync($"Failed to start impersonation session: {ex.Message}", "Error"); }
         finally { _impersonating = false; }
     }
 
@@ -836,16 +705,10 @@
         "Active"     => "tl-status-pill tl-status-pill--active",
         "Suspended"  => "tl-status-pill tl-status-pill--suspended",
         "Terminated" => "tl-status-pill tl-status-pill--terminated",
-        _            => "tl-status-pill",
+        _            => "tl-status-pill tl-status-pill--pending",
     };
 
-    private static string StatusBadgeClass(string status) => status switch
-    {
-        "Active"     => "e-badge e-badge-pill e-badge-success",
-        "Suspended"  => "e-badge e-badge-pill e-badge-warning",
-        "Terminated" => "e-badge e-badge-pill e-badge-danger",
-        _            => "e-badge e-badge-pill",
-    };
+    private static string StatusBadgeClass(string status) => StatusPillClass(status);
 
     private async Task ShowToastAsync(string message, string title)
     {

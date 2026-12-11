@@ -1,0 +1,39 @@
+@using Ams.Application.Common.Dtos
+@inject ApiClient Api
+<TenantActionWorkspace TenantId="TenantId" Active="usage" Title="Usage & activity" Description="Recorded consumption events for the selected agency" Icon="bi-bar-chart-line">
+    <section class="tru-panel">
+        <div class="tru-toolbar"><div><span class="tru-eyebrow">TENANT TELEMETRY</span><h2>@(_tenant?.TenantName ?? "Tenant activity")</h2><p>Only persisted usage events are shown. An empty event history does not mean zero consumption.</p></div><button class="um-btn um-btn-primary" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise"></i> Refresh</button></div>
+        @if (_loadError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+        <div class="tru-table"><table><thead><tr><th>Recorded at (UTC)</th><th>Metric</th><th>Quantity</th><th>Source service</th><th>Correlation reference</th></tr></thead><tbody>
+            @if (_loading) { <tr><td colspan="5" class="tru-empty">Loading recorded usage…</td></tr> }
+            else if (_events.Count == 0) { <tr><td colspan="5"><div class="tru-empty"><i class="bi bi-activity"></i><h3>No usage events available</h3><p>No recorded events were returned for this tenant. Storage, API and automation totals are not inferred.</p></div></td></tr> }
+            else { @foreach (var item in _events) { <tr @key="item.EventId"><td>@item.EventTimeUtc.ToString("dd MMM yyyy · HH:mm")</td><td><strong>@item.MetricType</strong></td><td>@item.Quantity.ToString("N4")</td><td>@item.SourceService</td><td class="tru-reference">@(item.CorrelationId ?? "Not recorded")</td></tr> } }
+        </tbody></table></div>
+        <footer><span>@_total recorded events · Page @_page</span><div><button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_loading || _page <= 1)" @onclick="PreviousAsync">Previous</button><button class="um-btn um-btn-ghost um-btn-sm" disabled="@(_loading || _page * 25 >= _total)" @onclick="NextAsync">Next</button></div></footer>
+    </section>
+</TenantActionWorkspace>
+@code {
+    [Parameter] public Guid TenantId { get; set; }
+    private TenantDto? _tenant;
+    private IReadOnlyList<UsageEventDto> _events = [];
+    private int _page = 1, _total;
+    private bool _loading;
+    private string? _loadError;
+    protected override Task OnParametersSetAsync() { _page = 1; return LoadAsync(); }
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            _tenant = await Api.GetTenantByIdAsync(TenantId) ?? throw new InvalidOperationException("Tenant not found.");
+            var result = await Api.GetUsageEventsAsync(tenantId: TenantId, pageNumber: _page, pageSize: 25);
+            _events = result?.Items.ToList() ?? [];
+            _total = result?.TotalCount ?? 0;
+        }
+        catch (Exception ex) { _events = []; _total = 0; _loadError = $"Unable to load tenant activity: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+    private Task PreviousAsync() { _page--; return LoadAsync(); }
+    private Task NextAsync() { _page++; return LoadAsync(); }
+}

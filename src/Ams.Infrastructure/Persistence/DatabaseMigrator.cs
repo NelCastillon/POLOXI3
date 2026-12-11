@@ -430,6 +430,7 @@ public sealed partial class DatabaseMigrator
         new("0374_Submission_Coverage_Catalog", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0183_SubmissionCoverageCatalog.sql")),
         new("0375_Chat_Intake_Configured_Coverages", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0184_ChatIntakeConfiguredCoverages.sql")),
         new("0376_Commercial_Intake_Coverage_Mappings", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0185_CommercialIntakeCoverageMappings.sql")),
+        new("0377_Tenant_Onboarding_Requests", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0186_TenantOnboardingRequests.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

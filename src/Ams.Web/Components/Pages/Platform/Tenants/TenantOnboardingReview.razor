@@ -1,0 +1,207 @@
+@page "/platform/tenants/onboarding"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SYSTEM_ADMIN")]
+@using System.ComponentModel.DataAnnotations
+@using Ams.Application.Features.Tenants
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject ApiClient Api
+@inject BreadcrumbService Breadcrumbs
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Agency onboarding review | AgencyBinder</PageTitle>
+<div class="or-page">
+    <header class="or-header">
+        <div class="or-heading"><span class="or-heading-icon"><i class="bi bi-shield-check"></i></span><div><span class="or-eyebrow">PLATFORM OPERATIONS / TENANT ONBOARDING</span><h1>Agency onboarding review</h1><p>Verify the agency. Document the decision. Keep access controlled.</p></div></div>
+        <div class="or-header-actions"><button class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/platform/tenants")'><i class="bi bi-buildings"></i> Tenant registry</button><button class="um-btn um-btn-primary" @onclick="LoadAsync" disabled="@(_saving || _loading)"><i class="bi bi-arrow-clockwise"></i> Refresh queue</button></div>
+    </header>
+
+    <div class="or-metrics" aria-label="Request summary">
+        <button class="or-metric @(_status == "" ? "or-metric--active" : "")" @onclick='() => SetStatus("")' aria-pressed="@(_status == "")" title="Show all loaded requests"><span><i class="bi bi-inboxes"></i> Request portfolio</span><strong>@CountLabel(_items.Count)</strong><small>Latest 200 requests <i class="bi bi-arrow-up-right"></i></small></button>
+        <button class="or-metric or-metric--blue @(_status == "PendingApproval" ? "or-metric--active" : "")" @onclick='() => SetStatus("PendingApproval")' aria-pressed="@(_status == "PendingApproval")" title="Show email-verified requests ready for review"><span><i class="bi bi-shield-check"></i> Ready for review</span><strong>@CountLabel(Count("PendingApproval"))</strong><small>Email verified · Decision needed <i class="bi bi-arrow-up-right"></i></small></button>
+        <button class="or-metric or-metric--amber @(_status == "PendingVerification" ? "or-metric--active" : "")" @onclick='() => SetStatus("PendingVerification")' aria-pressed="@(_status == "PendingVerification")" title="Show requests awaiting email verification"><span><i class="bi bi-envelope-paper"></i> Awaiting verification</span><strong>@CountLabel(Count("PendingVerification"))</strong><small>Applicant action required <i class="bi bi-arrow-up-right"></i></small></button>
+        <button class="or-metric or-metric--green @(_status == "Approved" ? "or-metric--active" : "")" @onclick='() => SetStatus("Approved")' aria-pressed="@(_status == "Approved")" title="Show approved requests"><span><i class="bi bi-check2-circle"></i> Approved requests</span><strong>@CountLabel(Count("Approved"))</strong><small>Not tenant activation <i class="bi bi-arrow-up-right"></i></small></button>
+    </div>
+
+    <section class="or-queue" aria-labelledby="queue-title">
+        <div class="or-queue-heading"><div><span class="or-eyebrow">CONTROLLED AGENCY INTAKE</span><h2 id="queue-title">Application queue <span>@Filtered.Count()</span></h2></div><span class="or-security-note"><i class="bi bi-lock"></i> Platform administrator access</span></div>
+        <div class="or-filters">
+            <label class="or-search"><span>Find a request</span><div><i class="bi bi-search"></i><input placeholder="Search agency, administrator or email" @bind="_search" @bind:event="oninput" /></div></label>
+            <label>Status<select @bind="_status"><option value="">All statuses</option>@foreach (var status in _items.Select(x => x.StatusCode).Distinct().OrderBy(x => x)) { <option value="@status">@StatusLabel(status)</option> }</select></label>
+            <label>Order by<select @bind="_oldestFirst"><option value="false">Newest first</option><option value="true">Oldest first</option></select></label>
+            <button class="um-btn um-btn-ghost" @onclick="ResetFilters"><i class="bi bi-arrow-counterclockwise"></i> Reset</button>
+        </div>
+        @if (_loadError is not null)
+        {
+            <div class="alert alert-danger or-alert" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+        }
+        @if (_message is not null) { <div class="or-notice" role="status"><i class="bi bi-check2-circle"></i><span>@_message</span><button aria-label="Dismiss message" @onclick="() => _message = null"><i class="bi bi-x-lg"></i></button></div> }
+        <div class="or-table-scroll" aria-busy="@_loading">
+            <table class="or-table">
+                <thead><tr><th scope="col">Agency / request</th><th scope="col">Administrator</th><th scope="col">Review status</th><th scope="col">Requested</th><th scope="col">Action</th></tr></thead>
+                <tbody>
+                    @if (_loading)
+                    {
+                        <tr><td colspan="5"><div class="or-empty" role="status"><div class="um-spinner"></div><strong>Loading application queue</strong><span>Retrieving persisted onboarding requests…</span></div></td></tr>
+                    }
+                    else
+                    {
+                        @foreach (var item in Filtered)
+                        {
+                            <tr @key="item.RequestId" class="@(_selected?.RequestId == item.RequestId ? "or-selected" : "")" @onclick="() => OpenReview(item)">
+                                <td><div class="or-agency"><span class="or-agency-icon"><i class="bi bi-building"></i></span><div><button class="or-agency-name" @onclick="() => OpenReview(item)" @onclick:stopPropagation="true">@item.AgencyName</button><span class="or-request-id" title="@item.RequestId">Request @item.RequestId.ToString("N")[..8].ToUpperInvariant()</span></div></div></td>
+                                <td><strong class="or-cell-title">@item.AdministratorName</strong><span class="or-email">@item.AdministratorEmail</span></td>
+                                <td><span class="or-status @StatusClass(item.StatusCode)"><i class="bi @StatusIcon(item.StatusCode)"></i>@StatusLabel(item.StatusCode)</span><small class="or-cell-sub">@StatusHint(item)</small></td>
+                                <td><strong class="or-cell-title">@item.CreatedDateUtc.ToLocalTime().ToString("dd MMM yyyy")</strong><small class="or-cell-sub">@item.CreatedDateUtc.ToLocalTime().ToString("h:mm tt") · Local time</small></td>
+                                <td><button class="um-btn @(item.StatusCode == "PendingApproval" ? "um-btn-primary" : "um-btn-ghost") um-btn-sm" @onclick="() => OpenReview(item)" @onclick:stopPropagation="true" disabled="@_saving">@(item.StatusCode == "PendingApproval" ? "Review request" : "View details") <i class="bi bi-arrow-up-right"></i></button></td>
+                            </tr>
+                        }
+                        @if (!Filtered.Any())
+                        {
+                            <tr><td colspan="5"><div class="or-empty"><i class="bi bi-inbox"></i><strong>@(_loadError is null ? "No matching requests" : "Queue unavailable")</strong><span>@(_loadError is null ? "Try a different search or status filter." : "Refresh the queue to try again.")</span><button class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters">Reset filters</button></div></td></tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+        <footer class="or-queue-footer"><span>@Filtered.Count() of @_items.Count loaded requests</span><span><i class="bi bi-info-circle"></i> Approval records a decision only. Tenant provisioning and activation are separate.</span></footer>
+    </section>
+    <aside class="or-assurance"><i class="bi bi-shield-lock"></i><div><strong>Explicit review. No automatic access.</strong><p>Only email-verified requests can receive a decision. Every approval or rejection is recorded with reviewer notes.</p></div></aside>
+</div>
+
+@if (_selected is not null)
+{
+    <div class="or-dialog-host">
+        <dialog @ref="_dialog" class="or-dialog" aria-modal="true" aria-labelledby="review-dialog-title" @onkeydown="OnDialogKeyDown">
+            <div class="um-modal-header"><i class="bi bi-shield-check or-dialog-emblem"></i><span class="or-dialog-heading"><small>AGENCYBINDER · PLATFORM OPERATIONS</small><span id="review-dialog-title">@(CanReview ? "Review agency request" : "Agency request details")</span></span><span class="or-dialog-security"><i class="bi bi-lock"></i> Controlled access</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="CloseReview" disabled="@_saving" aria-label="Close review"><i class="bi bi-x-lg"></i></button></div>
+            <EditForm Model="_review" OnValidSubmit="ReviewAsync">
+                <DataAnnotationsValidator />
+                <div class="um-modal-body"><div class="um-form-grid or-review-grid">
+                    <section class="or-dossier">
+                        <div class="or-dossier-heading"><span class="or-dossier-icon"><i class="bi bi-buildings"></i></span><span class="or-eyebrow">AGENCY APPLICATION</span></div>
+                        <h2>@_selected.AgencyName</h2>
+                        <span class="or-status @StatusClass(_selected.StatusCode)"><i class="bi @StatusIcon(_selected.StatusCode)"></i>@StatusLabel(_selected.StatusCode)</span>
+                        <dl class="or-dossier-facts">
+                            <div><dt><i class="bi bi-person"></i> Administrator</dt><dd>@_selected.AdministratorName</dd></div>
+                            <div><dt><i class="bi bi-envelope"></i> Email address</dt><dd>@_selected.AdministratorEmail</dd></div>
+                            <div class="or-dossier-dates"><div><dt>Requested</dt><dd>@_selected.CreatedDateUtc.ToLocalTime().ToString("dd MMM yyyy")<small>@_selected.CreatedDateUtc.ToLocalTime().ToString("h:mm tt") · Local</small></dd></div><div><dt>Email verified</dt><dd>@(_selected.VerifiedDateUtc?.ToLocalTime().ToString("dd MMM yyyy") ?? "Not yet verified")<small>@(_selected.VerifiedDateUtc?.ToLocalTime().ToString("h:mm tt"))</small></dd></div></div>
+                        </dl>
+                        <div class="or-dossier-reference"><span>REQUEST REFERENCE</span><code>@_selected.RequestId</code></div>
+                    </section>
+                    <section class="or-decision">
+                        @if (CanReview)
+                        {
+                            <div class="or-decision-heading"><span class="or-eyebrow">ADMINISTRATOR REVIEW</span><span class="or-review-marker"><i class="bi bi-shield-check"></i> Email verified</span></div><h2>Document your assessment</h2><p class="or-dialog-hint">Review the applicant details, record your findings, and confirm the decision.</p>
+                            <fieldset disabled="@_saving">
+                                <div class="or-notes-field"><label for="review-notes">Assessment notes <span class="or-required">Required</span></label><InputTextArea id="review-notes" class="form-control" @bind-Value="_review.Notes" maxlength="2000" rows="4" placeholder="Summarize the checks performed and your reason for approval or rejection…" aria-describedby="review-notes-hint" /><small id="review-notes-hint"><i class="bi bi-journal-check"></i> Saved to review history · Maximum 2,000 characters</small></div>
+                                <label class="or-approval @(_review.Approve ? "or-approval--selected" : "")" for="review-approval"><InputCheckbox id="review-approval" @bind-Value="_review.Approve" /><span><strong>Approve for provisioning review</strong><small>Check to approve. Leave unchecked to reject this request.</small></span><i class="bi bi-shield-check or-approval-icon"></i></label>
+                                <div class="or-decision-preview"><i class="bi @(_review.Approve ? "bi-check2-circle" : "bi-x-circle")"></i><span><span class="or-outcome-label">DECISION ON SUBMIT</span><strong>@(_review.Approve ? "Approve request" : "Reject request")</strong><small>No tenant or login access will be created.</small></span></div>
+                            </fieldset>
+                        }
+                        else
+                        {
+                            <span class="or-eyebrow">REQUEST RECORD</span><h2>@(_selected.StatusCode == "PendingVerification" ? "Awaiting applicant verification" : "Review decision recorded")</h2><p class="or-dialog-hint">@StatusHint(_selected)</p><dl><dt>Reviewed</dt><dd>@(_selected.ReviewedDateUtc?.ToLocalTime().ToString("f") ?? "Not reviewed")</dd><dt>Review notes</dt><dd class="or-recorded-notes">@(_selected.ReviewNotes ?? "No review notes recorded.")</dd></dl><div class="or-decision-preview"><i class="bi bi-lock"></i><span>This request cannot be reviewed in its current state. Approval never grants application access.</span></div>
+                        }
+                        @if (_reviewError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_reviewError</div> }
+                    </section>
+                </div></div>
+                <div class="um-modal-footer"><span class="or-footer-hint"><i class="bi bi-shield-lock"></i><span>Accountable review<small>Decision recorded in request history</small></span></span><button type="button" class="um-btn um-btn-ghost" @onclick="CloseReview" disabled="@_saving">@(CanReview ? "Cancel" : "Close")</button>@if (CanReview) { <button type="submit" class="um-btn @(_review.Approve ? "um-btn-primary" : "um-btn-danger")" disabled="@(_saving || string.IsNullOrWhiteSpace(_review.Notes))"><i class="bi @(_review.Approve ? "bi-check2-circle" : "bi-x-circle")"></i>@(_saving ? "Recording decision…" : _review.Approve ? "Confirm approval" : "Confirm rejection")</button> }</div>
+            </EditForm>
+        </dialog>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<TenantOnboardingRequestDto> _items = [];
+    private TenantOnboardingRequestDto? _selected;
+    private ReviewForm _review = new();
+    private ElementReference _dialog;
+    private IJSObjectReference? _dialogModule;
+    private bool _openDialog;
+    private bool _saving, _loading, _oldestFirst, _loaded;
+    private string? _loadError, _message, _reviewError;
+    private string _search = string.Empty, _status = string.Empty;
+    private bool CanReview => _selected?.StatusCode == "PendingApproval";
+    private int Count(string status) => _items.Count(x => x.StatusCode == status);
+    private string CountLabel(int value) => !_loaded ? "—" : value.ToString("N0");
+    private IEnumerable<TenantOnboardingRequestDto> Filtered
+    {
+        get
+        {
+            var search = _search.Trim();
+            var query = _items.Where(x => (string.IsNullOrEmpty(_status) || x.StatusCode == _status) &&
+                (search.Length == 0 || x.AgencyName.Contains(search, StringComparison.OrdinalIgnoreCase) || x.AdministratorName.Contains(search, StringComparison.OrdinalIgnoreCase) || x.AdministratorEmail.Contains(search, StringComparison.OrdinalIgnoreCase)));
+            return _oldestFirst ? query.OrderBy(x => x.CreatedDateUtc) : query.OrderByDescending(x => x.CreatedDateUtc);
+        }
+    }
+    protected override async Task OnInitializedAsync()
+    {
+        Breadcrumbs.SetCrumbs(new BreadcrumbService.BreadcrumbItem("Platform", "/platform"), new BreadcrumbService.BreadcrumbItem("Onboarding Review", "/platform/tenants/onboarding"));
+        await LoadAsync();
+    }
+    private async Task LoadAsync()
+    {
+        if (_loading) return;
+        _loading = true;
+        _loadError = null;
+        try { _items = await Api.GetTenantOnboardingRequestsAsync(); _loaded = true; }
+        catch (Exception ex) { _loadError = $"Unable to load onboarding requests: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+    private void SetStatus(string status) { _status = status; _search = string.Empty; }
+    private void ResetFilters() { _status = _search = string.Empty; _oldestFirst = false; }
+    private void OpenReview(TenantOnboardingRequestDto item)
+    {
+        if (_saving) return;
+        _selected = item;
+        _review = new();
+        _reviewError = null;
+        _openDialog = true;
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_openDialog || _selected is null) return;
+        _openDialog = false;
+        _dialogModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/Platform/Tenants/TenantOnboardingReview.razor.js");
+        await _dialogModule.InvokeVoidAsync("show", _dialog);
+    }
+    private async Task DismissReviewAsync()
+    {
+        if (_dialogModule is not null) await _dialogModule.InvokeVoidAsync("close", _dialog);
+        _selected = null;
+    }
+    private async Task CloseReview() { if (!_saving) await DismissReviewAsync(); }
+    private async Task OnDialogKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args) { if (args.Key == "Escape") await CloseReview(); }
+    private async Task ReviewAsync()
+    {
+        if (_saving || _selected is null || !CanReview) return;
+        _review.Notes = _review.Notes.Trim();
+        if (string.IsNullOrWhiteSpace(_review.Notes)) return;
+        _saving = true;
+        _reviewError = null;
+        try
+        {
+            await Api.ReviewTenantOnboardingAsync(_selected.RequestId, new(_review.Approve, _review.Notes));
+            _message = _review.Approve ? "Approved for provisioning review. No tenant access granted." : "Request rejected. The decision and notes have been recorded.";
+            await DismissReviewAsync();
+            await LoadAsync();
+        }
+        catch (Exception ex) { _reviewError = $"Review failed: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+    private static string StatusLabel(string status) => status switch { "PendingApproval" => "Ready for review", "PendingVerification" => "Awaiting verification", _ => status };
+    private static string StatusClass(string status) => status switch { "PendingApproval" => "or-status--ready", "PendingVerification" => "or-status--waiting", "Approved" => "or-status--approved", "Rejected" => "or-status--rejected", _ => "" };
+    private static string StatusIcon(string status) => status switch { "PendingApproval" => "bi-shield-check", "PendingVerification" => "bi-envelope", "Approved" => "bi-check2-circle", "Rejected" => "bi-x-circle", _ => "bi-circle" };
+    private static string StatusHint(TenantOnboardingRequestDto item) => item.StatusCode switch { "PendingApproval" => "Email verified · Awaiting administrator decision", "PendingVerification" => "Email verification required before review", "Approved" => "Decision recorded · No tenant access granted", "Rejected" => "Review completed · Request declined", _ => "Request recorded" };
+    private sealed class ReviewForm
+    {
+        public bool Approve { get; set; }
+        [Required, StringLength(2000)] public string Notes { get; set; } = string.Empty;
+    }
+    public async ValueTask DisposeAsync()
+    {
+        if (_dialogModule is null) return;
+        try { await _dialogModule.DisposeAsync(); }
+        catch (JSDisconnectedException) { /* The browser circuit has already disconnected. */ }
+    }
+}

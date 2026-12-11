@@ -1,4 +1,5 @@
 @page "/platform/tenants/{TenantId:guid}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "SYSTEM_ADMIN")]
 @using Ams.Application.Common.Dtos
 @using Ams.Application.Features.Tenants
 @inject ApiClient Api
@@ -9,6 +10,8 @@
 <PageTitle>@PageTitle ? Platform</PageTitle>
 
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="4000" NewestOnTop="true" />
+<TenantActionWorkspace TenantId="TenantId" Active="overview" Title="@(_tenant?.TenantName ?? "Tenant workspace")" Description="Agency profile, configuration and lifecycle controls" Icon="bi-buildings">
+@if (_loadError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
 
 @if (_loading)
 {
@@ -105,13 +108,11 @@ else
     </div>
 
     <!-- KPI strip -->
-    <div class="td-kpi-row">
-        <AppMetricCard Label="Active Users"    Value="@(_tenant.ActiveUsers.ToString())"                                Icon="bi-people"              Loading="_kpiLoading" />
-        <AppMetricCard Label="Policy Count"    Value="@(_kpiPolicyCount?.ToString("N0") ?? "?")"                         Icon="bi-shield-check"        Loading="_kpiLoading" />
-        <AppMetricCard Label="Storage Used"    Value="@(_kpiStorageGb is not null ? $"{_kpiStorageGb:F1} GB" : "?")"     Icon="bi-database"            Loading="_kpiLoading" />
-        <AppMetricCard Label="Automation Runs" Value="@(_kpiAutomationRuns?.ToString("N0") ?? "?")"                      Icon="bi-gear-wide-connected" Loading="_kpiLoading" />
-        <AppMetricCard Label="API Calls"       Value="@(_kpiApiCalls?.ToString("N0") ?? "?")"                            Icon="bi-lightning-charge"    Loading="_kpiLoading" />
-        <AppMetricCard Label="Portal Usage"    Value="@(_kpiPortalUsage is not null ? $"{_kpiPortalUsage}%" : "?")"      Icon="bi-layout-sidebar"      Loading="_kpiLoading" />
+    <div class="td-workspace-links">
+        <button @onclick="() => OnTabChangedAsync(0)"><i class="bi bi-building"></i><span>Agency profile<strong>@_tenant.TenantName</strong><small>View tenant overview</small></span><i class="bi bi-arrow-up-right"></i></button>
+        <button @onclick='() => Nav.NavigateTo($"/tenant/subscription/features?tenantId={TenantId}")'><i class="bi bi-toggles"></i><span>Enabled Features<strong>Subscription settings</strong><small>Open existing feature settings</small></span><i class="bi bi-arrow-up-right"></i></button>
+        <button @onclick='() => Nav.NavigateTo($"/tenant/subscription/usage?tenantId={TenantId}")'><i class="bi bi-activity"></i><span>Usage & Limits<strong>Subscription settings</strong><small>Open existing usage settings</small></span><i class="bi bi-arrow-up-right"></i></button>
+        <button @onclick='() => Nav.NavigateTo($"/tenant/subscription?tenantId={TenantId}")'><i class="bi bi-card-checklist"></i><span>Commercial plan<strong>@_tenant.PlanCode</strong><small>Subscription Overview</small></span><i class="bi bi-arrow-up-right"></i></button>
     </div>
 
     <!-- Tabs: 0 Overview ? 1 Configuration ? 2 Branding ? 3 Domains ? 4 Subscription ? 5 Feature Flags ? 6 Usage ? 7 Region & Deployment ? 8 Quotas ? 9 Audit ? 10 Security ? 11 Storage ? 12 Integrations -->
@@ -1316,7 +1317,9 @@ else
                         IsBusy="_confirming"
                         OnConfirm="ExecuteActivateAsync" />
 
+</TenantActionWorkspace>
 @code {
+    private string? _loadError;
     // -- Route parameter -------------------------------------------------------
     [Parameter] public Guid TenantId { get; set; }
 
@@ -1510,6 +1513,7 @@ else
     private async Task LoadAsync()
     {
         _loading = true;
+        _loadError = null;
         _tenant  = null;
         _users.Clear();
         _statusHistory.Clear();
@@ -1525,6 +1529,7 @@ else
                 await _overviewRef.LoadAsync();
             _ = LoadKpisAsync();
         }
+        catch (Exception ex) { _loadError = $"Unable to load tenant: {ex.Message}"; }
         finally
         {
             _loading = false;

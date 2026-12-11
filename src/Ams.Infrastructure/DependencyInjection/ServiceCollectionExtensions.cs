@@ -75,6 +75,7 @@ public static class ServiceCollectionExtensions
 
         // ── New repositories ─────────────────────────────────────────
         services.AddScoped<ITenantRepository, TenantRepository>();
+        services.AddScoped<Ams.Application.Features.Tenants.ITenantOnboardingService, TenantOnboardingService>();
         services.AddScoped<IAuthRepository, AuthRepository>();
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IAgencyBusinessHoursRepository, AgencyBusinessHoursRepository>();

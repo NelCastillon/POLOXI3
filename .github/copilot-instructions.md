@@ -36,6 +36,8 @@
 - In light theme, secondary buttons placed on pale or gradient headers must use dark text and a visibly contrasting border/background rather than white text.
 - **Never use hardcoded or fabricated operational data, including seed repairs for missing carriers or premiums. Synchronize from authoritative database records or verified source data.**
 - **For Chat AI Intake, deliver a visibly premium, enterprise-grade redesign and completion of interactions, not minor cosmetic changes; delegate capability recommendations.** For Chat AI Intake confirmation popups, keep the explicit approval section visible without scrolling and use a wide responsive layout so users can find the approval control and actions.
+- **For AgencyBinder onboarding UI, deliver a visibly premium enterprise redesign with complete visible validation, not a bare header and unpadded form.**
+- Onboarding Review action buttons must open a premium modal popup over the page, not an inline panel beneath the request table.
 
 ## CRMConfiguration Guidelines
 - CRM Configuration pages are Blazor pages under `TenantConfig/CrmConfig` and should follow the established CRM Configuration page pattern used by Lead Sources, Lead Statuses, Opportunity Stages, Duplicate Rules, Assignment Rules, and CRM Custom Fields. Preserve existing functionality and add or polish features without removing them, following the `/crm/opportunities` layout pattern.

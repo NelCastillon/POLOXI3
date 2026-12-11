@@ -53,7 +53,7 @@
             <div class="nav-section-hd" role="separator">Favorites</div>
             @foreach (var fav in _favorites)
             {
-                <NavLink class="nav-item-sub nav-item-fav" href="@fav.Url" Match="NavLinkMatch.All" title="@fav.Label" role="listitem">
+                <NavLink class="nav-item-sub nav-item-fav" href="@SubscriptionContextUrl(fav.Url)" Match="NavLinkMatch.All" title="@fav.Label" role="listitem">
                     <i class="bi bi-star-fill nav-fav-icon" aria-hidden="true"></i>
                     <span class="nav-label">@fav.Label</span>
                     <button class="nav-pin"
@@ -95,7 +95,7 @@
                         @foreach (var item in GetVisibleItems(sec.Groups[0]))
                         {
                             var pinned = _favorites.Any(f => f.Url == item.Url);
-                            <NavLink class="nav-item-sub" href="@item.Url" Match="NavLinkMatch.All" title="@item.Label" role="listitem">
+                            <NavLink class="nav-item-sub" href="@SubscriptionContextUrl(item.Url)" Match="NavLinkMatch.All" title="@item.Label" role="listitem">
                                 <i class="@item.Icon nav-icon" aria-hidden="true"></i>
                                 <span class="nav-label">@item.Label</span>
                                 <button class="nav-pin @(pinned ? "is-active" : "")"
@@ -117,7 +117,7 @@
                                 @* Single-item group - render as a direct NavLink (no collapsible wrapper) *@
                                 var onlyItem = grp.Items[0];
                                 var pinned0 = _favorites.Any(f => f.Url == onlyItem.Url);
-                                <NavLink class="nav-item-sub nav-subgroup-hd" href="@onlyItem.Url" Match="NavLinkMatch.All" title="@onlyItem.Label" role="listitem">
+                                <NavLink class="nav-item-sub nav-subgroup-hd" href="@SubscriptionContextUrl(onlyItem.Url)" Match="NavLinkMatch.All" title="@onlyItem.Label" role="listitem">
                                     <i class="@onlyItem.Icon nav-icon" aria-hidden="true"></i>
                                     <span class="nav-label">@onlyItem.Label</span>
                                     <button class="nav-pin @(pinned0 ? "is-active" : "")"
@@ -145,7 +145,7 @@
                                         @foreach (var item in GetVisibleItems(grp))
                                         {
                                             var pinned = _favorites.Any(f => f.Url == item.Url);
-                                            <NavLink class="nav-item-sub nav-item-deep" href="@item.Url" Match="NavLinkMatch.All" title="@item.Label" role="listitem">
+                                            <NavLink class="nav-item-sub nav-item-deep" href="@SubscriptionContextUrl(item.Url)" Match="NavLinkMatch.All" title="@item.Label" role="listitem">
                                                 <i class="@item.Icon nav-icon" aria-hidden="true"></i>
                                                 <span class="nav-label">@item.Label</span>
                                                 <button class="nav-pin @(pinned ? "is-active" : "")"
@@ -565,6 +565,15 @@
             [
                 new("AI Insight Center",  "/analytics/ai-insights",  "bi bi-stars"),
                 new("AI Assistant",       "/analytics/ai-assistant", "bi bi-robot"),
+            ]),
+        ]),
+
+        new("saas-platform", "SaaS Platform", "bi bi-buildings",
+        [
+            new("saas-onboarding", "Tenant Onboarding", "bi bi-shield-check",
+            [
+                new("Tenant Registry", "/platform/tenants", "bi bi-buildings"),
+                new("Onboarding Review", "/platform/tenants/onboarding", "bi bi-shield-check"),
             ]),
         ]),
 
@@ -1177,8 +1186,23 @@
         return items.Where(CanSeeItem).Where(CanResolveItem).Select(ResolveItem);
     }
 
+    private string SubscriptionContextUrl(string url)
+    {
+        if (!_roles.Contains("SYSTEM_ADMIN")) return url;
+        var current = Nav.ToAbsoluteUri(Nav.Uri);
+        if (!IsSubscriptionPage(current.AbsolutePath) || !IsSubscriptionPage(url)) return url;
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(current.Query);
+        return query.TryGetValue("tenantId", out var value) && Guid.TryParse(value, out var tenantId) && tenantId != Guid.Empty
+            ? $"{url}?tenantId={tenantId}" : url;
+    }
+
+    private static bool IsSubscriptionPage(string path) => path is "/tenant/subscription"
+        or "/tenant/subscription/features" or "/tenant/subscription/usage"
+        or "/tenant/subscription/storage" or "/tenant/subscription/seats" or "/tenant/subscription/billing";
+
     private bool CanSeeSection(NavSection section)
     {
+        if (section.Key == "saas-platform") return _isAuthenticated && _roles.Contains("SYSTEM_ADMIN");
         if (HasFullAccess()) return true;
         if (!_isAuthenticated) return false;
         return !SectionPermissions.TryGetValue(section.Key, out var required) || HasAnyPermission(required);
@@ -1186,6 +1210,7 @@
 
     private bool CanSeeItem(NavItem item)
     {
+        if (item.Url.StartsWith("/platform/tenants", StringComparison.OrdinalIgnoreCase) && !_roles.Contains("SYSTEM_ADMIN")) return false;
         if (HasFullAccess()) return true;
         if (!_isAuthenticated) return false;
         if (!string.IsNullOrWhiteSpace(item.Role) && !_roles.Contains(item.Role)) return false;

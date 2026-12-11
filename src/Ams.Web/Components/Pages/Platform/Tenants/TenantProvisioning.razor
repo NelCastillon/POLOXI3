@@ -2604,7 +2604,7 @@
             });
             _provisionedTenantId = newId;
 
-            // Simulate provisioning step execution
+            // Verify persisted state; a tenant row alone is not completed onboarding.
             await RunProvisioningStepsAsync();
         }
         catch (Exception ex)
@@ -2622,7 +2622,7 @@
             }
             else
             {
-                await ShowToastAsync("Provisioning failed. Please check your inputs and try again.", "Error");
+                await ShowToastAsync($"Provisioning failed: {ex.Message}", "Error");
             }
             _provisioning = false;
         }
@@ -2672,50 +2672,41 @@
     private async Task RunProvisioningStepsAsync()
     {
         if (_provisioningState is null) return;
-
-        foreach (var step in _provisioningState.Steps)
+        try
         {
-            step.Status = "Running";
-            StateHasChanged();
-
-            try
+            if (_provisionedTenantId is not Guid tenantId || tenantId == Guid.Empty)
+                throw new InvalidOperationException("A persisted tenant identifier is required.");
+            var tenant = await Api.GetTenantByIdAsync(tenantId);
+            if (tenant is null) throw new InvalidOperationException("Persisted tenant was not found.");
+            var readiness = await Api.GetTenantReadinessAsync(tenantId)
+                ?? throw new InvalidOperationException("Tenant readiness was not returned.");
+            foreach (var step in _provisioningState.Steps)
             {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                // Simulate step execution with varying durations
-                var delay = step.StepKey switch
-                {
-                    "deploy_stamp"  => 3000,
-                    "provision_db"  => 2000,
-                    "setup_domain"  => 1500,
-                    _               => Random.Shared.Next(400, 1200),
-                };
-                await Task.Delay(delay);
-                sw.Stop();
-
-                step.Status     = "Completed";
-                step.DurationMs = (int)sw.ElapsedMilliseconds;
-                step.Detail     = "Completed successfully";
+                step.Status = step.StepKey == "create_tenant" ? "Completed" : "Pending";
+                step.Detail = step.StepKey == "create_tenant"
+                    ? $"Persisted tenant {tenant.TenantCode}; status {tenant.StatusCode}."
+                    : "Not provisioned. This step requires a verified backend operation.";
+                step.Error = null;
             }
-            catch (Exception ex)
-            {
-                step.Status = "Failed";
-                step.Error  = ex.Message;
-                _provisioningState.OverallStatus  = "Failed";
-                _provisioningState.ProgressPercent = CalcProgress();
-                _provisioning = false;
-                StateHasChanged();
-                return;
-            }
-
+            var blocked = _provisioningState.Steps.First(s => s.StepKey == "provision_admin");
+            blocked.Status = "Failed";
+            blocked.Error = readiness.Blockers.Count > 0
+                ? string.Join(" ", readiness.Blockers)
+                : "Remaining onboarding operations have not been executed. Review and approval are required.";
+            _provisioningState.OverallStatus = "Failed";
+            await ShowToastAsync("Tenant record created, but onboarding is incomplete. Review the readiness blockers; the agency remains inactive.", "Error");
+        }
+        catch (Exception ex)
+        {
+            _provisioningState.OverallStatus = "Failed";
+            await ShowToastAsync($"Readiness verification failed: {ex.Message}", "Error");
+        }
+        finally
+        {
             _provisioningState.ProgressPercent = CalcProgress();
+            _provisioning = false;
             StateHasChanged();
         }
-
-        _provisioningState.OverallStatus  = "Completed";
-        _provisioningState.ProgressPercent = 100;
-        _provisioning = false;
-        StateHasChanged();
-        await ShowToastAsync($"Tenant \"{_form.TenantName}\" provisioned successfully!", "Success");
     }
 
     private int CalcProgress()
@@ -2730,135 +2721,17 @@
     {
         if (_provisioningState is null) return;
         _retrying = true;
-        var step = _provisioningState.Steps.FirstOrDefault(s => s.StepKey == stepKey);
-        if (step is null) { _retrying = false; return; }
-
-        step.Status = "Running";
-        step.Error  = null;
-        StateHasChanged();
-
         try
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            await Task.Delay(Random.Shared.Next(600, 1500));
-            sw.Stop();
-
-            step.Status     = "Completed";
-            step.DurationMs = (int)sw.ElapsedMilliseconds;
-            step.Detail     = "Completed on retry";
-
-            // If all done, continue remaining steps
-            var remaining = _provisioningState.Steps.Where(s => s.Status is "Pending" or "Failed").ToList();
-            if (remaining.Count == 0)
-            {
-                _provisioningState.OverallStatus  = "Completed";
-                _provisioningState.ProgressPercent = 100;
-                await ShowToastAsync($"Tenant \"{_form.TenantName}\" provisioned successfully!", "Success");
-            }
-            else
-            {
-                _provisioningState.OverallStatus  = remaining.Any(s => s.Status == "Failed") ? "Failed" : "Running";
-                _provisioningState.ProgressPercent = CalcProgress();
-                // Continue remaining pending steps
-                if (!remaining.Any(s => s.Status == "Failed"))
-                {
-                    _retrying = false;
-                    StateHasChanged();
-                    await RunRemainingStepsAsync();
-                    return;
-                }
-            }
+            await RunProvisioningStepsAsync();
         }
-        catch (Exception ex)
+        finally
         {
-            step.Status = "Failed";
-            step.Error  = ex.Message;
+            _retrying = false;
         }
-
-        _retrying = false;
-        _provisioningState.ProgressPercent = CalcProgress();
-        StateHasChanged();
     }
 
-    private async Task RetryAllFailedAsync()
-    {
-        if (_provisioningState is null) return;
-        _retrying = true;
-
-        foreach (var step in _provisioningState.Steps.Where(s => s.Status == "Failed").ToList())
-        {
-            step.Status = "Running";
-            step.Error  = null;
-            StateHasChanged();
-
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                await Task.Delay(Random.Shared.Next(600, 1500));
-                sw.Stop();
-
-                step.Status     = "Completed";
-                step.DurationMs = (int)sw.ElapsedMilliseconds;
-                step.Detail     = "Completed on retry";
-            }
-            catch (Exception ex)
-            {
-                step.Status = "Failed";
-                step.Error  = ex.Message;
-                _provisioningState.OverallStatus  = "Failed";
-                _provisioningState.ProgressPercent = CalcProgress();
-                _retrying = false;
-                StateHasChanged();
-                return;
-            }
-
-            _provisioningState.ProgressPercent = CalcProgress();
-            StateHasChanged();
-        }
-
-        // Continue remaining pending steps
-        _retrying = false;
-        await RunRemainingStepsAsync();
-    }
-
-    private async Task RunRemainingStepsAsync()
-    {
-        if (_provisioningState is null) return;
-
-        foreach (var step in _provisioningState.Steps.Where(s => s.Status == "Pending"))
-        {
-            step.Status = "Running";
-            StateHasChanged();
-
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                await Task.Delay(Random.Shared.Next(400, 1200));
-                sw.Stop();
-
-                step.Status     = "Completed";
-                step.DurationMs = (int)sw.ElapsedMilliseconds;
-                step.Detail     = "Completed successfully";
-            }
-            catch (Exception ex)
-            {
-                step.Status = "Failed";
-                step.Error  = ex.Message;
-                _provisioningState.OverallStatus  = "Failed";
-                _provisioningState.ProgressPercent = CalcProgress();
-                StateHasChanged();
-                return;
-            }
-
-            _provisioningState.ProgressPercent = CalcProgress();
-            StateHasChanged();
-        }
-
-        _provisioningState.OverallStatus  = "Completed";
-        _provisioningState.ProgressPercent = 100;
-        StateHasChanged();
-        await ShowToastAsync($"Tenant \"{_form.TenantName}\" provisioned successfully!", "Success");
-    }
+    private Task RetryAllFailedAsync() => RetryStepAsync("provision_admin");
 
     private void Cancel() => Nav.NavigateTo("/platform/tenants");
 
@@ -2867,10 +2740,7 @@
         _savingDraft = true;
         try
         {
-            // Persist draft in browser session storage or to a draft API endpoint.
-            // For now we simulate a short async pause and show a success toast.
-            await Task.Delay(600);
-            await ShowToastAsync($"Draft saved at step {_step + 1} ? \"{_form.TenantName}\".", "Success");
+            await ShowToastAsync("Draft was not saved. Persistent onboarding drafts are not implemented; keep this page open to retain your inputs.", "Error");
         }
         finally
         {
@@ -2884,16 +2754,13 @@
         _validatingDomain = true;
         try
         {
-            // Simulate DNS lookup / CNAME resolution check.
-            // Replace with a real ApiClient call when the endpoint is available.
-            await Task.Delay(1500);
-            _form.DomainVerified = true;
-            await ShowToastAsync($"Domain '{_form.CustomDomain.Trim()}' verified successfully.", "Success");
+            _form.DomainVerified = false;
+            await ShowToastAsync("Domain is not verified. Backend DNS ownership verification is not implemented; do not route tenant traffic to this domain.", "Error");
         }
-        catch
+        catch (Exception ex)
         {
             _form.DomainVerified = false;
-            await ShowToastAsync("Domain verification failed. Check DNS records and try again.", "Error");
+            await ShowToastAsync($"Domain verification failed: {ex.Message}", "Error");
         }
         finally
         {

@@ -12,7 +12,12 @@ public sealed class TenantService : ITenantService
     public TenantService(ITenantRepository repository) => _repository = repository;
     public Task<TenantDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) => _repository.GetByIdAsync(id, cancellationToken);
     public Task<PagedResult<TenantDto>> SearchAsync(string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default) => _repository.SearchAsync(searchTerm, pageNumber, pageSize, cancellationToken);
-    public Task<Guid> CreateAsync(CreateTenantRequest request, CancellationToken cancellationToken = default) => _repository.CreateAsync(request, cancellationToken);
+    public Task<Guid> CreateAsync(CreateTenantRequest request, CancellationToken cancellationToken = default)
+    {
+        System.ComponentModel.DataAnnotations.Validator.ValidateObject(request, new(request), validateAllProperties: true);
+        return _repository.CreateAsync(request, cancellationToken);
+    }
+    public Task<TenantReadinessDto?> GetReadinessAsync(Guid id, CancellationToken cancellationToken = default) => _repository.GetReadinessAsync(id, cancellationToken);
     public Task UpdateAsync(Guid id, UpdateTenantRequest request, CancellationToken cancellationToken = default) => _repository.UpdateAsync(id, request, cancellationToken);
     public Task SetStatusAsync(Guid id, string statusCode, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default) => _repository.SetStatusAsync(id, statusCode, modifiedByUserId, cancellationToken);
 }
