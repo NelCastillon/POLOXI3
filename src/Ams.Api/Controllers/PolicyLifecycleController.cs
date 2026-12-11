@@ -47,6 +47,8 @@ public sealed class PolicyLifecycleController : ControllerBase
     {
         if (!CanManage(request.TenantId)) return Forbid();
         request.RequestedByUserId = GetAuthenticatedUserId();
+        request.ApprovedByUserId = null;
+        request.IssuedByUserId = null;
         return Ok(new { Id = await _service.CreateTransactionAsync(request, cancellationToken) });
     }
 
@@ -95,8 +97,7 @@ public sealed class PolicyLifecycleController : ControllerBase
                 || User.HasClaim("permission", "POLICY_EDIT")
                 || User.HasClaim("permission", "NAV_ALL")
                 || User.IsInRole("SYSTEM_ADMIN")
-                || User.IsInRole("TENANT_ADMIN")
-                || User.Identity?.AuthenticationType == "Development");
+                || User.IsInRole("TENANT_ADMIN"));
 
     private Guid? GetAuthenticatedUserId()
     {

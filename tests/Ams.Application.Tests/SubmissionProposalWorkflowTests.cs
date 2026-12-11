@@ -147,6 +147,58 @@ public sealed class SubmissionProposalWorkflowTests
         Assert.Null(repository.LastBindStatusRequest);
     }
 
+    [Theory]
+    [InlineData("self", false)]
+    [InlineData("bind-requester", false)]
+    [InlineData("other-assignee", false)]
+    [InlineData("stale", false)]
+    [InlineData("invalid", false)]
+    [InlineData("assigned", true)]
+    [InlineData("unassigned", true)]
+    public async Task DecideBindApprovalAsync_EnforcesDecisionBoundaries(string scenario, bool allowed)
+    {
+        var bindId = Guid.NewGuid();
+        var approvalId = Guid.NewGuid();
+        var repository = new FakeSubmissionRepository
+        {
+            BindRequestDetail = new BindRequestDetailDto
+            {
+                Request = new PolicyBindTransactionDto
+                {
+                    PolicyBindTransactionId = bindId,
+                    TenantId = TenantId,
+                    BindStatusCode = scenario == "stale" ? "Submitted" : "PendingApproval",
+                    RequestedByUserId = scenario == "bind-requester" ? UserId : Guid.NewGuid()
+                },
+                Approvals = [new BindApprovalDto
+                {
+                    BindApprovalId = approvalId,
+                    PolicyBindTransactionId = bindId,
+                    StatusCode = "Pending",
+                    RequestedByUserId = scenario == "self" ? UserId : Guid.NewGuid(),
+                    AssignedApproverUserId = scenario == "unassigned" ? null : scenario == "other-assignee" ? Guid.NewGuid() : UserId
+                }]
+            }
+        };
+        var service = CreateService(repository);
+        var request = new DecideBindApprovalRequest(TenantId, scenario == "invalid" ? "Bound" : "Approved", null, UserId);
+
+        if (allowed)
+            await service.DecideBindApprovalAsync(bindId, approvalId, request);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.DecideBindApprovalAsync(bindId, approvalId, request));
+
+        Assert.Equal(allowed, repository.LastApprovalDecision is not null);
+    }
+
+    [Fact]
+    public async Task RequestBindApprovalAsync_RejectsSelfAssignment()
+    {
+        var service = CreateService(new FakeSubmissionRepository());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RequestBindApprovalAsync(Guid.NewGuid(),
+            new RequestBindApprovalRequest(TenantId, "Review", UserId, UserId)));
+    }
+
     [Fact]
     public async Task RequestQuoteAsync_RejectsHistoricalSubmission()
     {
@@ -294,6 +346,38 @@ public sealed class SubmissionProposalWorkflowTests
         Assert.Null(repository.LastBindPolicyRequest);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BindPolicyAsync_Rejects_EmptyTenant_BeforePersistence(bool direct)
+    {
+        var repository = new FakeSubmissionRepository();
+        var service = CreateService(repository);
+        var request = new BindPolicyRequest(direct ? null : SubmissionId, direct ? null : QuoteId,
+            Guid.Empty, AccountId, Guid.NewGuid(), 12500m, DateTime.Today, DateTime.Today.AddYears(1));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.BindPolicyAsync(request));
+
+        Assert.Contains("Tenant is required", exception.Message);
+        Assert.Null(repository.LastBindPolicyRequest);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task BindPolicyAsync_Rejects_NonpositiveFinalPremium_BeforePersistence(int finalPremium)
+    {
+        var repository = new FakeSubmissionRepository();
+        var service = CreateService(repository);
+        var request = new BindPolicyRequest(SubmissionId, QuoteId, TenantId, AccountId,
+            Guid.NewGuid(), 12500m, DateTime.Today, DateTime.Today.AddYears(1), FinalPremium: finalPremium);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => service.BindPolicyAsync(request));
+
+        Assert.Contains("Final premium", exception.Message);
+        Assert.Null(repository.LastBindPolicyRequest);
+    }
+
     [Fact]
     public async Task RecordQuoteResponseAsync_Forwards_Persisted_Line_Terms()
     {
@@ -362,7 +446,7 @@ public sealed class SubmissionProposalWorkflowTests
     [Fact]
     public async Task UpdateQuoteAsync_Forwards_Multiple_Line_Terms()
     {
-        var repository = new FakeSubmissionRepository();
+        var repository = new FakeSubmissionRepository { QuoteDetails = new QuoteComparisonDto { QuoteId = QuoteId, SubmissionId = SubmissionId, Status = "Received" } };
         var service = CreateService(repository);
         var lines = new[]
         {
@@ -383,6 +467,42 @@ public sealed class SubmissionProposalWorkflowTests
         Assert.Equal(2, repository.LastUpdateQuoteRequest!.Lines!.Count);
         Assert.Equal(25000m, repository.LastUpdateQuoteRequest.Lines.Sum(line => line.QuotedPremium));
     }
+
+    [Theory]
+    [InlineData("Selected")]
+    [InlineData("Bound")]
+    [InlineData(" bound ")]
+    public async Task UpdateQuoteAsync_CannotBypassSelectionOrBinding(string status)
+    {
+        var repository = new FakeSubmissionRepository { QuoteDetails = new QuoteComparisonDto { QuoteId = QuoteId, SubmissionId = SubmissionId, Status = "Received" } };
+        var service = CreateService(repository);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateQuoteAsync(QuoteId, QuoteUpdate(status)));
+        Assert.Null(repository.LastUpdateQuoteRequest);
+    }
+
+    [Theory]
+    [InlineData(true, "Selected")]
+    [InlineData(false, "Bound")]
+    public async Task UpdateQuoteAsync_CannotRewriteSelectedOrBoundOffer(bool selected, string status)
+    {
+        var repository = new FakeSubmissionRepository { QuoteDetails = new QuoteComparisonDto { QuoteId = QuoteId, SubmissionId = SubmissionId, Status = status, IsSelected = selected } };
+        var service = CreateService(repository);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateQuoteAsync(QuoteId, QuoteUpdate("Received")));
+        Assert.Null(repository.LastUpdateQuoteRequest);
+    }
+
+    [Fact]
+    public async Task UpdateQuoteAsync_RejectsMissingTenantScopedQuote()
+    {
+        var repository = new FakeSubmissionRepository();
+        var service = CreateService(repository);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateQuoteAsync(QuoteId, QuoteUpdate("Received")));
+        Assert.Null(repository.LastUpdateQuoteRequest);
+        Assert.Equal(TenantId, repository.LastQuoteReadTenantId);
+    }
+
+    private static UpdateSubmissionQuoteRequest QuoteUpdate(string status)
+        => new(TenantId, status, 1000m, null, null, null, null, null, null, null, null, null, null, null, null, null, DateTime.UtcNow.AddDays(30), UserId);
 
     private static SubmissionQuoteLineTermRequest CreateQuoteLine(string lineOfBusiness, decimal premium, int sortOrder)
         => new(Guid.NewGuid(), lineOfBusiness, "Quoted", premium, 2500m, 1000000m, 15m,
@@ -454,6 +574,7 @@ public sealed class SubmissionProposalWorkflowTests
         public IReadOnlyList<BindQueueItemDto> BindQueueItems { get; set; } = [];
         public BindRequestDetailDto? BindRequestDetail { get; set; }
         public RecordBindCarrierResponseRequest? LastCarrierResponseRequest { get; private set; }
+        public DecideBindApprovalRequest? LastApprovalDecision { get; private set; }
         public UpdateBindRequestStatusRequest? LastBindStatusRequest { get; private set; }
         public IReadOnlyList<PolicyBindTransactionDto> BindTransactions { get; set; } = [];
         public int RequestQuoteCallCount { get; private set; }
@@ -565,8 +686,9 @@ public sealed class SubmissionProposalWorkflowTests
         {
             LastQuoteReadId = quoteId;
             LastQuoteReadTenantId = tenantId;
-            return Task.FromResult<QuoteComparisonDto?>(null);
+            return Task.FromResult(QuoteDetails);
         }
+        public QuoteComparisonDto? QuoteDetails { get; set; }
         public Task<SubmissionActionResult> RecordQuoteResponseAsync(Guid submissionId, RecordSubmissionQuoteResponseRequest request, CancellationToken cancellationToken = default)
         {
             LastQuoteResponseSubmissionId = submissionId;
@@ -653,7 +775,10 @@ public sealed class SubmissionProposalWorkflowTests
         public Task<Guid> RequestBindApprovalAsync(Guid policyBindTransactionId, RequestBindApprovalRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(Guid.NewGuid());
         public Task DecideBindApprovalAsync(Guid policyBindTransactionId, Guid bindApprovalId, DecideBindApprovalRequest request, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
+        {
+            LastApprovalDecision = request;
+            return Task.CompletedTask;
+        }
         public Task RecordBindCarrierResponseAsync(Guid policyBindTransactionId, RecordBindCarrierResponseRequest request, CancellationToken cancellationToken = default)
         {
             LastCarrierResponseRequest = request;

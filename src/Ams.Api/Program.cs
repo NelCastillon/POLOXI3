@@ -21,7 +21,7 @@ using Azure.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddControllers(options => { options.Filters.Add<TenantBoundaryActionFilter>(); options.Filters.Add<EntityAuditActionFilter>(); });
+builder.Services.AddControllers(options => { options.Filters.Add<TenantBoundaryActionFilter>(); options.Filters.Add<CrmResourceBoundaryActionFilter>(); options.Filters.Add<EntityAuditActionFilter>(); });
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;

@@ -1,10 +1,13 @@
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.Contacts;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/[controller]")]
 public sealed class ContactsController : ControllerBase
 {
@@ -14,7 +17,10 @@ public sealed class ContactsController : ControllerBase
 
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateContactRequest request, CancellationToken cancellationToken)
-        => Ok(await _service.CreateAsync(request, cancellationToken));
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(await _service.CreateAsync(request, cancellationToken));
+    }
 
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
@@ -39,12 +45,14 @@ public sealed class ContactsController : ControllerBase
     public async Task<IActionResult> CreateWorkflowEvent(Guid id, [FromBody] CreateContactWorkflowEventRequest request, CancellationToken cancellationToken)
     {
         request.ContactId = id;
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         return Ok(await _service.CreateWorkflowEventAsync(request, cancellationToken));
     }
 
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateContactRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateAsync(id, request, cancellationToken);
         return NoContent();
     }
@@ -52,7 +60,7 @@ public sealed class ContactsController : ControllerBase
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, [FromQuery] Guid? userId, CancellationToken cancellationToken)
     {
-        await _service.DeleteAsync(id, userId, cancellationToken);
+        await _service.DeleteAsync(id, AuthenticatedRequestContext.GetUserId(User), cancellationToken);
         return NoContent();
     }
 }

@@ -1,4 +1,5 @@
 using Ams.Api.Hubs;
+using Ams.Api.Security;
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.Leads;
 using Microsoft.AspNetCore.Authorization;
@@ -25,6 +26,7 @@ public sealed class LeadsController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] Ams.Application.Features.Leads.CreateLeadRequest request, CancellationToken cancellationToken)
     {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         var id = await _service.CreateAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id }, id);
     }
@@ -82,6 +84,7 @@ public sealed class LeadsController : ControllerBase
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateLeadRequest request, CancellationToken cancellationToken)
     {
         request.LeadId = id;
+        request.UpdatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateAsync(request, cancellationToken);
         return NoContent();
     }
@@ -89,7 +92,10 @@ public sealed class LeadsController : ControllerBase
     [HttpPost("{id:guid}/convert")]
     public async Task<IActionResult> Convert(Guid id, [FromBody] ConvertLeadRequest request, CancellationToken cancellationToken)
     {
+        var actorId = AuthenticatedRequestContext.GetUserId(User);
+        if (actorId is null || actorId == Guid.Empty) return Unauthorized();
         request.LeadId = id;
+        request.ConvertedByUserId = actorId.Value;
         var result = await _service.ConvertAsync(request, cancellationToken);
         return Ok(result);
     }

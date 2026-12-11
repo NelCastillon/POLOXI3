@@ -260,7 +260,9 @@ public sealed class SubmissionsController : ControllerBase
     public async Task<IActionResult> RequestBindApproval(Guid bindRequestId, [FromBody] RequestBindApprovalRequest request, CancellationToken cancellationToken)
     {
         if (!TryTenant(request.TenantId, out var denied)) return denied;
-        var id = await _service.RequestBindApprovalAsync(bindRequestId, request with { RequestedByUserId = GetUserId() }, cancellationToken);
+        var userId = GetUserId();
+        if (!userId.HasValue || userId == Guid.Empty) return Forbid();
+        var id = await _service.RequestBindApprovalAsync(bindRequestId, request with { RequestedByUserId = userId.Value }, cancellationToken);
         return Ok(new { id });
     }
 
@@ -417,14 +419,18 @@ public sealed class SubmissionsController : ControllerBase
     [HttpPatch("{id:guid}/quotes/{quoteId:guid}")]
     public async Task<IActionResult> UpdateQuote(Guid id, Guid quoteId, [FromBody] UpdateSubmissionQuoteRequest request, CancellationToken cancellationToken)
     {
-        await _service.UpdateQuoteAsync(quoteId, request, cancellationToken);
+        if (!TryTenant(request.TenantId, out var denied)) return denied;
+        var quote = await _service.GetQuoteByIdAsync(quoteId, request.TenantId, cancellationToken);
+        if (quote is null || quote.SubmissionId != id) return NotFound();
+        await _service.UpdateQuoteAsync(quoteId, request with { ModifiedByUserId = GetUserId(), ReceivedByUserId = GetUserId() }, cancellationToken);
         return NoContent();
     }
 
     [HttpPost("{id:guid}/quotes/select")]
     public async Task<IActionResult> SelectQuote(Guid id, [FromBody] SelectSubmissionQuoteRequest request, CancellationToken cancellationToken)
     {
-        await _service.SelectQuoteAsync(id, request, cancellationToken);
+        if (!TryTenant(request.TenantId, out var denied)) return denied;
+        await _service.SelectQuoteAsync(id, request with { SelectedByUserId = GetUserId() }, cancellationToken);
         return NoContent();
     }
 

@@ -556,7 +556,7 @@ else
                                 <h2 class="ldd-section-hdr">Lead profile</h2>
                                 <div class="ldd-field-grid">
                                     @DetailField("Lead #", Safe(_lead.LeadNumber, "-"))
-                                    @DetailField("Status", StatusLabel(_lead.StatusCode))
+                                    @DetailField("Status", Safe(_lead.StatusName, StageLabel))
                                     @DetailField("Stage", StageLabel)
                                     @DetailField("Priority", PriorityLabel)
                                     @DetailField("Source", Safe(_lead.SourceCode, "-"))
@@ -1025,7 +1025,7 @@ else
     private string LeadDisplayName => _lead is null ? "Lead" : Safe($"{_lead.FirstName} {_lead.LastName}".Trim(), Safe(_lead.AccountName, "Lead"));
     private string LeadHeaderSubtitle => _lead is null ? "Enterprise CRM lead detail" : $"{Safe(_lead.AccountName, "No company")} • {Safe(_lead.Email, "No email")} • {Safe(_lead.Phone, "No phone")}";
     private string OwnerName => _lead?.AssignedToUserId is { } ownerId ? _ownerOptions.FirstOrDefault(o => string.Equals(o.Value, ownerId.ToString(), StringComparison.OrdinalIgnoreCase))?.Label ?? "Assigned" : "Unassigned";
-    private string StageLabel => Safe(_lead?.NurturingStageCode, StatusLabel(_lead?.StatusCode ?? 0));
+    private string StageLabel => Safe(_lead?.NurturingStageCode, Safe(_lead?.StatusName, "Unknown"));
     private string PriorityLabel => Safe(_lead?.PriorityCode, "Normal");
     private string ScoreDisplay => (_lead?.Score ?? _engagement?.Score ?? 0).ToString(CultureInfo.InvariantCulture);
     private int ScorePercent => Math.Clamp(_lead?.Score ?? _engagement?.Score ?? 0, 0, 100);
@@ -2069,7 +2069,7 @@ else
     private async Task DisqualifyAsync()
     {
         if (_lead is null) return;
-        await Api.UpdateLeadAsync(LeadId, BuildUpdateRequest(_lead.AssignedToUserId, "Lost", 5, _lead.PriorityCode, _lead.Score));
+        await Api.UpdateLeadAsync(LeadId, BuildUpdateRequest(_lead.AssignedToUserId, "Lost", _lead.PriorityCode, _lead.Score));
         await Api.CreateLeadCommunicationAsync(LeadId, new CreateLeadCommunicationRequest
         {
             TenantId = _lead.TenantId,
@@ -2102,7 +2102,7 @@ else
             ?? _lineOfBusinessOptions.FirstOrDefault(l => string.Equals(l.LobName, _lead.InterestedService, StringComparison.OrdinalIgnoreCase))?.LobName
             ?? _lineOfBusinessOptions.FirstOrDefault()?.LobName
             ?? string.Empty;
-        var estimatedAmount = _interestLines.Count > 0 ? _interestLines.Sum(l => l.EstPremium) : _lead.AnnualRevenue;
+        var estimatedAmount = _interestLines.Count > 0 ? _interestLines.Sum(l => l.EstPremium) : (decimal?)null;
         var opportunityDescriptor = _interestLines.Count > 1 ? "Multi-Line Opportunity" : Safe(lob, "Opportunity");
         _convertForm = new LeadConvertForm
         {
@@ -2310,7 +2310,7 @@ else
         }
     }
 
-    private UpdateLeadRequest BuildUpdateRequest(Guid? assignedToUserId, string? stage = null, int? statusCode = null, string? priorityCode = null, int? score = null, DateTime? qualifiedDate = null, Guid? accountId = null)
+    private UpdateLeadRequest BuildUpdateRequest(Guid? assignedToUserId, string? stage = null, string? priorityCode = null, int? score = null, DateTime? qualifiedDate = null, Guid? accountId = null)
     {
         var source = _showEdit ? _editForm : null;
         return new()
@@ -2327,7 +2327,6 @@ else
             PriorityCode = priorityCode ?? source?.PriorityCode ?? _lead?.PriorityCode,
             SourceCode = source?.SourceCode ?? _lead?.SourceCode,
             NurturingStageCode = stage ?? source?.NurturingStageCode ?? _lead?.NurturingStageCode,
-            StatusCode = statusCode ?? StageToStatusCode(stage ?? source?.NurturingStageCode ?? _lead?.NurturingStageCode),
             QualifiedDate = qualifiedDate ?? _lead?.QualifiedDate,
             AccountId = accountId ?? _lead?.AccountId,
             AssignedToUserId = assignedToUserId,
@@ -2336,7 +2335,6 @@ else
     }
 
     private string OwnerLabel(string? ownerId) => string.IsNullOrWhiteSpace(ownerId) ? "Unassigned" : _ownerOptions.FirstOrDefault(o => string.Equals(o.Value, ownerId, StringComparison.OrdinalIgnoreCase))?.Label ?? "selected owner";
-    private static int StageToStatusCode(string? stage) => stage switch { "Contacted" => 2, "Qualified" => 3, "Converted" => 4, "Lost" => 5, _ => 1 };
 
     private int TabCount(string key) => key switch
     {
@@ -2351,7 +2349,6 @@ else
 
     private string KpiClass(int index) => _activeTab == index ? "ldd-kpi-card ldd-kpi-card--active" : "ldd-kpi-card";
     private string TabClass(int index) => _activeTab == index ? "ldd-native-tab ldd-native-tab--active" : "ldd-native-tab";
-    private string StatusLabel(int statusCode) => statusCode switch { 1 => "Open", 2 => "Contacted", 3 => "Qualified", 4 => "Converted", 5 => "Disqualified", _ => "Open" };
     private static string Safe(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
     private static string Money(decimal? value) => value.HasValue ? value.Value.ToString("C0", CultureInfo.CurrentCulture) : "-";
     private static string DateOrDash(DateTime? value) => value.HasValue ? value.Value.ToLocalTime().ToString("MMM d, yyyy") : "-";
@@ -2493,7 +2490,7 @@ else
 
         public string AssignedToUserId { get; set; } = string.Empty;
 
-        [StringLength(1000)]
+        [StringLength(200)]
         public string? InterestedService { get; set; }
 
         public Guid? AssignedGuid => Guid.TryParse(AssignedToUserId, out var id) ? id : null;

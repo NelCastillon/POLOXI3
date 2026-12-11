@@ -516,6 +516,9 @@
     [SupplyParameterFromQuery(Name = "readiness")]
     public string? RequestedReadiness { get; set; }
 
+    [SupplyParameterFromQuery(Name = "submissionId")]
+    public Guid? RequestedSubmissionId { get; set; }
+
     bool _loading;
     bool _showActionDialog;
     bool _showConfirmDialog;
@@ -661,6 +664,7 @@
     {
         var context = await CurrentUser.RequireAsync();
         _tenantId = context.TenantId;
+        _currentUserId = context.UserId;
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Submissions", "/submissions"), new("Quotes", "/submissions/quotes"));
         await Task.WhenAll(LoadReferenceDataAsync(), LoadAsync());
     }
@@ -682,7 +686,7 @@
         {
             var quotes = await Api.GetSubmissionQuoteRegisterAsync(_tenantId) ?? [];
             _rows.Clear();
-            _rows.AddRange(quotes.Select(q => new QuoteRow
+            _rows.AddRange(quotes.Where(q => !RequestedSubmissionId.HasValue || q.SubmissionId == RequestedSubmissionId.Value).Select(q => new QuoteRow
             {
                 QuoteId = q.QuoteId,
                 QuoteNo = q.QuoteNumber,
@@ -989,8 +993,8 @@
         _pendingAction = action;
         (_confirmTitle, _confirmMessage, _confirmIcon) = action switch
         {
-            "Accept Quote" => ($"Accept {_selected.QuoteNo}?", "This will create or refresh a quote request and keep the submission in quoted status.", "bi-check-circle"),
-            "Decline Quote" => ($"Decline {_selected.QuoteNo}?", "This will mark the submission as declined from the quote register.", "bi-exclamation-triangle"),
+            "Accept Quote" => ($"Select {_selected.QuoteNo}?", "This selects the existing approved or presented quote without changing its pricing. Document customer authorization before requesting bind.", "bi-check-circle"),
+            "Decline Quote" => ($"Decline {_selected.QuoteNo}?", "This declines this quote only. Other quotes and the submission remain available.", "bi-exclamation-triangle"),
             "Request Revision" => ($"Request revision for {_selected.QuoteNo}?", "This will create a new quote request with the revision notes entered.", "bi-pencil"),
             "Bind" => ($"Continue {_selected.QuoteNo} to proposal workflow?", "This selects the quote and opens the governed proposal and customer acceptance workflow required before bind.", "bi-file-earmark-richtext"),
             "Download PDF" => ($"Generate proposal for {_selected.QuoteNo}?", "This will create a proposal record for the selected quote and keep you on the quote register.", "bi-file-earmark-pdf"),
@@ -1031,7 +1035,6 @@
             SubmissionActionResult result;
             if (_pendingAction == "Accept Quote")
             {
-                await Api.UpdateSubmissionQuoteAsync(_selected.SubId, _selected.QuoteId, new UpdateSubmissionQuoteRequest(_tenantId, "Received", _actionForm.AnnualPremium ?? _selected.QuotedPremium, _selected.Deductible, _selected.Limit, null, null, null, null, null, null, null, null, null, null, _actionForm.Notes ?? _selected.CoverageNotes, _selected.ExpiryDate, _currentUserId, "ManualEntry", null, _currentUserId, _selected.SubmissionMarketId));
                 await Api.SelectSubmissionQuoteAsync(_selected.SubId, new SelectSubmissionQuoteRequest(_tenantId, _selected.QuoteId, true, _actionForm.Notes ?? $"Accepted quote {_selected.QuoteNo} from quote command center.", _currentUserId));
                 result = new SubmissionActionResult(_selected.SubId, $"Quote {_selected.QuoteNo} accepted and selected.");
             }
@@ -1047,8 +1050,16 @@
             }
             else if (_pendingAction == "Decline Quote")
             {
-                await Api.UpdateSubmissionQuoteAsync(_selected.SubId, _selected.QuoteId, new UpdateSubmissionQuoteRequest(_tenantId, "Declined", _actionForm.AnnualPremium ?? _selected.QuotedPremium, _selected.Deductible, _selected.Limit, null, null, null, null, null, null, null, null, null, null, _actionForm.Notes ?? _selected.CoverageNotes, _selected.ExpiryDate, _currentUserId, "ManualEntry", null, _currentUserId, _selected.SubmissionMarketId));
-                result = await Api.DeclineSubmissionAsync(_selected.SubId, new DeclineSubmissionRequest(_tenantId, $"Quote declined from quote command center: {_selected.QuoteNo}."));
+                var quote = await Api.GetSubmissionQuoteByIdAsync(_selected.QuoteId, _tenantId)
+                    ?? throw new InvalidOperationException("Quote no longer exists.");
+                await Api.UpdateSubmissionQuoteAsync(_selected.SubId, _selected.QuoteId, new UpdateSubmissionQuoteRequest(
+                    _tenantId, "Declined", quote.AnnualPremium, quote.Deductible, quote.Limit, quote.CommissionPercent,
+                    quote.Subjectivities, quote.Exclusions, quote.CarrierRating, quote.PaymentTerms, quote.MinimumEarnedPremium,
+                    quote.TaxesAndFees, quote.BrokerFee, quote.TriaIncluded, quote.QuoteDocumentId,
+                    _actionForm.Notes ?? quote.CoverageNotes, quote.ExpiresDateUtc, _currentUserId,
+                    quote.ResponseSourceCode, quote.CarrierReferenceNumber, quote.ReceivedByUserId, quote.SubmissionMarketId,
+                    quote.EffectiveDate, quote.CoverageForms, quote.IsBindable));
+                result = new SubmissionActionResult(_selected.SubId, $"Quote {_selected.QuoteNo} declined. Other quote options remain unchanged.");
             }
             else if (_pendingAction == "Download PDF")
             {

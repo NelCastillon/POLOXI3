@@ -245,6 +245,9 @@
                      AccountSelected="OnSharedAccountSelected" />
 
 @code {
+    [SupplyParameterFromQuery(Name = "accountId")]
+    public Guid? InitialAccountId { get; set; }
+
     private Guid _tenantId;
     private Guid? _currentUserId;
     private OpportunityFormModel _form = new();
@@ -354,6 +357,16 @@
             var opportunities = opportunitiesTask.Result;
             var forecastCategories = forecastCategoriesTask.Result;
             _accounts = accounts?.Items.ToList() ?? [];
+            if (InitialAccountId.HasValue && !_form.AccountId.HasValue)
+            {
+                var account = _accounts.FirstOrDefault(item => item.AccountId == InitialAccountId.Value)
+                    ?? await Api.GetAccountByIdAsync(InitialAccountId.Value);
+                if (account is null || account.TenantId != _tenantId)
+                    throw new InvalidOperationException("The selected account is not accessible in this tenant.");
+                if (_accounts.All(item => item.AccountId != account.AccountId))
+                    _accounts.Add(account);
+                _form.AccountId = account.AccountId;
+            }
             _users = users?.Items.ToList() ?? [];
             _opportunities = opportunities?.Items.ToList() ?? [];
             _forecastCategories = forecastCategories?.Items.OrderBy(c => c.SortOrder).ThenBy(c => c.CategoryName).ToList() ?? [];

@@ -30,7 +30,7 @@ VALUES
 (
     @LeadId, @TenantId, @LeadNumber, @AccountName, @LeadTypeCode, @FirstName, @LastName, @Email, @Phone,
     @InterestedService, @AnnualRevenue, @Score, @PriorityCode, @SourceCode, @NurturingStageCode, @AssignedToUserId,
-    1, SYSUTCDATETIME(), @CreatedByUserId, 0
+    @StatusCodeId, SYSUTCDATETIME(), @CreatedByUserId, 0
 );";
 
         var id = Guid.NewGuid();
@@ -55,6 +55,11 @@ VALUES
             request.SourceCode,
             DateTime.UtcNow), request.Score, cancellationToken);
 
+        var stageCode = LeadStatusCode.FromStage(request.NurturingStageCode) ?? "NEW";
+        if (stageCode == "CONVERTED")
+            throw new InvalidOperationException("Use lead conversion to create a converted lead and its related records.");
+        var statusCodeId = await ResolveLeadStatusIdAsync(cn, null, stageCode, null, cancellationToken);
+        using var tx = cn.BeginTransaction();
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
             LeadId = id,
@@ -72,24 +77,29 @@ VALUES
             request.PriorityCode,
             request.SourceCode,
             request.NurturingStageCode,
+            StatusCodeId = statusCodeId,
             request.AssignedToUserId,
             request.CreatedByUserId
-        }, cancellationToken: cancellationToken));
+        }, transaction: tx, cancellationToken: cancellationToken));
 
-        await SyncPrimaryLeadContactAsync(cn, null, request.TenantId, id, request.FirstName, request.LastName, request.Email, request.Phone, request.CreatedByUserId, cancellationToken);
-        await SyncPhoneComplianceLinkAsync(cn, null, request.TenantId, id, null, "Lead", id, request.Phone, true, request.CreatedByUserId, cancellationToken);
-        var primaryContactId = await GetPrimaryLeadContactIdAsync(cn, null, request.TenantId, id, cancellationToken);
+        await SyncPrimaryLeadContactAsync(cn, tx, request.TenantId, id, request.FirstName, request.LastName, request.Email, request.Phone, request.CreatedByUserId, cancellationToken);
+        await SyncPhoneComplianceLinkAsync(cn, tx, request.TenantId, id, null, "Lead", id, request.Phone, true, request.CreatedByUserId, cancellationToken);
+        var primaryContactId = await GetPrimaryLeadContactIdAsync(cn, tx, request.TenantId, id, cancellationToken);
         if (primaryContactId.HasValue)
         {
-            await SyncPhoneComplianceLinkAsync(cn, null, request.TenantId, id, primaryContactId, "LeadContact", primaryContactId.Value, request.Phone, true, request.CreatedByUserId, cancellationToken);
+            await SyncPhoneComplianceLinkAsync(cn, tx, request.TenantId, id, primaryContactId, "LeadContact", primaryContactId.Value, request.Phone, true, request.CreatedByUserId, cancellationToken);
         }
 
+        tx.Commit();
         return id;
     }
 
     public async Task<LeadDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        const string sql = @"SELECT LeadId, TenantId, LeadNumber, AccountName, COALESCE(LeadTypeCode, N'Personal') AS LeadTypeCode, FirstName, LastName, Email, Phone, InterestedService, AnnualRevenue, Score, PriorityCode, SourceCode, NurturingStageCode, QualifiedDate, StatusCodeId AS StatusCode, AccountId, AssignedToUserId, CreatedDateUtc, ModifiedDateUtc FROM CRM.Lead WHERE LeadId = @Id AND IsDeleted = 0;";
+        const string sql = @"SELECT l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc,
+       (SELECT sc.StatusName FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS StatusName,
+       (SELECT SUM(line.EstPremium) FROM CRM.LeadInterestLine line WHERE line.LeadId = l.LeadId AND line.TenantId = l.TenantId AND line.IsDeleted = 0) AS EstimatedPremium
+FROM CRM.Lead l WHERE l.LeadId = @Id AND l.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await EnsureLeadContextColumnsAsync(cn, cancellationToken);
         var lead = await cn.QuerySingleOrDefaultAsync<LeadDto>(
@@ -193,7 +203,7 @@ OR EXISTS
 
         var sql = RepositorySql.BuildPagedSearchSql(
             "CRM.Lead l",
-            "l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc",
+            "l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc, (SELECT sc.StatusName FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS StatusName, (SELECT SUM(line.EstPremium) FROM CRM.LeadInterestLine line WHERE line.LeadId = l.LeadId AND line.TenantId = l.TenantId AND line.IsDeleted = 0) AS EstimatedPremium",
             searchPredicate,
             "CreatedDateUtc DESC",
             true);
@@ -370,7 +380,7 @@ SET AccountName = COALESCE(@AccountName, AccountName),
     PriorityCode = @PriorityCode,
     SourceCode = @SourceCode,
     NurturingStageCode = @NurturingStageCode,
-    QualifiedDate = @QualifiedDate,
+    QualifiedDate = COALESCE(@QualifiedDate, QualifiedDate),
     StatusCodeId = COALESCE(@StatusCode, StatusCodeId),
     AccountId = COALESCE(@AccountId, AccountId),
     AssignedToUserId = @AssignedToUserId,
@@ -381,10 +391,21 @@ WHERE LeadId = @LeadId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await EnsureLeadContextColumnsAsync(cn, cancellationToken);
         const string currentSql = @"
-SELECT LeadId, TenantId, AccountName, COALESCE(LeadTypeCode, N'Personal') AS LeadTypeCode, FirstName, LastName, Email, Phone, InterestedService, AnnualRevenue, Score, SourceCode, CreatedDateUtc
+SELECT LeadId, TenantId, AccountName, COALESCE(LeadTypeCode, N'Personal') AS LeadTypeCode, FirstName, LastName, Email, Phone, InterestedService, AnnualRevenue, Score, SourceCode, NurturingStageCode, StatusCodeId AS StatusCode, CreatedDateUtc
 FROM CRM.Lead
 WHERE LeadId = @LeadId AND IsDeleted = 0;";
         var current = await cn.QuerySingleOrDefaultAsync<LeadDto>(new CommandDefinition(currentSql, new { request.LeadId }, cancellationToken: cancellationToken));
+        if (current is null)
+            throw new InvalidOperationException("Lead was not found.");
+        var stageCode = LeadStatusCode.FromStage(request.NurturingStageCode);
+        var statusCodeId = stageCode is not null || request.StatusCode.HasValue
+            ? await ResolveLeadStatusIdAsync(cn, null, stageCode, request.StatusCode, cancellationToken)
+            : (int?)null;
+        if (statusCodeId.HasValue && await cn.ExecuteScalarAsync<bool>(new CommandDefinition(@"
+SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM Master.StatusCode WHERE StatusCodeId = @StatusCodeId AND StatusCode = N'CONVERTED')
+  AND NOT EXISTS (SELECT 1 FROM CRM.LeadConversion WHERE LeadId = @LeadId AND TenantId = @TenantId AND IsDeleted = 0) THEN 1 ELSE 0 END AS bit);",
+            new { StatusCodeId = statusCodeId, request.LeadId, current.TenantId }, cancellationToken: cancellationToken)))
+            throw new InvalidOperationException("Use lead conversion to create the account and opportunity before marking a lead converted.");
         if (current is not null && !string.IsNullOrWhiteSpace(request.LeadTypeCode))
         {
             var leadType = await GetLeadTypeSettingsAsync(cn, null, current.TenantId, request.LeadTypeCode, cancellationToken);
@@ -426,7 +447,7 @@ WHERE LeadId = @LeadId AND IsDeleted = 0;";
             request.SourceCode,
             request.NurturingStageCode,
             request.QualifiedDate,
-            request.StatusCode,
+            StatusCode = statusCodeId,
             request.AccountId,
             request.AssignedToUserId,
             request.UpdatedByUserId
@@ -494,10 +515,10 @@ SELECT TOP 1 lc.LeadConversionId, lc.LeadId, lc.AccountId, lc.OpportunityId, lc.
        lc.SubmissionId, lc.SubmissionNumber,
        CAST(CASE WHEN lc.SubmissionId IS NOT NULL THEN 1 ELSE 0 END AS bit) AS SubmissionDraftCreated
 FROM CRM.LeadConversion lc
-LEFT JOIN Client.Account a ON a.AccountId = lc.AccountId
-LEFT JOIN CRM.Opportunity o ON o.OpportunityId = lc.OpportunityId
-WHERE lc.LeadId = @LeadId AND lc.IsDeleted = 0
-ORDER BY lc.ConvertedDateUtc DESC;", new { request.LeadId }, transaction: tx, cancellationToken: cancellationToken));
+LEFT JOIN Client.Account a ON a.AccountId = lc.AccountId AND a.TenantId = lc.TenantId
+LEFT JOIN CRM.Opportunity o ON o.OpportunityId = lc.OpportunityId AND o.TenantId = lc.TenantId
+WHERE lc.LeadId = @LeadId AND lc.TenantId = @TenantId AND lc.IsDeleted = 0
+ORDER BY lc.ConvertedDateUtc DESC;", new { request.LeadId, request.TenantId }, transaction: tx, cancellationToken: cancellationToken));
 
             if (existingConversion is not null)
             {
@@ -529,7 +550,18 @@ WHERE LeadConversionId = @LeadConversionId AND IsDeleted = 0;", new
                 return existingConversion;
             }
 
+            var disqualifiedStatusId = await ResolveLeadStatusIdAsync(cn, tx, "DISQUALIFIED", null, cancellationToken);
+            if (lead.StatusCode == disqualifiedStatusId || LeadStatusCode.FromStage(lead.NurturingStageCode) == "DISQUALIFIED")
+                throw new InvalidOperationException("A disqualified lead must be reopened before conversion.");
+            var convertedStatusId = await ResolveLeadStatusIdAsync(cn, tx, "CONVERTED", null, cancellationToken);
+            if (lead.StatusCode == convertedStatusId || LeadStatusCode.FromStage(lead.NurturingStageCode) == "CONVERTED")
+                throw new InvalidOperationException("This lead is marked converted but has no conversion record. Review its existing account and opportunity links before retrying.");
+
             var ownerUserId = request.OwnerUserId ?? lead.AssignedToUserId ?? request.ConvertedByUserId;
+            if (!await cn.ExecuteScalarAsync<bool>(new CommandDefinition(
+                "SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM IAM.[User] WHERE UserId = @OwnerUserId AND TenantId = @TenantId AND IsDeleted = 0) THEN 1 ELSE 0 END AS bit);",
+                new { OwnerUserId = ownerUserId, request.TenantId }, transaction: tx, cancellationToken: cancellationToken)))
+                throw new InvalidOperationException("The conversion owner was not found for this tenant.");
             var leadType = await GetLeadTypeSettingsAsync(cn, tx, request.TenantId, lead.LeadTypeCode, cancellationToken);
             var personAccountName = Clean($"{lead.FirstName} {lead.LastName}");
             var companyAccountName = Clean(request.AccountName) ?? Clean(lead.AccountName);
@@ -541,7 +573,7 @@ WHERE LeadConversionId = @LeadConversionId AND IsDeleted = 0;", new
             var accountName = companyAccountName ?? (leadType.PersonAccountFallback ? personAccountName : null) ?? personAccountName ?? $"Converted Lead {lead.LeadNumber}";
             var lineOfBusiness = Clean(request.LineOfBusiness) ?? await GetPrimaryLeadLineOfBusinessAsync(cn, tx, lead.LeadId, cancellationToken) ?? Clean(lead.InterestedService);
             var derivedAccountTypeCode = await GetLeadInterestAccountTypeCodeAsync(cn, tx, request.TenantId, lead.LeadId, leadType.AccountTypeCode, cancellationToken);
-            var estimatedAmount = request.EstimatedAmount ?? await GetPrimaryLeadEstimatedPremiumAsync(cn, tx, lead.LeadId, cancellationToken) ?? lead.AnnualRevenue ?? 0m;
+            var estimatedAmount = request.EstimatedAmount ?? await GetPrimaryLeadEstimatedPremiumAsync(cn, tx, lead.LeadId, cancellationToken) ?? 0m;
             var opportunityName = Clean(request.OpportunityName) ?? $"{accountName} - {Clean(lineOfBusiness) ?? "Opportunity"}";
             var accountActionCode = request.ExistingAccountId.HasValue ? "Linked" : "Created";
             var accountId = request.ExistingAccountId ?? lead.AccountId;
@@ -603,7 +635,7 @@ VALUES
                         OwnerUserId = ownerUserId,
                         LifecycleStageCode = accountDefaults.LifecycleStageCode,
                         Industry = lineOfBusiness,
-                        AnnualRevenue = estimatedAmount > 0 ? estimatedAmount : lead.AnnualRevenue,
+                        AnnualRevenue = lead.AnnualRevenue,
                         CreatedByUserId = request.ConvertedByUserId
                     }, transaction: tx, cancellationToken: cancellationToken));
                 }
@@ -651,10 +683,10 @@ UPDATE CRM.Lead
 SET AccountId = @AccountId,
     NurturingStageCode = N'Converted',
     QualifiedDate = COALESCE(QualifiedDate, SYSUTCDATETIME()),
-    StatusCodeId = 4,
+    StatusCodeId = @ConvertedStatusId,
     ModifiedByUserId = @ModifiedByUserId,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE LeadId = @LeadId AND TenantId = @TenantId AND IsDeleted = 0;", new { AccountId = accountId.Value, lead.LeadId, request.TenantId, ModifiedByUserId = request.ConvertedByUserId }, transaction: tx, cancellationToken: cancellationToken));
+WHERE LeadId = @LeadId AND TenantId = @TenantId AND IsDeleted = 0;", new { AccountId = accountId.Value, lead.LeadId, request.TenantId, ConvertedStatusId = convertedStatusId, ModifiedByUserId = request.ConvertedByUserId }, transaction: tx, cancellationToken: cancellationToken));
 
             var conversionId = Guid.NewGuid();
             var submissionNextStep = submissionDraft is not null ? "DraftCreated" : request.CreateSubmissionDraft ? "StartSubmission" : null;
@@ -2857,6 +2889,19 @@ ORDER BY PointValue DESC, RuleName;";
         return string.IsNullOrWhiteSpace(value)
             ? $"{field} {@operator}"
             : $"{field} {@operator} {value}";
+    }
+
+    internal static async Task<int> ResolveLeadStatusIdAsync(IDbConnection cn, IDbTransaction? tx, string? stageCode, int? statusCodeId, CancellationToken cancellationToken)
+    {
+        var id = await cn.QuerySingleOrDefaultAsync<int?>(new CommandDefinition(@"
+SELECT sc.StatusCodeId
+FROM Master.StatusCode sc
+JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId
+WHERE category.CategoryCode = N'LEAD' AND sc.IsActive = 1
+  AND ((@StageCode IS NOT NULL AND (sc.StatusCode = @StageCode OR sc.StatusName = @StageCode))
+       OR (@StageCode IS NULL AND sc.StatusCodeId = @StatusCodeId));",
+            new { StageCode = stageCode, StatusCodeId = statusCodeId }, transaction: tx, cancellationToken: cancellationToken));
+        return id ?? throw new InvalidOperationException("The selected stage does not have an active Lead status in the database.");
     }
 
     private sealed record LeadScoringInput(

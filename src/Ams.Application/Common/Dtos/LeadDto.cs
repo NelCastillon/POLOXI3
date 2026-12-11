@@ -14,12 +14,14 @@ public sealed class LeadDto
     public string? Phone { get; set; }
     public string? InterestedService { get; set; }
     public decimal? AnnualRevenue { get; set; }
+    public decimal? EstimatedPremium { get; set; }
     public int? Score { get; set; }
     public string? PriorityCode { get; set; }
     public string? SourceCode { get; set; }
     public string? NurturingStageCode { get; set; }
     public DateTime? QualifiedDate { get; set; }
     public int StatusCode { get; set; }
+    public string? StatusName { get; set; }
     public Guid? AssignedToUserId { get; set; }
     public string PhoneComplianceStatusCode { get; set; } = "Unknown";
     public bool IsCallAllowed { get; set; }

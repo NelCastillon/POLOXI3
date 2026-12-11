@@ -19,7 +19,7 @@ public sealed class UpdateLeadRequest
     [AmsPhone]
     [StringLength(30)]
     public string? Phone { get; set; }
-    [StringLength(1000)]
+    [StringLength(200)]
     public string? InterestedService { get; set; }
     [Range(0, 999999999999)]
     public decimal? AnnualRevenue { get; set; }

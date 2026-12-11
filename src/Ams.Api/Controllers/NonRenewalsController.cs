@@ -1,5 +1,6 @@
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.NonRenewals;
+using Ams.Api.Security;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
@@ -25,11 +26,15 @@ public sealed class NonRenewalsController : ControllerBase
 
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateNonRenewalRequest request, CancellationToken cancellationToken)
-        => Ok(new { Id = await _service.CreateAsync(request, cancellationToken) });
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(new { Id = await _service.CreateAsync(request, cancellationToken) });
+    }
 
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateNonRenewalRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateAsync(id, request, cancellationToken);
         return NoContent();
     }
@@ -37,6 +42,7 @@ public sealed class NonRenewalsController : ControllerBase
     [HttpPatch("{id:guid}/status")]
     public async Task<IActionResult> UpdateStatus(Guid id, [FromBody] UpdateNonRenewalStatusRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateStatusAsync(id, request, cancellationToken);
         return NoContent();
     }
@@ -44,18 +50,22 @@ public sealed class NonRenewalsController : ControllerBase
     [HttpPatch("{id:guid}/insured-notification")]
     public async Task<IActionResult> RecordInsuredNotification(Guid id, [FromBody] RecordInsuredNotificationRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.RecordInsuredNotificationAsync(id, request, cancellationToken);
         return NoContent();
     }
 
     [HttpPost("activities")]
     public async Task<IActionResult> AddActivity([FromBody] AddNonRenewalActivityRequest request, CancellationToken cancellationToken)
-        => Ok(new { Id = await _service.AddActivityAsync(request, cancellationToken) });
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(new { Id = await _service.AddActivityAsync(request, cancellationToken) });
+    }
 
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Archive(Guid id, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
-        await _service.ArchiveAsync(id, modifiedByUserId, cancellationToken);
+        await _service.ArchiveAsync(id, AuthenticatedRequestContext.GetUserId(User), cancellationToken);
         return NoContent();
     }
 }

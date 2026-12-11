@@ -358,10 +358,14 @@ SELECT c.ContactId, c.TenantId, c.AccountId, a.AccountName,
        c.FirstName, c.LastName, c.Email, c.Phone, c.JobTitle,
        c.ContactTypeCode, c.IsBillingContact, c.IsPortalUser,
        c.IsKeyContact, c.IsServiceContact, c.ParentContactId, c.PreferredContactMethod,
-       c.StatusCode, c.CreatedDateUtc
+       c.StatusCode, c.StatusCodeId, c.CreatedDateUtc
 FROM Client.Contact c
-LEFT JOIN Client.Account a ON a.AccountId = c.AccountId
-WHERE c.AccountId = @AccountId AND c.IsDeleted = 0
+JOIN Client.Account a ON a.AccountId = @AccountId AND a.TenantId = c.TenantId AND a.IsDeleted = 0
+WHERE c.IsDeleted = 0
+  AND (c.AccountId = @AccountId OR EXISTS (
+      SELECT 1 FROM Client.AccountContact link
+      WHERE link.AccountId = @AccountId AND link.ContactId = c.ContactId AND link.TenantId = c.TenantId
+        AND link.IsDeleted = 0 AND link.IsActive = 1))
 ORDER BY c.LastName, c.FirstName;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);

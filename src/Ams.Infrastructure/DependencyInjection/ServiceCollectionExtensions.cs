@@ -62,6 +62,7 @@ public static class ServiceCollectionExtensions
 
         // ── Existing repositories ────────────────────────────────────
         services.AddScoped<ILeadRepository, LeadRepository>();
+        services.AddScoped<ICrmResourceAccessRepository, CrmResourceAccessRepository>();
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<IOpportunityRepository, OpportunityRepository>();
         services.AddScoped<IAgreementRepository, AgreementRepository>();

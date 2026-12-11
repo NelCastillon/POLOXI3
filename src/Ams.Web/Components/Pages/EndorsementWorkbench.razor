@@ -573,6 +573,9 @@
         try
         {
             Guid id;
+            if (_editingId.HasValue && _detail is null)
+                _detail = await Api.GetPolicyEndorsementWorkflowDetailAsync(_tenantId, _editingId.Value)
+                    ?? throw new InvalidOperationException("Saved endorsement could not be loaded. Reopen the existing draft before retrying.");
             if (_editingId.HasValue && _detail is not null)
             {
                 await Api.SavePolicyEndorsementDraftAsync(_editingId.Value, new SavePolicyEndorsementDraftRequest { TenantId=_tenantId,EndorsementTypeCode=_wizard.EndorsementType,ReasonCode=_wizard.Reason,EffectiveDate=_wizard.EffectiveDate,Description=_wizard.Description,PriorityCode=_wizard.Priority,CarrierMethodCode=_wizard.CarrierMethod,FinancialImpact=Financial(),Changes=[BuildChange()],RowVersion=_detail.Endorsement.RowVersion });
@@ -581,10 +584,12 @@
             else
             {
                 id = await Api.CreatePolicyEndorsementTransactionAsync(new CreatePolicyEndorsementTransactionRequest { TenantId=_tenantId,PolicyId=_wizard.PolicyId,EndorsementTypeCode=_wizard.EndorsementType,ReasonCode=_wizard.Reason,EffectiveDate=_wizard.EffectiveDate,Description=_wizard.Description,PriorityCode=_wizard.Priority,CarrierMethodCode=_wizard.CarrierMethod,FinancialImpact=Financial(),Changes=[BuildChange()] });
+                _editingId = id;
             }
+            _detail = await Api.GetPolicyEndorsementWorkflowDetailAsync(_tenantId,id) ?? throw new InvalidOperationException("Saved endorsement could not be loaded. Reopen the existing draft before retrying.");
             if (submit)
             {
-                var detail = await Api.GetPolicyEndorsementWorkflowDetailAsync(_tenantId,id) ?? throw new InvalidOperationException("Created endorsement could not be loaded.");
+                var detail = _detail;
                 var transition = detail.AvailableTransitions.SingleOrDefault() ?? throw new InvalidOperationException(detail.AvailableTransitions.Count == 0 ? "No configured submission transition is available for this endorsement type." : "Multiple workflow actions are available. Save the draft and select the intended action from Next action.");
                 await Api.TransitionPolicyEndorsementAsync(id,new TransitionPolicyEndorsementRequest { TenantId=_tenantId,ToStatusCode=transition.ToStatusCode,RowVersion=detail.Endorsement.RowVersion });
             }

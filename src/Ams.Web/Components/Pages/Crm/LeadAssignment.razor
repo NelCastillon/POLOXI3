@@ -348,7 +348,7 @@
     private LeadAssignmentRow MapLead(LeadDto dto, IReadOnlyDictionary<Guid, string> ownerLookup)
     {
         var score = Math.Clamp(dto.Score ?? 0, 0, 100);
-        var stage = NormalizeStage(dto.NurturingStageCode, dto.StatusCode);
+        var stage = NormalizeStage(dto.NurturingStageCode, dto.StatusName);
         return new LeadAssignmentRow
         {
             LeadId = dto.LeadId,
@@ -364,7 +364,7 @@
             Stage = stage,
             Rating = ScoreToRating(score, dto.PriorityCode),
             Score = score,
-            EstPremium = dto.AnnualRevenue ?? 0,
+            EstPremium = dto.EstimatedPremium ?? 0,
             OwnerName = dto.AssignedToUserId.HasValue && ownerLookup.TryGetValue(dto.AssignedToUserId.Value, out var owner) ? owner : "Unassigned",
             Notes = dto.InterestedService,
             CreatedDateUtc = dto.CreatedDateUtc,
@@ -458,11 +458,10 @@
         if (!Guid.TryParse(_assignForm.OwnerId, out var ownerId)) { await ShowToastAsync("Select an owner.", "warning"); return; }
         foreach (var lead in _selectedLeads.ToList())
         {
-            var notes = string.IsNullOrWhiteSpace(_assignForm.Note) ? lead.Notes : $"{_assignForm.Note} {lead.Notes}".Trim();
-            await UpdateLeadAssignmentAsync(lead, ownerId, _assignForm.Stage, notes);
+            await UpdateLeadAssignmentAsync(lead, ownerId, _assignForm.Stage, lead.Notes);
             if (_assignForm.LogWorkflow)
             {
-                await Api.CreateLeadCommunicationAsync(lead.LeadId, new CreateLeadCommunicationRequest { TenantId = _tenantId, LeadId = lead.LeadId, Channel = "Workflow", Subject = "Lead assigned", Preview = $"Lead assigned to {OwnerName(ownerId)} from Assignment Command Center.", SentByUserId = _currentUserId, SentAt = DateTime.UtcNow, Opened = true, Clicked = false });
+                await Api.CreateLeadCommunicationAsync(lead.LeadId, new CreateLeadCommunicationRequest { TenantId = _tenantId, LeadId = lead.LeadId, Channel = "Workflow", Subject = "Lead assigned", Preview = $"Lead assigned to {OwnerName(ownerId)} from Assignment Command Center. {_assignForm.Note}".Trim(), SentByUserId = _currentUserId, SentAt = DateTime.UtcNow });
             }
         }
         _showAssign = false;
@@ -485,7 +484,7 @@
         foreach (var lead in _selectedLeads.ToList())
         {
             var owner = owners[index % owners.Count];
-            await UpdateLeadAssignmentAsync(lead, owner.OwnerId, lead.Stage == "New" ? "Contacted" : lead.Stage, $"Auto-balanced to {owner.OwnerName}. {lead.Notes}".Trim());
+            await UpdateLeadAssignmentAsync(lead, owner.OwnerId, lead.Stage, lead.Notes);
             index++;
         }
         _selectedLeads.Clear();
@@ -495,7 +494,11 @@
 
     private async Task UpdateLeadAssignmentAsync(LeadAssignmentRow lead, Guid? ownerId, string stage, string? notes)
     {
-        await Api.UpdateLeadAsync(lead.LeadId, new UpdateLeadRequest { LeadId = lead.LeadId, AccountName = lead.CompanyName, FirstName = lead.FirstName, LastName = lead.LastName, Email = lead.Email, Phone = lead.Phone, InterestedService = notes, AnnualRevenue = lead.EstPremium, Score = lead.Score, PriorityCode = lead.Rating, SourceCode = lead.Source, NurturingStageCode = stage, StatusCode = StageToStatusCode(stage), QualifiedDate = stage == "Qualified" ? DateTime.UtcNow : lead.QualifiedDate, AccountId = lead.AccountId, AssignedToUserId = ownerId, UpdatedByUserId = _currentUserId });
+        var current = await Api.GetLeadByIdAsync(lead.LeadId) ?? throw new InvalidOperationException("Lead was not found.");
+        var request = LeadWorkflowUpdate.Create(current, ownerId, stage, _currentUserId);
+        if (string.Equals(stage, "Qualified", StringComparison.OrdinalIgnoreCase))
+            request.QualifiedDate ??= DateTime.UtcNow;
+        await Api.UpdateLeadAsync(lead.LeadId, request);
     }
 
     private async Task SaveRuleAsync()
@@ -582,9 +585,8 @@
     private static string DisplayUser(UserDto user) => string.IsNullOrWhiteSpace(user.DisplayName) ? (string.IsNullOrWhiteSpace(user.FullName) ? user.UserName : user.FullName) : user.DisplayName;
     private static string Safe(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
     private static bool TextContains(string? value, string? term) => !string.IsNullOrWhiteSpace(value) && !string.IsNullOrWhiteSpace(term) && value.Contains(term, StringComparison.OrdinalIgnoreCase);
-    private static string NormalizeStage(string? stage, int statusCode) => !string.IsNullOrWhiteSpace(stage) ? stage.Trim() switch { "Closed" => "Lost", "Won" => "Converted", var s => s } : statusCode switch { 2 => "Contacted", 3 => "Qualified", 4 => "Converted", 5 => "Lost", _ => "New" };
+    private static string NormalizeStage(string? stage, string? statusName) => !string.IsNullOrWhiteSpace(stage) ? stage.Trim() switch { "Closed" => "Lost", "Won" => "Converted", var s => s } : statusName ?? "Unknown";
     private static string ScoreToRating(int score, string? priority = null) => string.Equals(priority, "Hot", StringComparison.OrdinalIgnoreCase) || score >= 80 ? "Hot" : score >= 50 ? "Warm" : "Cold";
-    private static int StageToStatusCode(string stage) => stage switch { "Contacted" => 2, "Qualified" => 3, "Converted" => 4, "Lost" => 5, _ => 1 };
     private string MetricCardClass(KpiModel metric) => $"la-kpi-card {metric.Tone} {(_kpiFilter == metric.Filter ? "la-kpi-card-active" : string.Empty)}";
     private string TabClass(string id) => _activeTab == id ? "la-view-btn la-view-btn-active" : "la-view-btn";
     private string LeadRowClass(LeadAssignmentRow lead) => lead.LeadId == _selectedLead?.LeadId ? "la-row-selected" : string.Empty;

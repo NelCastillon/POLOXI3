@@ -149,9 +149,9 @@
                             </InputSelect>
                         </div>
                         <div class="ld-field">
-                            <label>Estimated premium</label>
-                            <InputNumber class="ld-input" @bind-Value="_leadForm.EstPremium" />
-                            <ValidationMessage For="() => _leadForm.EstPremium" class="text-danger" />
+                            <label>Annual revenue</label>
+                            <InputNumber class="ld-input" @bind-Value="_leadForm.AnnualRevenue" />
+                            <ValidationMessage For="() => _leadForm.AnnualRevenue" class="text-danger" />
                         </div>
                         <div class="ld-field">
                             <label>Lead score</label>
@@ -199,7 +199,7 @@
                     <i class="bi bi-filetype-csv" aria-hidden="true"></i>
                     <div>
                         <strong>CSV format</strong>
-                        <span>Required columns: FirstName, LastName, Company, Email, Source. Optional: Phone, Owner, Premium, Notes.</span>
+                        <span>Required columns: FirstName, LastName, Company, Email, Source. Optional: Phone, Owner, AnnualRevenue, Notes. Capture coverage premiums in lead interest lines.</span>
                     </div>
                 </div>
                 <InputFile OnChange="OnFileSelectedAsync" accept=".csv" />
@@ -309,7 +309,7 @@
     <div id="lead-convert-modal-root" class="ld-modal-backdrop" role="presentation">
         <div class="ld-action-modal" role="dialog" aria-modal="true" aria-labelledby="convertTitle" @onclick:stopPropagation="true">
             <div class="ld-modal-header"><div class="ld-modal-title"><span class="ld-modal-icon"><i class="bi bi-trophy" aria-hidden="true"></i></span><div><h2 id="convertTitle">Convert to pipeline</h2><p>Move selected leads into converted workflow state and record activity.</p></div></div><button class="um-btn um-btn-ghost um-btn-sm" @onclick="CloseConvert"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
-            <div class="ld-modal-body"><div class="ld-form-banner"><i class="bi bi-diagram-3" aria-hidden="true"></i><div><strong>@_selected.Count lead(s) ready for conversion</strong><span>Each lead creates a Prospect account and opportunity, then the lead is marked Converted.</span></div></div><ul class="ld-action-list">@foreach (var lead in _selected.Take(5)) { <li>@lead.FullName - @lead.CompanyName (@lead.EstPremium.ToString("C0"))</li> }</ul><div class="ld-check-row"><label><InputCheckbox @bind-Value="_convertCreateOpportunity" /> Create Prospect account and opportunity</label><label><InputCheckbox @bind-Value="_convertKeepLead" /> Keep lead visible after conversion</label><label><InputCheckbox @bind-Value="_convertCreateActivity" /> Create follow-up workflow activity</label></div></div>
+            <div class="ld-modal-body"><div class="ld-form-banner"><i class="bi bi-diagram-3" aria-hidden="true"></i><div><strong>@_selected.Count lead(s) ready for conversion</strong><span>Each conversion links or creates an account and creates its opportunity in one transaction. Lead history remains available.</span></div></div><ul class="ld-action-list">@foreach (var lead in _selected.Take(5)) { <li>@lead.FullName - @lead.CompanyName (@lead.EstPremium.ToString("C0"))</li> }</ul><p>Conversion history and the opportunity workflow event are recorded automatically.</p></div>
             <div class="ld-modal-footer"><button class="um-btn um-btn-ghost" @onclick="CloseConvert">Cancel</button><button class="um-btn um-btn-primary" @onclick="ConfirmCommitConvert">Convert leads</button></div>
         </div>
     </div>
@@ -629,12 +629,12 @@
             CompanyName = dto.AccountName ?? string.Empty,
             Email = dto.Email ?? string.Empty,
             Phone = dto.Phone ?? string.Empty,
-            Stage = NormalizeStage(dto.NurturingStageCode, dto.StatusCode),
+            Stage = NormalizeStage(dto.NurturingStageCode, dto.StatusName),
             Source = string.IsNullOrWhiteSpace(dto.SourceCode) ? "Inbound" : dto.SourceCode,
             Owner = dto.AssignedToUserId.HasValue && ownerLookup.TryGetValue(dto.AssignedToUserId.Value, out var owner) ? owner : "Unassigned",
             Rating = ScoreToRating(score, dto.PriorityCode),
             Score = score,
-            EstPremium = dto.AnnualRevenue ?? 0,
+            EstPremium = dto.EstimatedPremium ?? 0,
             CreatedAt = dto.CreatedDateUtc,
             LastActivity = dto.ModifiedDateUtc,
             Notes = dto.InterestedService
@@ -721,7 +721,17 @@
     private void OnRatingFilterChanged(BlazorChangeEventArgs e) { _filterRating = e.Value?.ToString() ?? string.Empty; ApplyFilters(); }
 
     private void OnNewLeadClick() { _editingId = Guid.Empty; EnsureCurrentUserOwnerOption(); _leadForm = new LeadFormModel { LeadTypeCode = _leadTypeOptions.FirstOrDefault()?.Value ?? "Personal", Source = _sourceOptions.FirstOrDefault()?.Value ?? string.Empty, Stage = _stageOptions.FirstOrDefault(x => string.Equals(x.Value, "New", StringComparison.OrdinalIgnoreCase))?.Value ?? _stageOptions.FirstOrDefault()?.Value ?? string.Empty, Priority = _ratingOptions.FirstOrDefault()?.Value ?? string.Empty, Score = 50, Owner = CurrentUserOwnerValue }; _showLeadModal = true; }
-    private void OpenEdit(LeadRow lead) { _editingId = lead.LeadId; _leadForm = new LeadFormModel { FirstName = lead.FirstName, LastName = lead.LastName, LeadTypeCode = string.IsNullOrWhiteSpace(lead.LeadTypeCode) ? _leadTypeOptions.FirstOrDefault()?.Value ?? "Personal" : lead.LeadTypeCode, Company = lead.CompanyName, Email = lead.Email, Phone = lead.Phone, Source = lead.Source, Stage = lead.Stage, Priority = lead.Rating, Owner = lead.AssignedToUserId?.ToString() ?? string.Empty, EstPremium = lead.EstPremium, Score = lead.Score, Notes = lead.Notes ?? string.Empty }; _showLeadModal = true; }
+    private async Task OpenEdit(LeadRow lead)
+    {
+        try
+        {
+            var current = await Api.GetLeadByIdAsync(lead.LeadId) ?? throw new InvalidOperationException("Lead was not found.");
+            _editingId = lead.LeadId;
+            _leadForm = new LeadFormModel { FirstName = current.FirstName, LastName = current.LastName, LeadTypeCode = current.LeadTypeCode, Company = current.AccountName ?? string.Empty, Email = current.Email ?? string.Empty, Phone = current.Phone ?? string.Empty, Source = current.SourceCode ?? string.Empty, Stage = current.NurturingStageCode ?? current.StatusName ?? string.Empty, Priority = current.PriorityCode ?? string.Empty, Owner = current.AssignedToUserId?.ToString() ?? string.Empty, AnnualRevenue = current.AnnualRevenue, Score = current.Score ?? 0, Notes = current.InterestedService ?? string.Empty };
+            _showLeadModal = true;
+        }
+        catch (Exception ex) { ShowToast($"Load failed: {ex.Message}", "danger"); }
+    }
     private Task CloseLeadModal() => CloseLeadModalAsync();
     private Task CloseLeadModalAsync(bool force = false) { if (!_savingLead || force) { _showLeadModal = false; StateHasChanged(); } return Task.CompletedTask; }
     private void OpenImport() => _showImport = true;
@@ -754,12 +764,12 @@
                 : Guid.TryParse(_leadForm.Owner, out var ownerId) ? ownerId : (Guid?)null;
             if (_editingId == Guid.Empty)
             {
-                await Api.CreateLeadAsync(new CreateLeadRequest { TenantId = _tenantId, LeadNumber = $"LD-{DateTime.UtcNow:yyyyMMddHHmmss}", AccountName = string.IsNullOrWhiteSpace(_leadForm.Company) ? null : _leadForm.Company.Trim(), LeadTypeCode = _leadForm.LeadTypeCode, FirstName = _leadForm.FirstName.Trim(), LastName = _leadForm.LastName.Trim(), Email = _leadForm.Email.Trim(), Phone = NormalizePhone(_leadForm.Phone), InterestedService = _leadForm.Notes, AnnualRevenue = _leadForm.EstPremium, Score = _leadForm.Score, PriorityCode = _leadForm.Priority, SourceCode = _leadForm.Source, NurturingStageCode = _leadForm.Stage, AssignedToUserId = assignedToUserId, CreatedByUserId = TenantAdminUserId });
+                await Api.CreateLeadAsync(new CreateLeadRequest { TenantId = _tenantId, LeadNumber = $"LD-{DateTime.UtcNow:yyyyMMddHHmmss}", AccountName = string.IsNullOrWhiteSpace(_leadForm.Company) ? null : _leadForm.Company.Trim(), LeadTypeCode = _leadForm.LeadTypeCode, FirstName = _leadForm.FirstName.Trim(), LastName = _leadForm.LastName.Trim(), Email = _leadForm.Email.Trim(), Phone = NormalizePhone(_leadForm.Phone), InterestedService = _leadForm.Notes, AnnualRevenue = _leadForm.AnnualRevenue, Score = _leadForm.Score, PriorityCode = _leadForm.Priority, SourceCode = _leadForm.Source, NurturingStageCode = _leadForm.Stage, AssignedToUserId = assignedToUserId, CreatedByUserId = TenantAdminUserId });
                 ShowToast("Lead created.", "success");
             }
             else
             {
-                await Api.UpdateLeadAsync(_editingId, new UpdateLeadRequest { LeadId = _editingId, AccountName = string.IsNullOrWhiteSpace(_leadForm.Company) ? null : _leadForm.Company.Trim(), LeadTypeCode = _leadForm.LeadTypeCode, FirstName = _leadForm.FirstName.Trim(), LastName = _leadForm.LastName.Trim(), Email = _leadForm.Email.Trim(), Phone = NormalizePhone(_leadForm.Phone), InterestedService = _leadForm.Notes, AnnualRevenue = _leadForm.EstPremium, Score = _leadForm.Score, PriorityCode = _leadForm.Priority, SourceCode = _leadForm.Source, NurturingStageCode = _leadForm.Stage, StatusCode = StageToStatusCode(_leadForm.Stage), AssignedToUserId = assignedToUserId, UpdatedByUserId = TenantAdminUserId });
+                await Api.UpdateLeadAsync(_editingId, new UpdateLeadRequest { LeadId = _editingId, AccountName = string.IsNullOrWhiteSpace(_leadForm.Company) ? null : _leadForm.Company.Trim(), LeadTypeCode = _leadForm.LeadTypeCode, FirstName = _leadForm.FirstName.Trim(), LastName = _leadForm.LastName.Trim(), Email = _leadForm.Email.Trim(), Phone = NormalizePhone(_leadForm.Phone), InterestedService = _leadForm.Notes, AnnualRevenue = _leadForm.AnnualRevenue, Score = _leadForm.Score, PriorityCode = _leadForm.Priority, SourceCode = _leadForm.Source, NurturingStageCode = _leadForm.Stage, AssignedToUserId = assignedToUserId, UpdatedByUserId = TenantAdminUserId });
                 ShowToast("Lead saved.", "success");
             }
             await CloseLeadModalAsync(force: true);
@@ -820,6 +830,7 @@
             var header = await reader.ReadLineAsync();
             if (string.IsNullOrWhiteSpace(header)) { _importErrors.Add("CSV file is empty."); return; }
             var columns = header.Split(',').Select(x => x.Trim()).ToArray();
+            if (columns.Contains("Premium", StringComparer.OrdinalIgnoreCase)) { _importErrors.Add("Premium cannot be imported as annual revenue. Use AnnualRevenue for business revenue and record premiums in lead interest lines."); return; }
             var lineNo = 1;
             while (!reader.EndOfStream && _importPreview.Count < 100)
             {
@@ -828,7 +839,7 @@
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 var values = line.Split(',');
                 string Get(string name) { var idx = Array.FindIndex(columns, c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase)); return idx >= 0 && idx < values.Length ? values[idx].Trim() : string.Empty; }
-                var row = new LeadImportRow { FirstName = Get("FirstName"), LastName = Get("LastName"), CompanyName = Get("Company"), Email = Get("Email"), Source = Get("Source"), Phone = Get("Phone"), Owner = Get("Owner"), PremiumText = Get("Premium"), Notes = Get("Notes") };
+                var row = new LeadImportRow { FirstName = Get("FirstName"), LastName = Get("LastName"), CompanyName = Get("Company"), Email = Get("Email"), Source = Get("Source"), Phone = Get("Phone"), Owner = Get("Owner"), PremiumText = Get("AnnualRevenue"), Notes = Get("Notes") };
                 if (string.IsNullOrWhiteSpace(row.FirstName) || string.IsNullOrWhiteSpace(row.LastName) || string.IsNullOrWhiteSpace(row.CompanyName) || string.IsNullOrWhiteSpace(row.Email) || string.IsNullOrWhiteSpace(row.Source)) _importErrors.Add($"Line {lineNo}: missing required fields.");
                 else _importPreview.Add(row);
             }
@@ -857,7 +868,7 @@
         if (!Guid.TryParse(_assignTarget, out var ownerId)) { await ShowToastAsync("Select an owner.", "warning"); return; }
         var selectedIds = _selected.Select(x => x.LeadId).ToHashSet();
         var detailId = _detail?.LeadId;
-        foreach (var lead in _selected) await UpdateLeadWorkflowAsync(lead, lead.Stage, StageToStatusCode(lead.Stage), ownerId, lead.Rating, lead.Score, lead.Notes);
+        foreach (var lead in _selected) await UpdateLeadWorkflowAsync(lead, lead.Stage, ownerId, lead.Notes);
         var owner = _ownerOptions.FirstOrDefault(x => x.Value == _assignTarget)?.Label ?? "owner";
         ApplyAssignedOwner(selectedIds, ownerId, owner);
         _assignTarget = string.Empty;
@@ -889,7 +900,7 @@
     {
         if (!Guid.TryParse(_mergeTarget, out var masterId)) { await ShowToastAsync("Select a master lead.", "warning"); return; }
         var master = _selected.First(x => x.LeadId == masterId);
-        foreach (var duplicate in _selected.Where(x => x.LeadId != masterId)) await UpdateLeadWorkflowAsync(duplicate, "Lost", 5, duplicate.AssignedToUserId, duplicate.Rating, duplicate.Score, $"Merged into {master.FullName}. {duplicate.Notes}");
+        foreach (var duplicate in _selected.Where(x => x.LeadId != masterId)) await UpdateLeadWorkflowAsync(duplicate, "Lost", duplicate.AssignedToUserId, $"Marked as duplicate of {master.FullName}.");
         _selected.Clear(); await LoadAsync(); await CloseMerge(); ShowToast($"Merged into {master.FullName}.", "success");
     }
 
@@ -902,61 +913,20 @@
     private async Task CommitConvertAsync()
     {
         var convertedCount = 0;
-        var accountCount = 0;
-        var opportunityCount = 0;
         var failures = new List<string>();
-        var forecastCategories = await Api.SearchOpportunityForecastCategoriesAsync(_tenantId, pageSize: 200);
-        var defaultForecastCategory = forecastCategories?.Items.Where(c => c.IsActive).OrderByDescending(c => c.IsDefault).ThenBy(c => c.SortOrder).ThenBy(c => c.CategoryName).FirstOrDefault()?.CategoryName;
-
-        if (_convertCreateOpportunity && string.IsNullOrWhiteSpace(defaultForecastCategory))
-        {
-            ShowToast("Lead conversion requires at least one active DB-backed opportunity forecast category.", "danger");
-            return;
-        }
-
         foreach (var lead in _selected.ToList())
         {
             try
             {
-                Guid? accountId = null;
-                if (_convertCreateOpportunity)
+                await Api.ConvertLeadAsync(lead.LeadId, new ConvertLeadRequest
                 {
-                    var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
-                    var accountName = string.IsNullOrWhiteSpace(lead.CompanyName) ? lead.FullName : lead.CompanyName;
-                    accountId = await Api.CreateAccountAsync(new CreateAccountRequest
-                    {
-                        TenantId = _tenantId,
-                        AccountName = string.IsNullOrWhiteSpace(accountName) ? $"Prospect {stamp}" : accountName,
-                        AccountTypeCode = "Prospect",
-                        MainEmail = string.IsNullOrWhiteSpace(lead.Email) ? null : lead.Email,
-                        MainPhone = string.IsNullOrWhiteSpace(lead.Phone) ? null : lead.Phone,
-                        StatusCode = "Active",
-                        LifecycleStageCode = "Prospect",
-                        AnnualRevenue = lead.EstPremium > 0 ? lead.EstPremium : null,
-                        OwnerUserId = lead.AssignedToUserId,
-                        CreatedByUserId = TenantAdminUserId
-                    });
-                    accountCount++;
-
-                    await Api.CreateOpportunityAsync(new CreateOpportunityRequest
-                    {
-                        TenantId = _tenantId,
-                        AccountId = accountId.Value,
-                        OpportunityName = $"{(string.IsNullOrWhiteSpace(accountName) ? lead.FullName : accountName)} Opportunity",
-                        EstimatedAmount = lead.EstPremium,
-                        OwnerUserId = lead.AssignedToUserId,
-                        CloseDate = DateTime.UtcNow.AddDays(30),
-                        LeadId = lead.LeadId,
-                        WinProbability = 25m,
-                        ForecastCategoryCode = defaultForecastCategory!,
-                        CreatedByUserId = TenantAdminUserId
-                    });
-                    opportunityCount++;
-                }
-
-                await UpdateLeadWorkflowAsync(lead, "Converted", 4, lead.AssignedToUserId, "Hot", Math.Max(lead.Score, 85), lead.Notes, DateTime.UtcNow, accountId);
-                if (_convertCreateActivity) await Api.CreateLeadCommunicationAsync(lead.LeadId, new CreateLeadCommunicationRequest { TenantId = _tenantId, LeadId = lead.LeadId, Channel = "Workflow", Subject = "Lead converted", Preview = "Lead converted to Prospect account and opportunity from enterprise Leads workspace.", SentByUserId = TenantAdminUserId, SentAt = DateTime.UtcNow, Opened = true, Clicked = false });
+                    TenantId = _tenantId,
+                    LeadId = lead.LeadId,
+                    OpportunityName = string.IsNullOrWhiteSpace(lead.CompanyName) ? lead.FullName : lead.CompanyName,
+                    ConvertedByUserId = TenantAdminUserId
+                });
                 convertedCount++;
+                _selected.RemoveAll(item => item.LeadId == lead.LeadId);
             }
             catch (Exception ex)
             {
@@ -964,16 +934,11 @@
             }
         }
 
-        _selected.Clear();
         await LoadAsync();
         await CloseConvert();
         if (failures.Count > 0)
         {
             ShowToast($"Converted {convertedCount} lead(s); {failures.Count} failed: {failures[0]}", "danger");
-        }
-        else if (_convertCreateOpportunity)
-        {
-            ShowToast($"Converted {convertedCount} lead(s), created {accountCount} Prospect account(s) and {opportunityCount} opportunity(ies).", "success");
         }
         else
         {
@@ -1001,11 +966,14 @@
     private void ConfirmCampaign() => OpenConfirm(new("Enroll campaign", $"Enroll {_selected.Count} lead(s)?", "Enroll", "um-btn-primary", "bi-megaphone", "warning", CommitCampaignAsync));
     private void ConfirmDisqualify(LeadRow lead) => OpenConfirm(new("Disqualify lead", $"Disqualify {lead.FullName}?", "Disqualify", "um-btn-danger", "bi-x-octagon", "danger", () => DisqualifyLeadAsync(lead)));
 
-    private async Task DisqualifyLeadAsync(LeadRow lead) { await UpdateLeadWorkflowAsync(lead, "Lost", 5, lead.AssignedToUserId, lead.Rating, lead.Score, lead.Notes); _selected.RemoveAll(x => x.LeadId == lead.LeadId); await LoadAsync(); ShowToast("Lead disqualified.", "success"); }
+    private async Task DisqualifyLeadAsync(LeadRow lead) { await UpdateLeadWorkflowAsync(lead, "Lost", lead.AssignedToUserId, lead.Notes); _selected.RemoveAll(x => x.LeadId == lead.LeadId); await LoadAsync(); ShowToast("Lead disqualified.", "success"); }
 
-    private async Task UpdateLeadWorkflowAsync(LeadRow lead, string stage, int status, Guid? ownerId, string priority, int score, string? notes, DateTime? qualifiedDate = null, Guid? accountId = null)
+    private async Task UpdateLeadWorkflowAsync(LeadRow lead, string stage, Guid? ownerId, string? notes)
     {
-        await Api.UpdateLeadAsync(lead.LeadId, new UpdateLeadRequest { LeadId = lead.LeadId, AccountName = lead.CompanyName, FirstName = lead.FirstName, LastName = lead.LastName, Email = lead.Email, Phone = lead.Phone, InterestedService = notes, AnnualRevenue = lead.EstPremium, Score = score, PriorityCode = priority, SourceCode = lead.Source, NurturingStageCode = stage, QualifiedDate = qualifiedDate, StatusCode = status, AccountId = accountId, AssignedToUserId = ownerId, UpdatedByUserId = TenantAdminUserId });
+        var current = await Api.GetLeadByIdAsync(lead.LeadId) ?? throw new InvalidOperationException("Lead was not found.");
+        await Api.UpdateLeadAsync(lead.LeadId, LeadWorkflowUpdate.Create(current, ownerId, stage, TenantAdminUserId));
+        if (!string.IsNullOrWhiteSpace(notes) && !string.Equals(notes, current.InterestedService, StringComparison.Ordinal))
+            await Api.CreateLeadCommunicationAsync(lead.LeadId, new CreateLeadCommunicationRequest { TenantId = _tenantId, LeadId = lead.LeadId, Channel = "Workflow", Subject = "Lead workflow updated", Preview = notes, SentByUserId = TenantAdminUserId, SentAt = DateTime.UtcNow });
     }
 
     private void OpenConfirm(ConfirmAction action) { _confirmAction = action; _showConfirm = true; }
@@ -1038,10 +1006,9 @@
     private static bool IsPhoneValid(string? value) { if (string.IsNullOrWhiteSpace(value)) return true; var digits = new string(value.Where(char.IsDigit).ToArray()); if (digits.Length == 11 && digits[0] == '1') digits = digits[1..]; return digits.Length == 10; }
     private static string? NormalizePhone(string? value) { if (string.IsNullOrWhiteSpace(value)) return null; var digits = new string(value.Where(char.IsDigit).ToArray()); if (digits.Length == 11 && digits[0] == '1') digits = digits[1..]; return digits.Length == 10 ? $"({digits[..3]}) {digits.Substring(3, 3)}-{digits[6..]}" : value.Trim(); }
     private static bool Contains(string value, string term) => value.Contains(term, StringComparison.OrdinalIgnoreCase);
-    private static string NormalizeStage(string? stage, int statusCode) => !string.IsNullOrWhiteSpace(stage) ? stage.Trim() switch { "Closed" => "Lost", "Won" => "Converted", var s => s } : statusCode switch { 2 => "Contacted", 3 => "Qualified", 4 => "Converted", 5 => "Lost", _ => "New" };
+    private static string NormalizeStage(string? stage, string? statusName) => !string.IsNullOrWhiteSpace(stage) ? stage.Trim() switch { "Closed" => "Lost", "Won" => "Converted", var s => s } : statusName ?? "Unknown";
     private static string ScoreToRating(int score, string? priority = null) => string.Equals(priority, "Hot", StringComparison.OrdinalIgnoreCase) || score >= 80 ? "Hot" : score >= 50 ? "Warm" : "Cold";
     private static int StageOrder(string stage) => Array.IndexOf(_boardStages, stage) is var index && index >= 0 ? index : 99;
-    private static int StageToStatusCode(string stage) => stage switch { "Contacted" => 2, "Qualified" => 3, "Converted" => 4, "Lost" => 5, _ => 1 };
     private string MetricCardClass(KpiModel metric) => $"ld-kpi-card {metric.Tone} {(_quickFilter == metric.Filter ? "ld-kpi-card-active" : string.Empty)}";
     private string ViewButtonClass(ViewDef view) => _view == view.Id ? "ld-view-btn ld-view-btn-active" : "ld-view-btn";
     private string LeadRowClass(LeadRow lead) => lead.LeadId == _detail?.LeadId ? "ld-row-selected" : string.Empty;
@@ -1090,8 +1057,8 @@
         [Required, StringLength(100)] public string Owner { get; set; } = string.Empty;
         [StringLength(50)] public string Stage { get; set; } = "New";
         [StringLength(50)] public string Priority { get; set; } = "Warm";
-        [Range(0, 99999999.99)] public decimal EstPremium { get; set; }
+        [Range(0, 999999999999)] public decimal? AnnualRevenue { get; set; }
         [Range(0, 100)] public int Score { get; set; } = 50;
-        [StringLength(1000)] public string Notes { get; set; } = string.Empty;
+        [StringLength(200)] public string Notes { get; set; } = string.Empty;
     }
 }

@@ -87,7 +87,7 @@ else
             <button class="a360-btn a360-btn-ghost" @onclick="OpenEditAccount"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button>
             <button class="a360-btn a360-btn-ghost" @onclick="() => _showNote = true"><i class="bi bi-sticky" aria-hidden="true"></i> Add Note</button>
             <button class="a360-btn a360-btn-ghost" @onclick='() => Nav.NavigateTo($"/premium-finance?accountId={AccountId}")'><i class="bi bi-bank2" aria-hidden="true"></i> Financing</button>
-            <button class="a360-btn a360-btn-ghost" @onclick="OpenQuoteWorkflow"><i class="bi bi-file-text" aria-hidden="true"></i> New Quote</button>
+            <button class="a360-btn a360-btn-ghost" @onclick="OpenQuoteWorkflow"><i class="bi bi-file-text" aria-hidden="true"></i> New Submission</button>
             <button class="a360-btn a360-btn-primary" @onclick="OpenOpportunityWorkflow"><i class="bi bi-trophy" aria-hidden="true"></i> New Opportunity</button>
             <AuthorizeView Policy="@Ams.Web.Security.DocumentIntakePolicies.Upload">
                 <a class="a360-btn a360-btn-ghost" href="@($"/submissions/chat-intake?accountId={AccountId}")"><i class="bi bi-chat-dots" aria-hidden="true"></i> Chat AI Intake</a>
@@ -1592,18 +1592,14 @@ else
         _showEdit = true;
     }
 
-    private async Task OpenQuoteWorkflow()
+    private void OpenQuoteWorkflow()
     {
-        SelectTab(3);
-        OpenAddSubmission();
-        await ShowToast("Quote workflow opened. Save requires a DB-backed submissions endpoint.");
+        Nav.NavigateTo($"/submissions/new?accountId={AccountId}&accountName={Uri.EscapeDataString(_acct?.AccountName ?? string.Empty)}");
     }
 
-    private async Task OpenOpportunityWorkflow()
+    private void OpenOpportunityWorkflow()
     {
-        SelectTab(10);
-        OpenCampaign();
-        await ShowToast("Opportunity workflow opened. Save requires a DB-backed opportunity or campaign endpoint.");
+        Nav.NavigateTo($"/crm/opportunities/new?accountId={AccountId}");
     }
 
     private async Task SaveAccountAsync()
@@ -1614,8 +1610,13 @@ else
         _saving = true;
         try
         {
+            var existing = await Api.GetAccountByIdAsync(AccountId)
+                ?? throw new InvalidOperationException("Account no longer exists.");
             var request = new UpdateAccountRequest
             {
+                TenantId = existing.TenantId,
+                OwnerUserId = existing.OwnerUserId,
+                ParentAccountId = existing.ParentAccountId,
                 AccountName = Normalize(_editForm.AccountName) ?? string.Empty,
                 AccountTypeCode = Normalize(_editForm.AccountTypeCode) ?? string.Empty,
                 StatusCode = Normalize(_editForm.StatusCode) ?? "Active",
@@ -1679,6 +1680,8 @@ else
             }
             else
             {
+                var existing = await Api.GetContactByIdAsync(_editingContact.ContactId)
+                    ?? throw new InvalidOperationException("Contact no longer exists.");
                 var request = new Ams.Application.Features.Contacts.UpdateContactRequest
                 {
                     FirstName = Normalize(_contactForm.FirstName) ?? string.Empty,
@@ -1686,10 +1689,14 @@ else
                     Email = Normalize(_contactForm.Email),
                     Phone = Normalize(_contactForm.Phone),
                     JobTitle = Normalize(_contactForm.Title),
-                    ContactTypeCode = _contactForm.IsPrimary ? "Primary" : "General",
+                    ContactTypeCode = existing.ContactTypeCode,
+                    IsBillingContact = existing.IsBillingContact,
+                    IsPortalUser = existing.IsPortalUser,
+                    PreferredContactMethod = existing.PreferredContactMethod,
                     IsKeyContact = _contactForm.IsPrimary,
-                    IsServiceContact = _contactForm.IsPrimary,
-                    StatusCode = "Active",
+                    IsServiceContact = existing.IsServiceContact,
+                    StatusCode = existing.StatusCode,
+                    StatusCodeId = existing.StatusCodeId,
                     ModifiedByUserId = _userContext?.UserId
                 };
 
@@ -1731,7 +1738,28 @@ else
     }
     private async Task CommitNoteAsync()
     {
-        await ShowToast("Save failed: DB-backed note endpoint is not available for Account 360.", "a360-toast-danger");
+        _saving = true;
+        try
+        {
+            await Api.CreateAccountNoteAsync(new Ams.Application.Features.AccountNotes.CreateAccountNoteRequest
+            {
+                TenantId = _userContext?.TenantId ?? throw new InvalidOperationException("Tenant context is missing."),
+                AccountId = AccountId,
+                NoteText = _noteForm.Text.Trim(),
+                CreatedByUserId = _userContext.UserId
+            });
+            CloseNoteDialog();
+            await LoadAsync();
+            await ShowToast("Account note saved.");
+        }
+        catch (Exception ex)
+        {
+            await ShowToast($"Save failed: {ex.Message}", "a360-toast-danger");
+        }
+        finally
+        {
+            _saving = false;
+        }
     }
     private async Task CommitAddSubmissionAsync()
     {

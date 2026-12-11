@@ -46,7 +46,7 @@ else
             </button>
             <button class="um-btn um-btn-primary um-btn-sm"
                     @onclick="BindSelectedOrRecommended">
-                <i class="bi bi-shield-check" aria-hidden="true"></i> Bind
+                <i class="bi bi-shield-check" aria-hidden="true"></i> Continue with Quote
             </button>
         </div>
     </div>
@@ -59,7 +59,7 @@ else
             <div class="qc-rec-reason">@(_recommended?.RecommendationReason ?? "Premium, coverage breadth, carrier rating, appetite, subjectivity burden, commission, expiration risk, and producer preference are evaluated.")</div>
         </div>
         <button class="um-btn um-btn-success um-btn-sm" @onclick="() => BindRecommended()">
-            <i class="bi bi-shield-check" aria-hidden="true"></i> Bind Recommended
+            <i class="bi bi-shield-check" aria-hidden="true"></i> Continue with Recommended
         </button>
     </div>
 
@@ -441,37 +441,34 @@ else
 
     async Task OpenProposalWorkflow(QuoteModel q)
     {
-        await SelectQuoteAsync(q);
-        if (_submission is null)
-            return;
-        await _toast.ShowAsync(new ToastModel { Title = "Quote selected", Content = "Continue through proposal presentation and customer acceptance before requesting bind.", CssClass = "enterprise-toast-success" });
-        Nav.NavigateTo($"/submissions/{SubmissionId}/proposals");
-    }
-
-    void BindRecommended()
-    {
-        if (_recommended is not null)
+        try
         {
-            _ = OpenProposalWorkflow(_recommended);
+            await SelectQuoteAsync(q);
+            if (_submission is null)
+                return;
+            Nav.NavigateTo($"/submissions/{SubmissionId}/proposals");
+        }
+        catch (Exception ex)
+        {
+            await _toast.ShowAsync(new ToastModel { Title = "Selection failed", Content = ex.Message, CssClass = "enterprise-toast-danger" });
         }
     }
 
-    void BindSelectedOrRecommended()
+    Task BindRecommended() => _recommended is null ? Task.CompletedTask : OpenProposalWorkflow(_recommended);
+
+    Task BindSelectedOrRecommended()
     {
         var selected = _quotes.FirstOrDefault(q => q.IsSelected) ?? _recommended ?? _quotes.FirstOrDefault();
-        if (selected is not null)
-        {
-            _ = OpenProposalWorkflow(selected);
-        }
+        return selected is null ? Task.CompletedTask : OpenProposalWorkflow(selected);
     }
 
     async Task ExportComparison()
     {
         await _toast.ShowAsync(new ToastModel
         {
-            Title    = "Export",
-            Content  = "Quote comparison exported to PDF.",
-            CssClass = "enterprise-toast-success"
+            Title    = "Export unavailable",
+            Content  = "No comparison PDF export was generated. Use the proposal workflow to prepare a document.",
+            CssClass = "enterprise-toast-danger"
         });
     }
 

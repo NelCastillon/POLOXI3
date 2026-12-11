@@ -3284,7 +3284,16 @@ VALUES (NEWID(), @TenantId, @PolicyBindTransactionId, @OldStatusCode, @StatusCod
     public async Task<Guid> RequestBindApprovalAsync(Guid policyBindTransactionId, RequestBindApprovalRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = """
-IF NOT EXISTS (SELECT 1 FROM Submissions.PolicyBindTransaction WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId AND IsDeleted = 0) THROW 52100, 'Bind request was not found.', 1;
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM Submissions.PolicyBindTransaction WITH (UPDLOCK, HOLDLOCK) WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId AND IsDeleted = 0) THROW 52100, 'Bind request was not found.', 1;
+IF NOT EXISTS (SELECT 1 FROM IAM.[User] WHERE UserId = @RequestedByUserId AND TenantId = @TenantId AND StatusCode = N'Active' AND IsDeleted = 0) THROW 52106, 'An active tenant user must request approval.', 1;
+IF @AssignedApproverUserId IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM IAM.[User] WHERE UserId = @AssignedApproverUserId AND TenantId = @TenantId AND StatusCode = N'Active' AND IsDeleted = 0) THROW 52106, 'The approver must be an active user in this tenant.', 1;
+    IF @AssignedApproverUserId = @RequestedByUserId OR EXISTS (SELECT 1 FROM Submissions.PolicyBindTransaction WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND RequestedByUserId = @AssignedApproverUserId)
+        THROW 52106, 'The requester cannot approve their own bind request.', 1;
+END;
 IF NOT EXISTS (SELECT 1 FROM Submissions.SubmissionReferenceOption WHERE TenantId = @TenantId AND OptionGroup = N'BindApprovalReason' AND OptionCode = @ApprovalReasonCode AND IsActive = 1 AND IsDeleted = 0) THROW 52102, 'Approval reason is not configured.', 1;
 DECLARE @OldStatusCode NVARCHAR(50) = (SELECT BindStatusCode FROM Submissions.PolicyBindTransaction WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId AND IsDeleted = 0);
 IF NOT EXISTS (SELECT 1 FROM Submissions.BindStatusTransition WHERE TenantId = @TenantId AND FromStatusCode = @OldStatusCode AND ToStatusCode = N'PendingApproval' AND IsActive = 1 AND IsDeleted = 0) THROW 52103, 'This bind request cannot transition to pending approval.', 1;
@@ -3295,6 +3304,7 @@ VALUES (@Id, @TenantId, @PolicyBindTransactionId, @ApprovalReasonCode, N'Pending
 UPDATE Submissions.PolicyBindTransaction SET ApprovalRequired = 1, BindStatusCode = N'PendingApproval', ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @RequestedByUserId WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId;
 INSERT INTO Submissions.BindStatusHistory (BindStatusHistoryId, TenantId, PolicyBindTransactionId, OldStatusCode, NewStatusCode, Comments, ChangedDateUtc, ChangedByUserId, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES (NEWID(), @TenantId, @PolicyBindTransactionId, @OldStatusCode, N'PendingApproval', N'Bind approval requested.', SYSUTCDATETIME(), @RequestedByUserId, SYSUTCDATETIME(), @RequestedByUserId, 0);
+COMMIT TRANSACTION;
 SELECT @Id;
 """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -3304,13 +3314,33 @@ SELECT @Id;
     public async Task DecideBindApprovalAsync(Guid policyBindTransactionId, Guid bindApprovalId, DecideBindApprovalRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = """
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @OldStatusCode NVARCHAR(50), @BindRequestedByUserId UNIQUEIDENTIFIER;
+SELECT @OldStatusCode = BindStatusCode, @BindRequestedByUserId = RequestedByUserId
+FROM Submissions.PolicyBindTransaction WITH (UPDLOCK, HOLDLOCK)
+WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId AND IsDeleted = 0;
+IF @OldStatusCode IS NULL OR @OldStatusCode <> N'PendingApproval' THROW 52103, 'The bind request is no longer pending approval.', 1;
+IF @DecisionCode IS NULL OR @DecisionCode NOT IN (N'Approved', N'Rejected') THROW 52106, 'Approval decision must be Approved or Rejected.', 1;
+IF NOT EXISTS (SELECT 1 FROM IAM.[User] WHERE UserId = @DecisionByUserId AND TenantId = @TenantId AND StatusCode = N'Active' AND IsDeleted = 0) THROW 52106, 'An active tenant user must decide approval.', 1;
+IF @BindRequestedByUserId = @DecisionByUserId THROW 52106, 'The requester cannot approve their own bind request.', 1;
+IF NOT EXISTS (SELECT 1 FROM Submissions.BindApproval WITH (UPDLOCK, HOLDLOCK)
+    WHERE BindApprovalId = @BindApprovalId AND PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId
+      AND StatusCode = N'Pending' AND IsDeleted = 0
+      AND (RequestedByUserId IS NULL OR RequestedByUserId <> @DecisionByUserId)
+      AND (AssignedApproverUserId IS NULL OR AssignedApproverUserId = @DecisionByUserId))
+    THROW 52106, 'A pending approval assigned to this user or an unassigned approval requested by another user is required.', 1;
+DECLARE @NextStatusCode NVARCHAR(50) = CASE WHEN @DecisionCode = N'Approved' THEN N'Ready' ELSE N'Draft' END;
+IF NOT EXISTS (SELECT 1 FROM Submissions.BindStatusTransition WHERE TenantId = @TenantId AND FromStatusCode = @OldStatusCode AND ToStatusCode = @NextStatusCode AND IsActive = 1 AND IsDeleted = 0)
+    THROW 52103, 'The approval decision transition is not configured.', 1;
 UPDATE Submissions.BindApproval SET StatusCode = @DecisionCode, DecisionByUserId = @DecisionByUserId, DecisionDateUtc = SYSUTCDATETIME(), DecisionNotes = @DecisionNotes, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @DecisionByUserId
 WHERE BindApprovalId = @BindApprovalId AND PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId AND StatusCode = N'Pending' AND IsDeleted = 0;
 IF @@ROWCOUNT = 0 THROW 52103, 'Pending bind approval was not found.', 1;
-UPDATE Submissions.PolicyBindTransaction SET ApprovedByUserId = CASE WHEN @DecisionCode = N'Approved' THEN @DecisionByUserId ELSE ApprovedByUserId END, ApprovedDateUtc = CASE WHEN @DecisionCode = N'Approved' THEN SYSUTCDATETIME() ELSE ApprovedDateUtc END, BindStatusCode = CASE WHEN @DecisionCode = N'Approved' THEN N'Ready' ELSE N'Draft' END, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @DecisionByUserId
+UPDATE Submissions.PolicyBindTransaction SET ApprovedByUserId = CASE WHEN @DecisionCode = N'Approved' THEN @DecisionByUserId ELSE NULL END, ApprovedDateUtc = CASE WHEN @DecisionCode = N'Approved' THEN SYSUTCDATETIME() ELSE NULL END, BindStatusCode = @NextStatusCode, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @DecisionByUserId
 WHERE PolicyBindTransactionId = @PolicyBindTransactionId AND TenantId = @TenantId AND IsDeleted = 0;
 INSERT INTO Submissions.BindStatusHistory (BindStatusHistoryId, TenantId, PolicyBindTransactionId, OldStatusCode, NewStatusCode, Comments, ChangedDateUtc, ChangedByUserId, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES (NEWID(), @TenantId, @PolicyBindTransactionId, N'PendingApproval', CASE WHEN @DecisionCode = N'Approved' THEN N'Ready' ELSE N'Draft' END, CONCAT(N'Approval ', LOWER(@DecisionCode), N'. ', COALESCE(@DecisionNotes, N'')), SYSUTCDATETIME(), @DecisionByUserId, SYSUTCDATETIME(), @DecisionByUserId, 0);
+COMMIT TRANSACTION;
 """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { PolicyBindTransactionId = policyBindTransactionId, BindApprovalId = bindApprovalId, request.TenantId, request.DecisionCode, request.DecisionNotes, request.DecisionByUserId }, cancellationToken: cancellationToken));
@@ -3894,6 +3924,17 @@ SELECT @NewSubmissionId;";
     public async Task<SubmissionActionResult> DeclineAsync(Guid id, DeclineSubmissionRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM Submissions.Submission WITH (UPDLOCK, HOLDLOCK) WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 52003, 'Submission was not found for decline.', 1;
+IF EXISTS (SELECT 1 FROM Submissions.BoundPolicy WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 52019, 'A submission with a bound policy cannot be declined.', 1;
+IF EXISTS (
+    SELECT 1 FROM Submissions.PolicyBindTransaction bindRequest
+    WHERE bindRequest.SubmissionId = @SubmissionId AND bindRequest.TenantId = @TenantId AND bindRequest.IsDeleted = 0
+      AND NOT EXISTS (SELECT 1 FROM Submissions.PolicyBindStatus status WHERE status.TenantId = bindRequest.TenantId AND status.StatusCode = bindRequest.BindStatusCode AND status.IsTerminal = 1 AND status.CreatesPolicy = 0 AND status.IsDeleted = 0))
+    THROW 52019, 'Resolve the active bind request before declining the submission.', 1;
 UPDATE Submissions.Submission
 SET Status = N'Lost', ModifiedDateUtc = SYSUTCDATETIME()
 WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;
@@ -3904,11 +3945,12 @@ UPDATE Submissions.SubmissionMarket
 SET Status = CASE WHEN Status IN (N'Bound', N'Declined') THEN Status ELSE N'Declined' END,
     DeclineReason = COALESCE(NULLIF(DeclineReason, N''), @Reason),
     RespondedDateUtc = COALESCE(RespondedDateUtc, SYSUTCDATETIME())
-WHERE SubmissionId = @SubmissionId AND IsDeleted = 0;
+WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;
 
 INSERT INTO Submissions.SubmissionActionLog (ActionLogId, SubmissionId, TenantId, ActionCode, Notes, CreatedDateUtc, IsDeleted)
 VALUES (NEWID(), @SubmissionId, @TenantId, N'Decline', @Reason, SYSUTCDATETIME(), 0);
 
+COMMIT TRANSACTION;
 SELECT @SubmissionId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         var declinedId = await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, new { SubmissionId = id, request.TenantId, request.Reason }, cancellationToken: cancellationToken));
@@ -5576,10 +5618,14 @@ DECLARE @SubmissionId UNIQUEIDENTIFIER;
 DECLARE @CarrierId UNIQUEIDENTIFIER;
 DECLARE @MarketId UNIQUEIDENTIFIER;
 SELECT @SubmissionId = q.SubmissionId, @CarrierId = q.CarrierId, @MarketId = q.SubmissionMarketId
-FROM Submissions.Quote q
+FROM Submissions.Quote q WITH (UPDLOCK, HOLDLOCK)
 JOIN Submissions.Submission s ON s.SubmissionId = q.SubmissionId AND s.TenantId = @TenantId AND s.IsDeleted = 0
 WHERE q.QuoteId = @QuoteId AND q.IsDeleted = 0;
 IF @SubmissionId IS NULL THROW 52014, 'Quote was not found.', 1;
+IF EXISTS (SELECT 1 FROM Submissions.Quote WHERE QuoteId = @QuoteId AND (IsSelected = 1 OR Status = N'Bound'))
+    THROW 52017, 'Selected or bound quotes require a new revision and cannot be edited.', 1;
+IF LTRIM(RTRIM(@Status)) IN (N'Selected', N'Bound')
+    THROW 52018, 'Use quote selection and confirmed binding actions instead of editing the quote status.', 1;
 
 IF @SubmissionMarketId IS NOT NULL
 BEGIN
@@ -5663,10 +5709,21 @@ SELECT @SubmissionId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await EnsureEnterpriseWorkflowSchemaAsync(cn, request.TenantId, cancellationToken);
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM Submissions.Submission WITH (UPDLOCK, HOLDLOCK) WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 52015, 'Submission was not found for selection.', 1;
+IF EXISTS (SELECT 1 FROM Submissions.BoundPolicy WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 52019, 'A submission with a bound policy cannot change its selected quote.', 1;
+IF EXISTS (
+    SELECT 1 FROM Submissions.PolicyBindTransaction bindRequest
+    WHERE bindRequest.SubmissionId = @SubmissionId AND bindRequest.TenantId = @TenantId AND bindRequest.IsDeleted = 0
+      AND NOT EXISTS (SELECT 1 FROM Submissions.PolicyBindStatus status WHERE status.TenantId = bindRequest.TenantId AND status.StatusCode = bindRequest.BindStatusCode AND status.IsTerminal = 1 AND status.CreatesPolicy = 0 AND status.IsDeleted = 0))
+    THROW 52019, 'Resolve the active bind request before changing quote selection.', 1;
 IF NOT EXISTS (SELECT 1 FROM Submissions.Quote WHERE QuoteId = @QuoteId AND SubmissionId = @SubmissionId AND IsDeleted = 0)
     THROW 52015, 'Quote was not found for selection.', 1;
 
-IF NOT EXISTS (SELECT 1 FROM Submissions.Quote WHERE QuoteId = @QuoteId AND SubmissionId = @SubmissionId AND IsDeleted = 0 AND Status IN (N'Presented', N'Approved for Presentation', N'Selected', N'Bound'))
+IF NOT EXISTS (SELECT 1 FROM Submissions.Quote WHERE QuoteId = @QuoteId AND SubmissionId = @SubmissionId AND IsDeleted = 0 AND Status IN (N'Presented', N'Approved for Presentation', N'Selected'))
     THROW 52034, 'Quote must be approved for presentation or presented before it can be selected for binding.', 1;
 
 DECLARE @SelectedMarketId UNIQUEIDENTIFIER = (SELECT SubmissionMarketId FROM Submissions.Quote WHERE QuoteId = @QuoteId AND SubmissionId = @SubmissionId AND IsDeleted = 0);
@@ -5710,7 +5767,8 @@ SET Status = N'Customer Accepted', ModifiedDateUtc = SYSUTCDATETIME(), ModifiedB
 WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;
 
 INSERT INTO Submissions.SubmissionActionLog (ActionLogId, SubmissionId, TenantId, ActionCode, Notes, CreatedDateUtc, CreatedByUserId, RelatedEntityName, RelatedEntityId, ActionSource, IsDeleted)
-VALUES (NEWID(), @SubmissionId, @TenantId, N'QuoteSelected', @Reason, SYSUTCDATETIME(), @SelectedByUserId, N'Quote', @QuoteId, N'User', 0);";
+VALUES (NEWID(), @SubmissionId, @TenantId, N'QuoteSelected', @Reason, SYSUTCDATETIME(), @SelectedByUserId, N'Quote', @QuoteId, N'User', 0);
+COMMIT TRANSACTION;";
         await cn.ExecuteAsync(new CommandDefinition(sql, new { SubmissionId = submissionId, request.TenantId, request.QuoteId, request.IsRecommended, request.Reason, request.SelectedByUserId }, cancellationToken: cancellationToken));
     }
 
@@ -7890,6 +7948,28 @@ DECLARE @RequestedDateUtc DATETIME2 = SYSUTCDATETIME();
 DECLARE @CustomerAuthorizationId UNIQUEIDENTIFIER = @CustomerAuthorizationIdIn;
 
 IF @SubmissionId IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM Submissions.Submission WITH (UPDLOCK, HOLDLOCK) WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND AccountId = @AccountId AND IsDeleted = 0)
+        THROW 52074, 'Parent submission does not belong to the supplied tenant and account.', 1;
+    IF EXISTS (SELECT 1 FROM Submissions.BoundPolicy WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0)
+        THROW 52074, 'A policy already exists for this submission. Continue in the policy workspace.', 1;
+END;
+
+IF NOT EXISTS (SELECT 1 FROM Client.Account WHERE AccountId = @AccountId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 52074, 'The account does not belong to this tenant or is unavailable.', 1;
+IF NOT EXISTS (SELECT 1 FROM Core.Carrier WHERE CarrierId = @CarrierId AND TenantId = @TenantId AND IsActive = 1 AND IsDeleted = 0)
+    THROW 52074, 'The carrier does not belong to this tenant or is inactive.', 1;
+
+IF @RequiresQuote = 1 AND NOT EXISTS
+(
+    SELECT 1 FROM Submissions.Quote WITH (UPDLOCK, HOLDLOCK)
+    WHERE QuoteId = @QuoteId AND SubmissionId = @SubmissionId AND CarrierId = @CarrierId
+      AND IsDeleted = 0 AND IsSelected = 1 AND IsBindable = 1
+      AND Status = N'Selected' AND ExpiresDateUtc > SYSUTCDATETIME()
+)
+    THROW 52074, 'The selected quote is no longer eligible for binding or belongs to a different carrier.', 1;
+
+IF @SubmissionId IS NOT NULL
    AND @QuoteId IS NOT NULL
    AND EXISTS
    (
@@ -7904,7 +7984,7 @@ IF @SubmissionId IS NOT NULL
          AND pbt.SubmissionId = @SubmissionId
          AND pbt.QuoteId = @QuoteId
          AND pbt.IsDeleted = 0
-         AND (pbs.PolicyBindStatusId IS NULL OR pbs.IsTerminal = 0)
+         AND (pbs.PolicyBindStatusId IS NULL OR pbs.IsTerminal = 0 OR pbs.CreatesPolicy = 1)
    )
     THROW 52072, 'An active bind request already exists for the selected submission quote. Continue the existing bind workflow.', 1;
 
@@ -7951,7 +8031,7 @@ INSERT INTO Submissions.PolicyBindTransaction
      ExternalTransactionId, ConfirmedManually, ConfirmationCertified, RequestedByUserId, RequestedDateUtc, ApprovedByUserId, ApprovedDateUtc,
      BoundByUserId, BoundDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES
-    (@PolicyBindTransactionId, @TenantId, COALESCE(@SubmissionId, '00000000-0000-0000-0000-000000000000'), COALESCE(@QuoteId, '00000000-0000-0000-0000-000000000000'), @ProposalId, @CustomerAuthorizationId, @ClientAcceptanceId, NULL, @AccountId, @CarrierId,
+    (@PolicyBindTransactionId, @TenantId, @SubmissionId, @QuoteId, @ProposalId, @CustomerAuthorizationId, @ClientAcceptanceId, NULL, @AccountId, @CarrierId,
      @PolicySourceCode, @BindStatusCode, NULLIF(@PolicyNumber, N''), @AnnualPremium, @EffectiveDate, @ExpirationDate,
      @BindingAuthorityCode, @BindingMethodCode, @ProducerNotes, @CarrierInstructions, @SpecialConditions, @ApprovalRequired, @PaymentRequired, @PaymentVerified, @ResponseDueDateUtc,
      @PolicySourceReason, @PolicySourceNotes, @RequestedEffectiveTime, @ConfirmationSourceCode, @CarrierReferenceNumber, @BinderNumber, @FinalPremium,
@@ -8084,6 +8164,7 @@ SELECT @PolicyBindTransactionId;";
             request.PaymentVerified,
             request.ResponseDueDateUtc,
             CreatesPolicy = bindStatus.CreatesPolicy,
+            RequiresQuote = source.RequiresQuote,
         }, cancellationToken: cancellationToken));
 
         if (submissionId.HasValue)

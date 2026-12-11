@@ -1,10 +1,13 @@
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.AccountNotes;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/client/account-notes")]
 public sealed class AccountNotesController : ControllerBase
 {
@@ -14,7 +17,10 @@ public sealed class AccountNotesController : ControllerBase
 
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateAccountNoteRequest request, CancellationToken cancellationToken)
-        => Ok(await _service.CreateAsync(request, cancellationToken));
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(await _service.CreateAsync(request, cancellationToken));
+    }
 
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)

@@ -247,8 +247,18 @@ public sealed class SubmissionService : ISubmissionService
     public Task<Guid> RecordCarrierInboundResponseAsync(Guid submissionId, RecordCarrierInboundResponseRequest request, CancellationToken cancellationToken = default)
         => _repository.RecordCarrierInboundResponseAsync(submissionId, request, cancellationToken);
 
-    public Task UpdateQuoteAsync(Guid quoteId, UpdateSubmissionQuoteRequest request, CancellationToken cancellationToken = default)
-        => _repository.UpdateQuoteAsync(quoteId, request, cancellationToken);
+    public async Task UpdateQuoteAsync(Guid quoteId, UpdateSubmissionQuoteRequest request, CancellationToken cancellationToken = default)
+    {
+        var quote = await _repository.GetQuoteByIdAsync(quoteId, request.TenantId, cancellationToken)
+            ?? throw new InvalidOperationException("Quote was not found for this tenant.");
+        await EnsureSubmissionIsOpenAsync(quote.SubmissionId, request.TenantId, cancellationToken);
+        if (quote.IsSelected || string.Equals(quote.Status, "Bound", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Selected or bound quotes cannot be edited. Request a new quote revision instead.");
+        if (string.Equals(request.Status?.Trim(), "Selected", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(request.Status?.Trim(), "Bound", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Use quote selection and the confirmed binding workflow to select or bind a quote.");
+        await _repository.UpdateQuoteAsync(quoteId, request, cancellationToken);
+    }
 
     public async Task SelectQuoteAsync(Guid submissionId, SelectSubmissionQuoteRequest request, CancellationToken cancellationToken = default)
     {
@@ -375,6 +385,11 @@ public sealed class SubmissionService : ISubmissionService
 
     public async Task<Guid> BindPolicyAsync(BindPolicyRequest request, CancellationToken cancellationToken = default)
     {
+        if (request.TenantId == Guid.Empty)
+            throw new InvalidOperationException("Tenant is required for binding.");
+        if (request.FinalPremium is <= 0)
+            throw new InvalidOperationException("Final premium must be greater than zero when provided.");
+
         // Enterprise rule: binding a policy must trace back to a real submission within the
         // same tenant and the same account so the Policy is never orphaned or cross-tenant.
         if (!request.SubmissionId.HasValue || request.SubmissionId.Value == Guid.Empty)
@@ -396,7 +411,7 @@ public sealed class SubmissionService : ISubmissionService
         var submission = await _repository.GetByIdAsync(request.SubmissionId.Value, cancellationToken)
             ?? throw new InvalidOperationException($"Parent submission '{request.SubmissionId}' was not found.");
 
-        if (request.TenantId != Guid.Empty && submission.TenantId != request.TenantId)
+        if (submission.TenantId != request.TenantId)
         {
             throw new InvalidOperationException("Parent submission belongs to a different tenant; the policy cannot be bound.");
         }
@@ -457,10 +472,32 @@ public sealed class SubmissionService : ISubmissionService
     }
 
     public Task<Guid> RequestBindApprovalAsync(Guid policyBindTransactionId, RequestBindApprovalRequest request, CancellationToken cancellationToken = default)
-        => _repository.RequestBindApprovalAsync(policyBindTransactionId, request, cancellationToken);
+    {
+        if (request.TenantId == Guid.Empty || !request.RequestedByUserId.HasValue || request.RequestedByUserId == Guid.Empty)
+            throw new InvalidOperationException("Tenant and requesting user are required for bind approval.");
+        if (request.AssignedApproverUserId == request.RequestedByUserId)
+            throw new InvalidOperationException("The requester cannot approve their own bind request.");
+        return _repository.RequestBindApprovalAsync(policyBindTransactionId, request, cancellationToken);
+    }
 
-    public Task DecideBindApprovalAsync(Guid policyBindTransactionId, Guid bindApprovalId, DecideBindApprovalRequest request, CancellationToken cancellationToken = default)
-        => _repository.DecideBindApprovalAsync(policyBindTransactionId, bindApprovalId, request, cancellationToken);
+    public async Task DecideBindApprovalAsync(Guid policyBindTransactionId, Guid bindApprovalId, DecideBindApprovalRequest request, CancellationToken cancellationToken = default)
+    {
+        if (request.TenantId == Guid.Empty || request.DecisionByUserId == Guid.Empty)
+            throw new InvalidOperationException("Tenant and deciding user are required for bind approval.");
+        if (request.DecisionCode is not ("Approved" or "Rejected"))
+            throw new InvalidOperationException("Approval decision must be Approved or Rejected.");
+        var detail = await _repository.GetBindRequestDetailAsync(policyBindTransactionId, request.TenantId, cancellationToken)
+            ?? throw new InvalidOperationException("Bind request was not found for this tenant.");
+        var approval = detail.Approvals.SingleOrDefault(x => x.BindApprovalId == bindApprovalId && x.StatusCode == "Pending")
+            ?? throw new InvalidOperationException("Pending bind approval was not found.");
+        if (detail.Request.BindStatusCode != "PendingApproval")
+            throw new InvalidOperationException("The bind request is no longer pending approval.");
+        if (approval.RequestedByUserId == request.DecisionByUserId || detail.Request.RequestedByUserId == request.DecisionByUserId)
+            throw new InvalidOperationException("The requester cannot approve their own bind request.");
+        if (approval.AssignedApproverUserId.HasValue && approval.AssignedApproverUserId != request.DecisionByUserId)
+            throw new InvalidOperationException("Only the assigned approver can decide this approval.");
+        await _repository.DecideBindApprovalAsync(policyBindTransactionId, bindApprovalId, request, cancellationToken);
+    }
 
     public async Task<Guid?> RecordBindCarrierResponseAsync(Guid policyBindTransactionId, RecordBindCarrierResponseRequest request, CancellationToken cancellationToken = default)
     {
