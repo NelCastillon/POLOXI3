@@ -33,83 +33,27 @@
         <span>Loading configuration?</span>
     </div>
 }
+else if (!string.IsNullOrEmpty(_loadError))
+{
+    <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">
+        Configuration load failed: @_loadError
+    </div>
+}
 else
 {
-    <AppTab CssClass="tc-tabs">
-        <TabItems>
-            <!-- -- General -------------------------------------- -->
-            <TabItem>
-                <ChildContent>
-                    <TabHeader Text="General" IconCss="bi bi-gear" />
-                </ChildContent>
-                <ContentTemplate>
-                    <div class="tc-tab-content">
-                        @RenderSettingsByModule("Core")
-                    </div>
-                </ContentTemplate>
-            </TabItem>
-
-            <!-- -- Security ------------------------------------- -->
-            <TabItem>
-                <ChildContent>
-                    <TabHeader Text="Security" IconCss="bi bi-shield-lock" />
-                </ChildContent>
-                <ContentTemplate>
-                    <div class="tc-tab-content">
-                        @RenderSettingsByModule("IAM")
-                    </div>
-                </ContentTemplate>
-            </TabItem>
-
-            <!-- -- Regional ------------------------------------- -->
-            <TabItem>
-                <ChildContent>
-                    <TabHeader Text="Regional" IconCss="bi bi-globe" />
-                </ChildContent>
-                <ContentTemplate>
-                    <div class="tc-tab-content">
-                        @RenderSettingsByModule("Regional")
-                    </div>
-                </ContentTemplate>
-            </TabItem>
-
-            <!-- -- Operational ---------------------------------- -->
-            <TabItem>
-                <ChildContent>
-                    <TabHeader Text="Operational" IconCss="bi bi-tools" />
-                </ChildContent>
-                <ContentTemplate>
-                    <div class="tc-tab-content">
-                        @RenderSettingsByModule("Usage", "Tenant", "DMS")
-                    </div>
-                </ContentTemplate>
-            </TabItem>
-
-            <!-- -- Billing -------------------------------------- -->
-            <TabItem>
-                <ChildContent>
-                    <TabHeader Text="Billing" IconCss="bi bi-credit-card" />
-                </ChildContent>
-                <ContentTemplate>
-                    <div class="tc-tab-content">
-                        @RenderSettingsByModule("Billing")
-                    </div>
-                </ContentTemplate>
-            </TabItem>
-
-            <!-- -- Features ------------------------------------- -->
-            <TabItem>
-                <ChildContent>
-                    <TabHeader Text="Features" IconCss="bi bi-toggles" />
-                </ChildContent>
-                <ContentTemplate>
-                    <div class="tc-tab-content">
-                        @RenderSettingsByModule("Feature")
-                    </div>
-                </ContentTemplate>
-            </TabItem>
-        </TabItems>
-    </AppTab>
+    <div class="tc-tabs">
+        <nav class="td-tabs" role="tablist">
+            @foreach (var module in _settings.Select(x => x.ModuleCode).Distinct().OrderBy(x => x))
+            {
+                <button class="um-btn um-btn-ghost" aria-selected="@(_activeModule == module)" @onclick="() => _activeModule = module">
+                    @module
+                </button>
+            }
+        </nav>
+        <div class="tc-tab-content">
+            @RenderSettingsByModule(_activeModule)
+        </div>
+    </div>
 }
 
 @code {
@@ -120,8 +64,10 @@ else
     private bool _saving;
     private string _tenantName = "";
     private List<SettingEntry> _settings = new();
+    private string? _loadError;
+    private string _activeModule = string.Empty;
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
         await EnsureTenantContextAsync();
         Breadcrumbs.SetCrumbs(
@@ -135,13 +81,15 @@ else
     private async Task LoadAsync()
     {
         _loading = true;
+        _loadError = null;
+        _settings = new();
         StateHasChanged();
         try
         {
             var tenant = await Api.GetTenantByIdAsync(TenantId);
             _tenantName = tenant?.TenantName ?? "Unknown Tenant";
 
-            var items = await Api.GetTenantConfigurationAsync(TenantId);
+            var items = await Api.GetPlatformTenantConfigurationAsync(TenantId);
             _settings = (items ?? Enumerable.Empty<ConfigurationSettingDto>())
                 .Where(s => !s.IsEncrypted)
                 .Select(s => new SettingEntry
@@ -158,10 +106,12 @@ else
                 .OrderBy(s => s.ModuleCode)
                 .ThenBy(s => s.DisplayName)
                 .ToList();
+
+            _activeModule = _settings.Select(x => x.ModuleCode).FirstOrDefault() ?? string.Empty;
         }
-        catch
+        catch (Exception ex)
         {
-            _tenantName = "Error loading tenant";
+            _loadError = $"Configuration load failed: {ex.Message}";
             _settings = new();
         }
         finally
@@ -171,9 +121,9 @@ else
         }
     }
 
-    private RenderFragment RenderSettingsByModule(params string[] moduleCodes) => __builder =>
+    private RenderFragment RenderSettingsByModule(string moduleCode) => __builder =>
     {
-        var filtered = _settings.Where(s => moduleCodes.Contains(s.ModuleCode, StringComparer.OrdinalIgnoreCase)).ToList();
+        var filtered = _settings.Where(s => s.ModuleCode == moduleCode).ToList();
         if (!filtered.Any())
         {
             <div class="tc-empty"><i class="bi bi-info-circle" aria-hidden="true"></i> No settings available for this category.</div>
@@ -242,7 +192,7 @@ else
                 SettingValue = s.SettingValue,
             });
 
-            await Api.SaveTenantConfigurationAsync(TenantId, payload);
+            await Api.SavePlatformTenantConfigurationAsync(TenantId, payload);
 
             foreach (var s in changed)
                 s.OriginalValue = s.SettingValue;

@@ -14,5 +14,6 @@ public sealed class CommissionSplitRuleDto
     public DateOnly EffectiveStartDate { get; set; }
     public DateOnly? EffectiveEndDate { get; set; }
     public string StatusCode { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonConverter(typeof(Ams.Application.Common.Time.StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

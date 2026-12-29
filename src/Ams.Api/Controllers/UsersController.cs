@@ -18,7 +18,7 @@ public sealed class UsersController : ControllerBase
     public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
     {
         var item = await _service.GetByIdAsync(id, cancellationToken);
-        return item is null ? NotFound() : Ok(item);
+        return item is null ? NotFound() : AuthenticatedRequestContext.HasTenantAccess(User, item.TenantId) ? Ok(item) : Forbid();
     }
 
     [HttpGet]
@@ -32,6 +32,8 @@ public sealed class UsersController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateUserRequest request, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, request.TenantId) || AuthenticatedRequestContext.GetUserId(User) is not Guid actorId) return Forbid();
+        request.CreatedByUserId = actorId;
         var id = await _service.CreateAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id }, new { id });
     }
@@ -39,6 +41,8 @@ public sealed class UsersController : ControllerBase
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateUserRequest request, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken) || AuthenticatedRequestContext.GetUserId(User) is not Guid actorId) return Forbid();
+        request.ModifiedByUserId = actorId;
         request.UserId = id;
         await _service.UpdateAsync(request, cancellationToken);
         return NoContent();
@@ -47,6 +51,8 @@ public sealed class UsersController : ControllerBase
     [HttpPatch("{id:guid}/activate")]
     public async Task<IActionResult> Activate(Guid id, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken)) return Forbid();
+        modifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.SetActiveAsync(id, true, modifiedByUserId, cancellationToken);
         return NoContent();
     }
@@ -54,6 +60,8 @@ public sealed class UsersController : ControllerBase
     [HttpPatch("{id:guid}/deactivate")]
     public async Task<IActionResult> Deactivate(Guid id, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken)) return Forbid();
+        modifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.SetActiveAsync(id, false, modifiedByUserId, cancellationToken);
         return NoContent();
     }
@@ -61,6 +69,8 @@ public sealed class UsersController : ControllerBase
     [HttpPatch("{id:guid}/lock")]
     public async Task<IActionResult> Lock(Guid id, [FromQuery] DateTime? lockoutEnd, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken)) return Forbid();
+        modifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.LockAsync(id, lockoutEnd, modifiedByUserId, cancellationToken);
         return NoContent();
     }
@@ -68,6 +78,8 @@ public sealed class UsersController : ControllerBase
     [HttpPatch("{id:guid}/unlock")]
     public async Task<IActionResult> Unlock(Guid id, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken)) return Forbid();
+        modifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UnlockAsync(id, modifiedByUserId, cancellationToken);
         return NoContent();
     }
@@ -75,6 +87,8 @@ public sealed class UsersController : ControllerBase
     [HttpPatch("{id:guid}/mfa")]
     public async Task<IActionResult> SetMfa(Guid id, [FromQuery] bool enabled, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken)) return Forbid();
+        modifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.SetMfaAsync(id, enabled, modifiedByUserId, cancellationToken);
         return NoContent();
     }
@@ -82,8 +96,17 @@ public sealed class UsersController : ControllerBase
     [HttpPatch("{id:guid}/branch")]
     public async Task<IActionResult> AssignBranch(Guid id, [FromQuery] Guid? branchId, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
+        if (!await CanAccessUserAsync(id, cancellationToken)) return Forbid();
+        modifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.AssignBranchAsync(id, branchId, modifiedByUserId, cancellationToken);
         return NoContent();
+    }
+
+    private async Task<bool> CanAccessUserAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var item = await _service.GetByIdAsync(id, cancellationToken);
+        return item is not null && AuthenticatedRequestContext.HasTenantAccess(User, item.TenantId)
+            && AuthenticatedRequestContext.GetUserId(User) is not null;
     }
 
     [HttpGet("{id:guid}/permissions")]

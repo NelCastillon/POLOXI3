@@ -234,7 +234,24 @@ else
     </div>
 }
 
+@if (_showFieldRemovalConfirmation)
+{
+    <div class="um-modal-backdrop">
+        <div class="um-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="coverage-removal-title">
+            <div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-exclamation-triangle"></i></div>
+            <h3 id="coverage-removal-title">Remove stored coverage fields?</h3>
+            <p>The omitted fields will be removed when this coverage is saved.</p>
+            <div class="um-modal-footer">
+                <button type="button" class="um-btn um-btn-ghost" disabled="@_saving" @onclick="() => _showFieldRemovalConfirmation = false">Cancel</button>
+                <button type="button" class="um-btn um-btn-danger" disabled="@_saving" @onclick="ConfirmFieldRemovalAsync">Confirm and save</button>
+            </div>
+        </div>
+    </div>
+}
+
 @code {
+    private bool _showFieldRemovalConfirmation;
+    private bool _fieldRemovalConfirmed;
     [Parameter] public Guid PolicyId { get; set; }
     [Parameter] public Guid? CoverageDetailId { get; set; }
 
@@ -503,6 +520,13 @@ else
         if (!ValidateCoverageBeforeSave())
             return;
 
+        var submitted = _coverageForm.Fields.Where(x => x.FieldId.HasValue).Select(x => x.FieldId!.Value).ToHashSet();
+        if (_coverageForm.IsEdit && !_fieldRemovalConfirmed && (_existingCoverage?.Fields.Any(x => !submitted.Contains(x.FieldId)) ?? false))
+        {
+            _showFieldRemovalConfirmation = true;
+            return;
+        }
+
         _saving = true;
         try
         {
@@ -515,14 +539,14 @@ else
                 }
 
                 var coverageDetailId = _coverageForm.CoverageDetailId.Value;
-                await Api.UpdatePolicyCoverageDetailAsync(coverageDetailId, BuildUpdateCoverageRequest(coverageDetailId));
-                await PersistCoverageFieldsAsync(coverageDetailId);
+                await Api.SavePolicyCoverageAsync(BuildAggregateCoverageRequest(coverageDetailId));
+                _showFieldRemovalConfirmation = false;
                 await ShowToast("Coverage details updated.");
                 Nav.NavigateTo($"/policies/{PolicyId}/coverages/{coverageDetailId}");
             }
             else
             {
-                var coverageDetailId = await Api.CreatePolicyCoverageDetailAsync(BuildCreateCoverageRequest());
+                var coverageDetailId = await Api.SavePolicyCoverageAsync(new SavePolicyCoverageRequest { TenantId = _tenantId, PolicyId = PolicyId, Create = BuildCreateCoverageRequest() });
                 await ShowToast("Coverage details added.");
                 Nav.NavigateTo($"/policies/{PolicyId}/coverages/{coverageDetailId}");
             }
@@ -534,7 +558,15 @@ else
         finally
         {
             _saving = false;
+            _fieldRemovalConfirmed = false;
         }
+    }
+
+    private async Task ConfirmFieldRemovalAsync()
+    {
+        if (_saving) return;
+        _fieldRemovalConfirmed = true;
+        await SaveCoverageAsync();
     }
 
     private CreatePolicyCoverageDetailRequest BuildCreateCoverageRequest() => new()
@@ -642,21 +674,22 @@ else
         ModifiedByUserId = _currentUserId,
     };
 
-    private async Task PersistCoverageFieldsAsync(Guid coverageDetailId)
+    private SavePolicyCoverageRequest BuildAggregateCoverageRequest(Guid coverageDetailId)
     {
         NormalizeDynamicFields();
+        var request = new SavePolicyCoverageRequest { TenantId = _tenantId, PolicyId = PolicyId, Update = BuildUpdateCoverageRequest(coverageDetailId), ExpectedCoverage = _existingCoverage, ConfirmFieldRemoval = _fieldRemovalConfirmed };
         var current = _existingCoverage?.Fields ?? [];
         var submittedIds = _coverageForm.Fields.Where(x => x.FieldId.HasValue).Select(x => x.FieldId!.Value).ToHashSet();
         foreach (var field in current.Where(x => !submittedIds.Contains(x.FieldId)))
         {
-            await Api.DeletePolicyCoverageFieldAsync(_tenantId, field.FieldId, _currentUserId);
+            request.DeleteFieldIds.Add(field.FieldId);
         }
 
         foreach (var field in _coverageForm.Fields)
         {
             if (field.FieldId.HasValue)
             {
-                await Api.UpdatePolicyCoverageFieldAsync(field.FieldId.Value, new UpdatePolicyCoverageFieldRequest
+                request.UpdateFields.Add(new UpdatePolicyCoverageFieldRequest
                 {
                     TenantId = _tenantId,
                     FieldId = field.FieldId.Value,
@@ -675,7 +708,7 @@ else
                 continue;
             }
 
-            await Api.CreatePolicyCoverageFieldAsync(new CreatePolicyCoverageFieldRequest
+            request.CreateFields.Add(new CreatePolicyCoverageFieldRequest
             {
                 TenantId = _tenantId,
                 CoverageDetailId = coverageDetailId,
@@ -692,6 +725,7 @@ else
                 CreatedByUserId = _currentUserId,
             });
         }
+        return request;
     }
 
     private bool ValidateCoverageBeforeSave()

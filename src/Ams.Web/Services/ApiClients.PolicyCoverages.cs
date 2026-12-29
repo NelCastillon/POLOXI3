@@ -6,6 +6,13 @@ namespace Ams.Web.Services;
 
 public sealed partial class ApiClient
 {
+    public async Task<Guid> SavePolicyCoverageAsync(SavePolicyCoverageRequest request, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.PostAsJsonAsync("api/policies/coverages/save", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+        return (await response.Content.ReadFromJsonAsync<IdResult>(cancellationToken: cancellationToken))!.Id;
+    }
+
     public Task<IReadOnlyList<PolicyCoverageDetailDto>?> GetPolicyCoverageDetailsAsync(Guid tenantId, Guid policyId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<IReadOnlyList<PolicyCoverageDetailDto>>($"api/policies/coverages?tenantId={tenantId}&policyId={policyId}", cancellationToken);
 

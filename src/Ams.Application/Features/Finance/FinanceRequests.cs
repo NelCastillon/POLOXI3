@@ -15,6 +15,14 @@ public class CreateGLAccountRequest
     public Guid? CreatedByUserId { get; set; }
 }
 
+public sealed class ReverseJournalEntryRequest
+{
+    [Required] public Guid TenantId { get; set; }
+    [Required] public DateOnly ReversalDate { get; set; }
+    [Required, StringLength(500)] public string Reason { get; set; } = string.Empty;
+    public Guid? ActorUserId { get; set; }
+}
+
 public sealed class UpdateGLAccountRequest : CreateGLAccountRequest
 {
     [Required] public Guid GLAccountId { get; set; }

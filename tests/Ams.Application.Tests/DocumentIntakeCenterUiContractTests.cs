@@ -135,6 +135,48 @@ public sealed class DocumentIntakeCenterUiContractTests
     }
 
     [Fact]
+    public void ExtractedValuesUseCompactResponsiveComparisonWithoutRemovingReviewCapabilities()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var folder = Path.Combine(root, "src", "Ams.Web", "Components", "Pages", "DocumentIntake");
+        var page = File.ReadAllText(Path.Combine(folder, "DocumentIntakeDetail.razor"));
+        var css = File.ReadAllText(Path.Combine(folder, "DocumentIntakeDetail.razor.css"));
+        var reviewStart = page.IndexOf("<section class=\"intake-panel di-section-panel di-field-review\"", StringComparison.Ordinal);
+        Assert.True(reviewStart >= 0);
+        var review = page[reviewStart..page.IndexOf("</section>", reviewStart, StringComparison.Ordinal)];
+
+        Assert.Contains("aria-labelledby=\"di-reviewed-fields\"", review);
+        Assert.Contains("@_detail.DraftFields.Count fields", review);
+        Assert.Contains("@foreach (var field in _detail.DraftFields)", review);
+        foreach (var value in new[] { "field.FieldPath", "field.EntityTypeCode", "field.SourcePageNumber", "field.Confidence", "field.ReviewStatusCode", "field.ExtractedValue", "field.NormalizedValue", "field.ReviewedValue" })
+            Assert.Contains(value, review);
+        foreach (var label in new[] { "Original extraction", "Knowledge normalized", "Reviewed value", "Approve", "Correct", "Reject", "Reverse" })
+            Assert.Contains(label, review);
+        Assert.Contains("ReviewAsync(field, DocumentIntakeReviewStatuses.Approved, field.NormalizedValue ?? field.ExtractedValue)", review);
+        Assert.Contains("ReviewAsync(field, DocumentIntakeReviewStatuses.Rejected, null)", review);
+        Assert.Contains("OpenCorrection(field)", review);
+        Assert.Contains("ReverseFieldReviewAsync(field)", review);
+        Assert.Contains("AuthorizeView Policy=\"@Ams.Web.Security.DocumentIntakePolicies.Review\"", review);
+        Assert.Contains("disabled=\"@(_saving || !CanReviewIssues)\"", review);
+
+        var styleStart = css.IndexOf(".di-field-review {", StringComparison.Ordinal);
+        Assert.True(styleStart >= 0);
+        var reviewStyles = css[styleStart..css.IndexOf(".di-pipeline-list", styleStart, StringComparison.Ordinal)];
+        Assert.Contains("grid-template-areas: \"identity values actions\"", reviewStyles);
+        Assert.Contains("@container di-field-review (max-width: 1050px)", reviewStyles);
+        Assert.Contains("@container di-field-review (max-width: 620px)", reviewStyles);
+        Assert.Contains("grid-template-areas: \"identity\" \"values\" \"actions\"", reviewStyles);
+        Assert.Contains("white-space: pre-wrap", reviewStyles);
+        Assert.Contains("overflow-wrap: anywhere", reviewStyles);
+        Assert.Contains("var(--um-surface)", reviewStyles);
+        Assert.Contains("var(--um-text-primary)", reviewStyles);
+        Assert.Contains(":focus-visible", reviewStyles);
+        Assert.DoesNotContain("text-overflow: ellipsis", reviewStyles);
+        Assert.DoesNotContain("!important", reviewStyles);
+        Assert.DoesNotContain(".di-field-card header", css);
+    }
+
+    [Fact]
     public void ExtractedFieldReversalIsConfirmedAndPreservesValuesAndHistory()
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));

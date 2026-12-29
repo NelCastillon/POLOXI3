@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class CommissionDisputeDto
@@ -11,7 +14,9 @@ public sealed class CommissionDisputeDto
     public decimal DisputedAmount { get; set; }
     public string? Resolution { get; set; }
     public Guid? ResolvedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ResolvedDateUtc { get; set; }
     public string StatusCode { get; set; } = string.Empty;
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

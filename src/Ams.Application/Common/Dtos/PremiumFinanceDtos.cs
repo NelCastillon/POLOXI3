@@ -242,7 +242,15 @@ public sealed record PremiumFinanceDetailDto(
     IReadOnlyList<PremiumFinancePaymentScheduleDto> PaymentSchedule,
     IReadOnlyList<PremiumFinanceActivityDto> Activities,
     IReadOnlyList<PremiumFinanceDocumentDto> Documents,
-    IReadOnlyList<PremiumFinanceProviderTransactionDto> ProviderTransactions);
+    IReadOnlyList<PremiumFinanceProviderTransactionDto> ProviderTransactions)
+{
+    public bool CanEditRequest => !Features.PremiumFinance.PremiumFinanceRules.IsTerminalRequest(Request.StatusCode);
+    public bool CanRecordOptions => Features.PremiumFinance.PremiumFinanceRules.CanRecordOptions(this);
+    public bool CanSubmitApplication => Features.PremiumFinance.PremiumFinanceRules.CanSubmitApplication(this);
+    public bool CanServiceAgreement => Features.PremiumFinance.PremiumFinanceRules.CanServiceAgreement(this);
+    public bool CanCancel => Features.PremiumFinance.PremiumFinanceRules.CanCancel(this);
+    public IReadOnlyList<string> AllowedRequestStatuses => Features.PremiumFinance.PremiumFinanceRules.ManualRequestStatuses(this);
+}
 
 public sealed record PremiumFinanceProviderResultDto(
     bool IsSuccessful,

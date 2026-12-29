@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class RenewalRetentionCaseDto
@@ -13,8 +16,8 @@ public sealed class RenewalRetentionCaseDto
     public Guid? ResultPolicyId { get; set; }
     public Guid? ResultPolicyTermId { get; set; }
     public string? InitiationSourceCode { get; set; }
-    public DateTime? InitiatedDateUtc { get; set; }
-    public DateTime? CompletedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? InitiatedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? CompletedDateUtc { get; set; }
     public string AccountName { get; set; } = string.Empty;
     public string PolicyNumber { get; set; } = string.Empty;
     public string LineOfBusiness { get; set; } = string.Empty;
@@ -33,7 +36,7 @@ public sealed class RenewalRetentionCaseDto
     public string? RiskDrivers { get; set; }
     public string? NextBestAction { get; set; }
     public DateTime? NextActionDueDate { get; set; }
-    public DateTime? LastTouchDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? LastTouchDateUtc { get; set; }
     public Guid? AssignedToUserId { get; set; }
     public string? AssignedToName { get; set; }
     public bool IsEscalated { get; set; }
@@ -52,7 +55,7 @@ public sealed class RenewalRetentionActivityDto
     public string Subject { get; set; } = string.Empty;
     public string Outcome { get; set; } = string.Empty;
     public string? Notes { get; set; }
-    public DateTime ActivityDateUtc { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))] public DateTime ActivityDateUtc { get; set; }
     public string CreatedByName { get; set; } = string.Empty;
 }
 
@@ -66,8 +69,8 @@ public sealed class RenewalRetentionOfferDto
     public decimal PremiumImpact { get; set; }
     public int RetentionLift { get; set; }
     public string Status { get; set; } = string.Empty;
-    public DateTime? PresentedDateUtc { get; set; }
-    public DateTime? AcceptedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? PresentedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? AcceptedDateUtc { get; set; }
     public string? Notes { get; set; }
 }
 

@@ -2,6 +2,7 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Common.Models;
 using Ams.Application.Features.Submissions;
+using Ams.Application.Features.RenewalRetention;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using System.Security.Cryptography;
@@ -7365,7 +7366,7 @@ SELECT COUNT(1) FROM Filtered;";
         return new PagedResult<PolicyRegisterDto> { Items = items, TotalCount = total, PageNumber = pageNumber, PageSize = pageSize };
     }
 
-    public async Task<PolicyRegisterDto?> GetPolicyByIdAsync(Guid policyId, CancellationToken cancellationToken = default)
+    public async Task<PolicyRegisterDto?> GetPolicyByIdAsync(Guid tenantId, Guid policyId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 SELECT TOP 1 p.PolicyId,
@@ -7420,9 +7421,9 @@ LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = p.TenantId AND pbs.
 LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
 OUTER APPLY (SELECT TOP 1 al.Notes FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0 ORDER BY al.CreatedDateUtc DESC) lastAction
 OUTER APPLY (SELECT TOP 1 al.Notes FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0 AND al.ActionCode = N'RenewalStage' ORDER BY al.CreatedDateUtc DESC) lastRenewal
-WHERE p.PolicyId = @PolicyId AND p.IsDeleted = 0;";
+WHERE p.TenantId = @TenantId AND p.PolicyId = @PolicyId AND p.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleOrDefaultAsync<PolicyRegisterDto>(new CommandDefinition(sql, new { PolicyId = policyId }, cancellationToken: cancellationToken));
+        return await cn.QuerySingleOrDefaultAsync<PolicyRegisterDto>(new CommandDefinition(sql, new { TenantId = tenantId, PolicyId = policyId }, cancellationToken: cancellationToken));
     }
 
     public async Task<Guid> CreatePolicyRegisterAsync(UpsertPolicyRegisterRequest request, CancellationToken cancellationToken = default)
@@ -7571,6 +7572,8 @@ VALUES (NEWID(), @SubmissionId, @TenantId, N'PolicyUpdated', CONCAT(N'Policy edi
 
     public async Task<SubmissionActionResult> ExecutePolicyRegisterActionAsync(Guid policyId, PolicyRegisterActionRequest request, CancellationToken cancellationToken = default)
     {
+        if (string.Equals(request.Action, "Renew", StringComparison.OrdinalIgnoreCase))
+            return await LaunchPolicyRenewalAsync(policyId, request, cancellationToken);
         const string sql = @"
 DECLARE @SubmissionId UNIQUEIDENTIFIER;
 DECLARE @QuoteId UNIQUEIDENTIFIER;
@@ -7608,10 +7611,9 @@ DECLARE @Message NVARCHAR(500) = CONCAT(@Action, N' completed for ', @PolicyNumb
 
 IF @Action = N'Cancel Policy'
 BEGIN
-    UPDATE Submissions.BoundPolicy SET Status = N'Cancelled' WHERE PolicyId = @PolicyId AND TenantId = @TenantId AND IsDeleted = 0;
-    UPDATE Submissions.Submission SET Status = N'Cancelled', ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;
     INSERT INTO Policy.PolicyCancellation (CancellationId, TenantId, PolicyId, AccountId, CancellationNumber, PolicyNumber, AccountName, LineOfBusiness, Carrier, CancellationReason, CancellationType, RequestType, RequestDateUtc, EffectiveDate, CancellationDate, ReturnPremium, PremiumDue, Status, Priority, RequestedByName, AssignedToName, Notes, WorkflowStage, DueDate, IsUrgent, IsArchived, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (NEWID(), @TenantId, @PolicyId, @AccountId, CONCAT(N'CAN-', FORMAT(SYSUTCDATETIME(), N'yyyy'), N'-', FORMAT(ISNULL((SELECT COUNT(1) + 1 FROM Policy.PolicyCancellation WHERE TenantId = @TenantId), 1), N'0000')), @PolicyNumber, @AccountName, @LineOfBusiness, @CarrierName, COALESCE(NULLIF(@Notes, N''), N'Policy cancelled from register'), N'Pro-Rata', N'Cancellation', SYSUTCDATETIME(), COALESCE(@ActionDate, SYSUTCDATETIME()), COALESCE(@ActionDate, SYSUTCDATETIME()), 0, 0, N'Pending', N'Normal', N'Current User', N'Current User', @Notes, N'Cancellation Intake', DATEADD(day, 7, SYSUTCDATETIME()), 0, 0, SYSUTCDATETIME(), @ModifiedByUserId, 0);
+    VALUES (NEWID(), @TenantId, @PolicyId, @AccountId, CONCAT(N'CAN-', FORMAT(SYSUTCDATETIME(), N'yyyy'), N'-', FORMAT(ISNULL((SELECT COUNT(1) + 1 FROM Policy.PolicyCancellation WHERE TenantId = @TenantId), 1), N'0000')), @PolicyNumber, @AccountName, @LineOfBusiness, @CarrierName, COALESCE(NULLIF(@Notes, N''), N'Cancellation requested from register'), N'Pro-Rata', N'Cancellation', SYSUTCDATETIME(), COALESCE(@ActionDate, SYSUTCDATETIME()), NULL, 0, 0, N'Pending', N'Normal', N'Current User', N'Current User', @Notes, N'Cancellation Intake', DATEADD(day, 7, SYSUTCDATETIME()), 0, 0, SYSUTCDATETIME(), @ModifiedByUserId, 0);
+    SET @Message = N'Cancellation requested. Prepare and complete the linked lifecycle transaction with carrier evidence; coverage is unchanged.';
 END
 ELSE IF @Action = N'Renew'
 BEGIN
@@ -7738,6 +7740,49 @@ SELECT @Message;";
             request.ModifiedByUserId,
         }, cancellationToken: cancellationToken));
         return new SubmissionActionResult(policyId, message);
+    }
+
+    private async Task<SubmissionActionResult> LaunchPolicyRenewalAsync(Guid policyId, PolicyRegisterActionRequest request, CancellationToken cancellationToken)
+    {
+        using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        const string sql = """
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @CaseId UNIQUEIDENTIFIER,@AccountId UNIQUEIDENTIFIER,@TermId UNIQUEIDENTIFIER;
+SELECT @AccountId=p.AccountId FROM Submissions.BoundPolicy p WITH(UPDLOCK,HOLDLOCK)
+WHERE p.TenantId=@TenantId AND p.PolicyId=@PolicyId AND p.IsDeleted=0;
+IF @AccountId IS NULL THROW 53020,'Renewal policy must belong to this tenant and have an account.',1;
+SELECT TOP(1) @TermId=PolicyTermId FROM Policy.PolicyTerm WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0 ORDER BY TermNumber DESC;
+SELECT TOP(1) @CaseId=RetentionCaseId FROM Renewal.RetentionCase WITH(UPDLOCK,HOLDLOCK)
+WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0 AND CompletedDateUtc IS NULL
+AND (@TermId IS NULL OR SourcePolicyTermId=@TermId) ORDER BY CreatedDateUtc DESC;
+IF @CaseId IS NULL
+BEGIN
+    IF EXISTS(SELECT 1 FROM (VALUES(N'Stage'),(N'Priority'),(N'OutreachStatus'),(N'Sentiment')) groups(Code)
+       WHERE NOT EXISTS(SELECT 1 FROM Renewal.WorkflowOption o WHERE o.TenantId=@TenantId AND o.OptionGroupCode=groups.Code AND o.IsDefault=1 AND o.IsActive=1 AND o.IsDeleted=0))
+       THROW 53021,'Configure default renewal stage, priority, outreach and sentiment before launching placement.',1;
+    SET @CaseId=NEWID();
+    INSERT Renewal.RetentionCase(RetentionCaseId,TenantId,PolicyId,SourcePolicyTermId,AccountId,AccountName,PolicyNumber,LineOfBusiness,Carrier,Producer,Csr,
+        ExpirationDate,CurrentPremium,Stage,Priority,OutreachStatus,Sentiment,IsEscalated,IsAtRisk,IsSaved,InitiationSourceCode,InitiatedDateUtc,CreatedDateUtc,CreatedByUserId,IsDeleted)
+    SELECT @CaseId,p.TenantId,p.PolicyId,@TermId,p.AccountId,a.AccountName,p.PolicyNumber,COALESCE(s.LineOfBusiness,N''),COALESCE(c.CarrierName,N''),N'',N'',
+        p.ExpirationDate,p.AnnualPremium,
+        (SELECT TOP(1) OptionCode FROM Renewal.WorkflowOption WHERE TenantId=@TenantId AND OptionGroupCode=N'Stage' AND IsDefault=1 AND IsActive=1 AND IsDeleted=0 ORDER BY SortOrder,OptionCode),
+        (SELECT TOP(1) OptionCode FROM Renewal.WorkflowOption WHERE TenantId=@TenantId AND OptionGroupCode=N'Priority' AND IsDefault=1 AND IsActive=1 AND IsDeleted=0 ORDER BY SortOrder,OptionCode),
+        (SELECT TOP(1) OptionCode FROM Renewal.WorkflowOption WHERE TenantId=@TenantId AND OptionGroupCode=N'OutreachStatus' AND IsDefault=1 AND IsActive=1 AND IsDeleted=0 ORDER BY SortOrder,OptionCode),
+        (SELECT TOP(1) OptionCode FROM Renewal.WorkflowOption WHERE TenantId=@TenantId AND OptionGroupCode=N'Sentiment' AND IsDefault=1 AND IsActive=1 AND IsDeleted=0 ORDER BY SortOrder,OptionCode),
+        0,0,0,N'PolicyRegister',SYSUTCDATETIME(),SYSUTCDATETIME(),@UserId,0
+    FROM Submissions.BoundPolicy p JOIN Client.Account a ON a.TenantId=p.TenantId AND a.AccountId=p.AccountId AND a.IsDeleted=0
+    LEFT JOIN Submissions.Submission s ON s.TenantId=p.TenantId AND s.SubmissionId=p.SubmissionId AND s.IsDeleted=0
+    LEFT JOIN Core.Carrier c ON c.CarrierId=p.CarrierId AND c.IsDeleted=0
+    WHERE p.TenantId=@TenantId AND p.PolicyId=@PolicyId;
+    IF @@ROWCOUNT<>1 THROW 53022,'Renewal account is unavailable in this tenant.',1;
+END;
+COMMIT;
+SELECT @CaseId;
+""";
+        var caseId = await connection.QuerySingleAsync<Guid>(new CommandDefinition(sql, new { request.TenantId, PolicyId = policyId, UserId = request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        await new RenewalRetentionRepository(_connectionFactory).LaunchPlacementAsync(caseId, new LaunchRenewalPlacementRequest(request.TenantId, request.ModifiedByUserId), cancellationToken);
+        return new SubmissionActionResult(policyId, "Renewal placement opened. Obtain a quote, customer authorization, and carrier-confirmed binding before a policy is created.");
     }
 
     public async Task<PolicyBindDto?> GetPolicyBySubmissionAsync(Guid submissionId, CancellationToken cancellationToken = default)

@@ -431,6 +431,19 @@ public sealed partial class DatabaseMigrator
         new("0375_Chat_Intake_Configured_Coverages", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0184_ChatIntakeConfiguredCoverages.sql")),
         new("0376_Commercial_Intake_Coverage_Mappings", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0185_CommercialIntakeCoverageMappings.sql")),
         new("0377_Tenant_Onboarding_Requests", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0186_TenantOnboardingRequests.sql")),
+        new("0378_Campaign_Approved_Recipients", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0187_CampaignApprovedRecipients.sql")),
+        new("0379_Commission_Finance_Alignment", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0188_CommissionFinanceAlignment.sql")),
+        new("0380_Endorsement_Finance_Relationships", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0189_EndorsementFinanceRelationships.sql")),
+        new("0381_Policy_Schedules", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0190_PolicySchedules.sql")),
+        new("0382_Policy_Schedule_Reference_Constraints", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0191_PolicyScheduleReferenceConstraints.sql")),
+        new("0383_Invoice_Lifecycle_Configuration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0192_InvoiceLifecycleConfiguration.sql")),
+        new("0384_Billing_Settlement_Integrity", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0193_BillingSettlementIntegrity.sql")),
+        new("0385_Billing_Settlement_Permissions", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0194_BillingSettlementPermissions.sql")),
+        new("0386_Billing_Settlement_Controls", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0195_BillingSettlementControls.sql")),
+        new("0387_Tenant_Onboarding_Registry_Link", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0196_TenantOnboardingRegistryLink.sql")),
+        new("0388_Tenant_Administrator_Invitations", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0197_TenantAdministratorInvitations.sql")),
+        new("0389_Tenant_Bind_Workflow_Configuration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0115_TenantBindWorkflowConfiguration.sql")),
+        new("0390_User_Management_Workflows", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0198_UserManagementWorkflows.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

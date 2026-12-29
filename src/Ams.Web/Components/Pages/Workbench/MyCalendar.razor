@@ -206,10 +206,10 @@
     private static readonly string[] StatusCodes = ["Scheduled", "Completed", "Cancelled", "Rescheduled"];
     private static readonly string[] DaysOfWeek = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     private static readonly string[] DistributionTones = ["cal-dist-blue", "cal-dist-amber", "cal-dist-green", "cal-dist-purple", "cal-dist-pink"];
-    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+    private DateOnly Today => DateOnly.FromDateTime(Temporal.LocalValue(DateTime.UtcNow));
 
     private DateTime _viewDate = new(DateTime.Today.Year, DateTime.Today.Month, 1);
-    private DateOnly _selectedDate = Today;
+    private DateOnly _selectedDate = DateOnly.FromDateTime(DateTime.UtcNow);
     private string _activeTab = "month";
     private string _activeFilter = string.Empty;
     private string _statusFilter = string.Empty;
@@ -246,15 +246,16 @@
     private IEnumerable<AnalyticsRow> TypeDistribution => CalendarTypes.Select((type, index) => new AnalyticsRow(type, _events.Count(e => e.Type == type), type, DistTone(index)));
     private IEnumerable<AnalyticsRow> StatusDistribution => StatusCodes.Select((status, index) => new AnalyticsRow(status, _events.Count(e => e.Status == status), status, DistTone(index + 1)));
 
-    protected override async Task OnInitializedAsync() { await ResolveCurrentUserContextAsync(); Breadcrumbs.SetCrumbs(new("Home", "/"), new("Workbench", "/workbench"), new("My Calendar", "/workbench/calendar")); await LoadAsync(); }
+    protected override async Task OnInitializedAsync() { await Temporal.InitializeAsync(); _selectedDate = Today; _viewDate = new(Today.Year, Today.Month, 1); await ResolveCurrentUserContextAsync(); Breadcrumbs.SetCrumbs(new("Home", "/"), new("Workbench", "/workbench"), new("My Calendar", "/workbench/calendar")); await LoadAsync(); }
 
     private async Task LoadAsync()
     {
         _loading = true; _loadError = null;
         try
         {
-            var rangeStart = new DateTime(_viewDate.Year, _viewDate.Month, 1).AddMonths(-1).ToUniversalTime();
-            var rangeEnd = new DateTime(_viewDate.Year, _viewDate.Month, 1).AddMonths(2).AddDays(7).ToUniversalTime();
+            await Temporal.InitializeAsync();
+            var rangeStart = Temporal.DayBounds(new DateTime(_viewDate.Year, _viewDate.Month, 1).AddMonths(-1)).StartUtc;
+            var rangeEnd = Temporal.DayBounds(new DateTime(_viewDate.Year, _viewDate.Month, 1).AddMonths(2).AddDays(7)).StartUtc;
             var result = await Api.SearchCalendarEventsAsync(TenantId, startUtc: rangeStart, endUtc: rangeEnd, pageSize: 500);
             _events.Clear(); _events.AddRange((result?.Items ?? []).Select(ToEvent));
             _selected = _selected is null ? FilteredEvents.FirstOrDefault(e => e.Date == _selectedDate) : FilteredEvents.FirstOrDefault(e => e.Id == _selected.Id) ?? FilteredEvents.FirstOrDefault();
@@ -279,7 +280,7 @@
     private void SelectEvent(CalEvent item) { _selected = item; _selectedDate = item.Date; }
     private async Task PrevPeriod() { if (_activeTab == "week") _selectedDate = DateOnly.FromDateTime(_selectedDate.ToDateTime(TimeOnly.MinValue).AddDays(-7)); else _viewDate = _viewDate.AddMonths(-1); await LoadAsync(); }
     private async Task NextPeriod() { if (_activeTab == "week") _selectedDate = DateOnly.FromDateTime(_selectedDate.ToDateTime(TimeOnly.MinValue).AddDays(7)); else _viewDate = _viewDate.AddMonths(1); await LoadAsync(); }
-    private void GoToday() { _viewDate = new(DateTime.Today.Year, DateTime.Today.Month, 1); _selectedDate = Today; _activeFilter = string.Empty; _selected = EventsOn(Today).FirstOrDefault(); }
+    private void GoToday() { _viewDate = new(Today.Year, Today.Month, 1); _selectedDate = Today; _activeFilter = string.Empty; _selected = EventsOn(Today).FirstOrDefault(); }
     private void SetFilter(string? filter) => _activeFilter = _activeFilter == (filter ?? string.Empty) ? string.Empty : (filter ?? string.Empty);
     private void SetStatusFilter(string? status) => _statusFilter = _statusFilter == (status ?? string.Empty) ? string.Empty : (status ?? string.Empty);
     private void ResetFilters() { _activeFilter = string.Empty; _statusFilter = string.Empty; _search = string.Empty; }
@@ -290,7 +291,7 @@
         _selected = null;
         _editId = null;
         var start = date.ToDateTime(new TimeOnly(9, 0));
-        _form = new() { StartLocal = start, EndLocal = start.AddHours(1), Type = "Meeting", Status = "Scheduled" };
+        _form = new() { StartLocal = start, EndLocal = start.AddHours(1), Type = "Meeting", Status = "Scheduled", TimeZoneId = Temporal.ZoneId };
         _showForm = true;
     }
     private void OpenEdit(CalEvent item) { _editId = item.Id; _form = new() { StartLocal = item.StartLocal, EndLocal = item.EndLocal, Type = item.Type, Status = item.Status, Title = item.Title, Notes = item.Notes, AllDay = item.AllDay, TimeZoneId = item.TimeZoneId }; _showForm = true; }
@@ -305,8 +306,12 @@
         _saving = true;
         try
         {
-            if (_editId.HasValue) await Api.UpdateCalendarEventAsync(_editId.Value, new() { Title = _form.Title, Notes = _form.Notes, EventTypeCode = _form.Type, StatusCode = _form.Status, StartDateTimeUtc = _form.StartLocal.ToUniversalTime(), EndDateTimeUtc = _form.EndLocal?.ToUniversalTime(), AllDay = _form.AllDay, TimeZoneId = _form.TimeZoneId, OrganizerUserId = TenantAdminUserId, AssignedToUserId = TenantAdminUserId, ModifiedByUserId = TenantAdminUserId });
-            else await Api.CreateCalendarEventAsync(new() { TenantId = TenantId, Title = _form.Title, Notes = _form.Notes, EventTypeCode = _form.Type, StatusCode = _form.Status, StartDateTimeUtc = _form.StartLocal.ToUniversalTime(), EndDateTimeUtc = _form.EndLocal?.ToUniversalTime(), AllDay = _form.AllDay, TimeZoneId = _form.TimeZoneId, OrganizerUserId = TenantAdminUserId, AssignedToUserId = TenantAdminUserId, CreatedByUserId = TenantAdminUserId });
+            await Temporal.InitializeAsync();
+            var entryZone = EnterpriseTime.ResolveZone(_form.TimeZoneId, null);
+            var startUtc = EnterpriseTime.LocalToUtc(_form.StartLocal, entryZone);
+            DateTime? endUtc = _form.EndLocal.HasValue ? EnterpriseTime.LocalToUtc(_form.EndLocal.Value, entryZone) : null;
+            if (_editId.HasValue) await Api.UpdateCalendarEventAsync(_editId.Value, new() { Title = _form.Title, Notes = _form.Notes, EventTypeCode = _form.Type, StatusCode = _form.Status, StartDateTimeUtc = startUtc, EndDateTimeUtc = endUtc, AllDay = _form.AllDay, TimeZoneId = entryZone.Id, OrganizerUserId = TenantAdminUserId, AssignedToUserId = TenantAdminUserId, ModifiedByUserId = TenantAdminUserId });
+            else await Api.CreateCalendarEventAsync(new() { TenantId = TenantId, Title = _form.Title, Notes = _form.Notes, EventTypeCode = _form.Type, StatusCode = _form.Status, StartDateTimeUtc = startUtc, EndDateTimeUtc = endUtc, AllDay = _form.AllDay, TimeZoneId = entryZone.Id, OrganizerUserId = TenantAdminUserId, AssignedToUserId = TenantAdminUserId, CreatedByUserId = TenantAdminUserId });
             _showForm = false; ShowToast("Calendar event saved"); await LoadAsync();
         }
         catch (Exception ex) { ShowToast(string.Concat("Save failed: ", ex.Message), true); }
@@ -323,7 +328,7 @@
 
     private int TabCount(string key) => key == "analytics" ? _events.Count : FilteredEvents.Count();
     private string MetricCardClass(KpiMetric metric) => string.Concat("cal-kpi-card ", _activeFilter == (metric.Filter ?? string.Empty) ? "cal-kpi-card-active" : string.Empty);
-    private static CalEvent ToEvent(CalendarEventDto item) => new(item.EventId, item.Title, item.EventTypeCode, item.StatusCode, item.Notes ?? string.Empty, DateOnly.FromDateTime(item.StartDateTimeUtc.ToLocalTime()), item.StartDateTimeUtc.ToLocalTime(), item.EndDateTimeUtc?.ToLocalTime(), item.AllDay, item.TimeZoneId, item.AssignedToUserId ?? item.OrganizerUserId);
+    private CalEvent ToEvent(CalendarEventDto item) => new(item.EventId, item.Title, item.EventTypeCode, item.StatusCode, item.Notes ?? string.Empty, DateOnly.FromDateTime(Temporal.LocalValue(item.StartDateTimeUtc)), Temporal.LocalValue(item.StartDateTimeUtc), Temporal.LocalValue(item.EndDateTimeUtc), item.AllDay, Temporal.ZoneId, item.AssignedToUserId ?? item.OrganizerUserId);
     private static string DisplayTime(CalEvent item) => item.AllDay ? "All day" : item.EndLocal is null ? item.StartLocal.ToString("h:mm tt", CultureInfo.CurrentCulture) : string.Concat(item.StartLocal.ToString("h:mm tt", CultureInfo.CurrentCulture), "-", item.EndLocal.Value.ToString("h:mm tt", CultureInfo.CurrentCulture));
     private static string DayAriaLabel(DateOnly date, int eventCount) => eventCount == 0
         ? string.Concat(date.ToString("dddd, MMMM d, yyyy", CultureInfo.CurrentCulture), ", no events. Open new event form")
@@ -333,7 +338,7 @@
     private static string TypeChip(string type) => string.Concat("cal-type-chip cal-type-", TypeCss(type));
     private static string TypeTone(string type) => string.Concat("cal-type-tone cal-type-tone-", TypeCss(type));
     private static string TypeIcon(string type) => type switch { "Call" => "bi-telephone-fill", "Meeting" => "bi-calendar-event-fill", "Task" => "bi-check2-square", "Deadline" => "bi-flag-fill", "Event" => "bi-star-fill", _ => "bi-calendar3" };
-    private static string FormatDateLabel(DateOnly date) => date == Today ? "Today" : date == DateOnly.FromDateTime(DateTime.Today.AddDays(1)) ? "Tomorrow" : date.ToString("dddd, MMMM d", CultureInfo.CurrentCulture);
+    private string FormatDateLabel(DateOnly date) => date == Today ? "Today" : date == Today.AddDays(1) ? "Tomorrow" : date.ToString("dddd, MMMM d", CultureInfo.CurrentCulture);
     private static decimal Percent(int value, int total) => total <= 0 ? 0 : Math.Min(100, Math.Round((decimal)value / total * 100, 1));
     private static string WidthStyle(int value, int total) => string.Concat("width:", Percent(value, Math.Max(1, total)).ToString("0.#", CultureInfo.InvariantCulture), Convert.ToChar(37));
     private static string PercentLabel(int value, int total) => string.Concat(Percent(value, Math.Max(1, total)).ToString("0", CultureInfo.InvariantCulture), Convert.ToChar(37));

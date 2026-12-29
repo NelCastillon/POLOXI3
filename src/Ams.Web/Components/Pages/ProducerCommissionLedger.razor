@@ -441,7 +441,7 @@
         _saveAttempted = false;
         var selectedPayeeId = payeeId ?? _selected?.PayeeId ?? _producers.FirstOrDefault()?.PayeeId ?? Guid.Empty;
         var producer = _producers.FirstOrDefault(p => p.PayeeId == selectedPayeeId);
-        _entryForm = new() { PayeeId = selectedPayeeId, Rate = producer is null ? 10m : DefaultRate(producer.PayeeId), Reference = $"ADJ-{DateTime.UtcNow:yyyyMMdd}", Description = "Manual ledger entry" };
+        _entryForm = new() { PayeeId = selectedPayeeId, Rate = producer is null ? 0m : DefaultRate(producer.PayeeId) };
         _showEntryForm = true;
     }
 
@@ -455,7 +455,7 @@
         if (_entryForm.PayeeId == Guid.Empty) { ShowToast("Select a producer before saving.", "warning"); return; }
         var payee = _producers.FirstOrDefault(p => p.PayeeId == _entryForm.PayeeId);
         var payeeDto = payee is null ? null : _rows.FirstOrDefault(r => r.PayeeId == payee.PayeeId);
-        var planId = _plans.FirstOrDefault(p => p.PlanName == payee?.Plan)?.CommissionPlanId ?? _plans.FirstOrDefault()?.CommissionPlanId ?? Guid.Empty;
+        var planId = _plans.FirstOrDefault(p => p.PlanName == payee?.Plan)?.CommissionPlanId ?? Guid.Empty;
         if (planId == Guid.Empty) { ShowToast("A commission plan is required before saving ledger entries.", "warning"); return; }
 
         _busy = true;
@@ -463,13 +463,15 @@
         {
             if (_entryForm.EntryType == "Clawback")
             {
-                var original = _rows.FirstOrDefault(r => r.PayeeId == _entryForm.PayeeId && !r.IsClawback);
-                if (original is null) { ShowToast("Create a credit transaction before adding a clawback.", "warning"); return; }
-                await Api.CreateCommissionClawbackAsync(new CreateCommissionClawbackRequest { TenantId = _tenantId, PayeeId = _entryForm.PayeeId, OriginalTransactionId = original.EntryId, ClawbackDate = DateOnly.FromDateTime(_entryForm.EntryDate), Amount = _entryForm.Amount, ReasonCode = _entryForm.Reference, Notes = _entryForm.Description, StatusCode = "Pending", CreatedByUserId = _tenantAdminUserId });
+                var original = _selected;
+                if (original is null || original.PayeeId != _entryForm.PayeeId || original.IsClawback) { ShowToast("Select the original commission transaction before adding a clawback.", "warning"); return; }
+                await Api.CreateCommissionClawbackAsync(new CreateCommissionClawbackRequest { TenantId = _tenantId, PayeeId = _entryForm.PayeeId, OriginalTransactionId = original.EntryId, ClawbackDate = DateOnly.FromDateTime(_entryForm.EntryDate), Amount = _entryForm.Amount, ReasonCode = _entryForm.Description, Notes = _entryForm.Reference, StatusCode = "Pending", CreatedByUserId = _tenantAdminUserId });
             }
             else
             {
-                await Api.CreateCommissionTransactionAsync(new CreateCommissionTransactionRequest { TenantId = _tenantId, PayeeId = _entryForm.PayeeId, CommissionPlanId = planId, SourceEntityName = _entryForm.Reference, SourceEntityId = Guid.Empty, TransactionDate = DateOnly.FromDateTime(_entryForm.EntryDate), GrossAmount = _entryForm.GrossAmount, CommissionRate = _entryForm.Rate, CommissionAmount = _entryForm.Amount, StatusCode = _entryForm.EntryType, CreatedByUserId = _tenantAdminUserId });
+                var source = (await Api.SearchCommissionTransactionsAsync(_tenantId))?.Items.FirstOrDefault(x => x.TransactionId == _selected?.EntryId && x.PayeeId == _entryForm.PayeeId);
+                if (source is null || source.SourceEntityId == Guid.Empty) { ShowToast("Select an existing source-backed commission transaction before adding an adjustment.", "warning"); return; }
+                await Api.CreateCommissionTransactionAsync(new CreateCommissionTransactionRequest { TenantId = _tenantId, PayeeId = _entryForm.PayeeId, CommissionPlanId = source.CommissionPlanId, SourceEntityName = source.SourceEntityName, SourceEntityId = source.SourceEntityId, TransactionDate = DateOnly.FromDateTime(_entryForm.EntryDate), GrossAmount = _entryForm.GrossAmount, CommissionRate = _entryForm.Rate, CommissionAmount = _entryForm.Amount, StatusCode = "Pending", CreatedByUserId = _tenantAdminUserId });
             }
 
             _showEntryForm = false;

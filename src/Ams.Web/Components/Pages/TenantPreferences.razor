@@ -797,14 +797,14 @@
     void OpenCreateWorkflow()
     {
         _editingWorkflowId = null;
-        _workflowForm.Reset(null, _selectedPreference?.Category ?? "Operational Defaults", (_workflow.Count + 1) * 10);
+        _workflowForm.Reset(null, _selectedPreference?.Category ?? "Operational Defaults", (_workflow.Count + 1) * 10, Temporal);
         _showWorkflowModal = true;
     }
 
     void OpenEditWorkflow(TenantSettingsWorkflowItemDto item)
     {
         _editingWorkflowId = item.WorkflowItemId;
-        _workflowForm.Reset(item, item.Category, item.SortOrder);
+        _workflowForm.Reset(item, item.Category, item.SortOrder, Temporal);
         _showWorkflowModal = true;
     }
 
@@ -819,7 +819,8 @@
         _saving = true;
         try
         {
-            var dueUtc = _workflowForm.DueDate.HasValue ? DateTime.SpecifyKind(_workflowForm.DueDate.Value.Date, DateTimeKind.Local).ToUniversalTime() : (DateTime?)null;
+            await Temporal.InitializeAsync();
+            var dueUtc = _workflowForm.DueDate.HasValue ? Temporal.InputToUtc(_workflowForm.DueDate.Value.Date) : (DateTime?)null;
             if (_editingWorkflowId.HasValue)
             {
                 await Api.UpdateTenantSettingsWorkflowAsync(_editingWorkflowId.Value, new UpdateTenantSettingsWorkflowItemRequest
@@ -1074,7 +1075,7 @@
     static bool IsHighRisk(TenantSettingsWorkflowItemDto item) => string.Equals(item.RiskCode, "High", StringComparison.OrdinalIgnoreCase) || string.Equals(item.Priority, "High", StringComparison.OrdinalIgnoreCase) || (item.DueDateUtc.HasValue && item.DueDateUtc.Value.Date < DateTime.UtcNow.Date && item.Status is not "Complete");
     static int RiskScore(TenantSettingsWorkflowItemDto item) => IsHighRisk(item) ? 100 : string.Equals(item.RiskCode, "Medium", StringComparison.OrdinalIgnoreCase) ? 50 : 10;
     static string NextStage(string stage) => stage switch { "Configure" => "Review", "Review" => "Approve", "Approve" => "Deploy", "Deploy" => "Monitor", "Monitor" => "Complete", _ => "Review" };
-    static string DueText(DateTime? dueDateUtc) => dueDateUtc?.ToLocalTime().ToString("MMM d, yyyy") ?? "-";
+    string DueText(DateTime? dueDateUtc) => dueDateUtc.HasValue ? Temporal.Format(dueDateUtc.Value, "MMM d, yyyy") : "-";
     static bool Contains(string? source, string term) => !string.IsNullOrWhiteSpace(source) && source.Contains(term, StringComparison.OrdinalIgnoreCase);
     static string Safe(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
     static string Slug(string value) => value.ToLowerInvariant().Replace(" ", "-").Replace("/", "-");
@@ -1128,7 +1129,7 @@
         [Required, StringLength(120)] public string ControlCode { get; set; } = "PREF-CONTROL";
         [Range(0, 9999)] public int SortOrder { get; set; }
 
-        public void Reset(TenantSettingsWorkflowItemDto? item, string category, int sortOrder)
+        public void Reset(TenantSettingsWorkflowItemDto? item, string category, int sortOrder, EnterpriseTimeDisplay temporal)
         {
             Title = item?.Title ?? string.Empty;
             Description = item?.Description ?? string.Empty;
@@ -1137,7 +1138,7 @@
             Status = item?.Status ?? "Open";
             Priority = item?.Priority ?? "Medium";
             OwnerName = item?.OwnerName ?? "Operations Admin";
-            DueDate = item?.DueDateUtc?.ToLocalTime().Date ?? DateTime.Today.AddDays(14);
+            DueDate = temporal.LocalValue(item?.DueDateUtc)?.Date ?? temporal.LocalValue(DateTime.UtcNow).Date.AddDays(14);
             RiskCode = item?.RiskCode ?? "Medium";
             ControlCode = item?.ControlCode ?? "PREF-CONTROL";
             SortOrder = item?.SortOrder ?? sortOrder;

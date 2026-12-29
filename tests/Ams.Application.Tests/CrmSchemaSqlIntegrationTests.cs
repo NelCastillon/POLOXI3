@@ -1,5 +1,6 @@
 using System.Data;
 using Ams.Application.Abstractions.Persistence;
+using Ams.Application.Features.Leads;
 using Ams.Infrastructure.Persistence.Repositories;
 using Dapper;
 using Microsoft.Data.SqlClient;
@@ -30,6 +31,69 @@ SELECT sc.StatusCodeId FROM Master.StatusCode sc JOIN Master.StatusCategory cate
 WHERE category.CategoryCode <> N'LEAD' AND sc.IsActive = 1 ORDER BY sc.StatusCodeId;");
         await Assert.ThrowsAsync<InvalidOperationException>(() => LeadRepository.ResolveLeadStatusIdAsync(connection, null, null, otherId, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => LeadRepository.ResolveLeadStatusIdAsync(connection, null, "UNCONFIGURED_TEST_STAGE", null, CancellationToken.None));
+    }
+
+    [SqlIntegrationFact]
+    [Trait("Category", "SqlIntegration")]
+    public async Task LeadPhoneCompliance_InvalidStoredPhonesDoNotHideValidContacts()
+    {
+        var factory = new ConnectionFactory();
+        var repository = new LeadRepository(factory);
+        using var connection = await factory.CreateOpenConnectionAsync();
+        var tenantId = await connection.QueryFirstAsync<Guid>("SELECT TOP (1) TenantId FROM Core.Tenant WHERE IsDeleted = 0 ORDER BY TenantId;");
+        var leadId = Guid.NewGuid();
+        var validContactId = Guid.NewGuid();
+        var invalidContactId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+        var phone = $"+1555{System.Security.Cryptography.RandomNumberGenerator.GetInt32(10_000_000):D7}";
+        var ids = new { tenantId, leadId, validContactId, invalidContactId, profileId, phone, leadNumber = $"TEST-{leadId:N}" };
+
+        try
+        {
+            await connection.ExecuteAsync("""
+INSERT INTO CRM.Lead (LeadId, TenantId, LeadNumber, FirstName, LastName, Phone, StatusCodeId)
+VALUES (@leadId, @tenantId, @leadNumber, N'Test', N'Lead', N'123', (
+    SELECT TOP (1) sc.StatusCodeId FROM Master.StatusCode sc
+    JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId
+    WHERE category.CategoryCode = N'LEAD' AND sc.IsActive = 1 ORDER BY sc.StatusCodeId));
+INSERT INTO CRM.LeadContact (ContactId, TenantId, LeadId, FirstName, LastName, Phone)
+VALUES (@validContactId, @tenantId, @leadId, N'Valid', N'Contact', @phone),
+       (@invalidContactId, @tenantId, @leadId, N'Invalid', N'Contact', N'456');
+INSERT INTO CRM.PhoneComplianceProfile (PhoneComplianceProfileId, TenantId, NormalizedPhoneNumber, DisplayPhoneNumber)
+VALUES (@profileId, @tenantId, @phone, @phone);
+INSERT INTO CRM.PhoneEntityLink (TenantId, PhoneComplianceProfileId, EntityTypeCode, EntityId)
+VALUES (@tenantId, @profileId, N'Lead', @leadId),
+       (@tenantId, @profileId, N'LeadContact', @invalidContactId);
+""", ids);
+
+            var item = Assert.Single(await repository.GetPhoneComplianceAsync(leadId));
+            Assert.Equal(validContactId, item.LeadContactId);
+            Assert.Equal(profileId, item.PhoneComplianceProfileId);
+            Assert.Equal(phone, item.NormalizedPhoneNumber);
+            Assert.False(item.IsCallAllowed);
+            Assert.False(item.IsSmsAllowed);
+            Assert.Equal(2, await connection.ExecuteScalarAsync<int>("""
+SELECT COUNT(*) FROM CRM.PhoneEntityLink
+WHERE TenantId = @tenantId AND EntityId IN (@leadId, @invalidContactId) AND IsDeleted = 1;
+""", ids));
+            Assert.Equal("123", await connection.ExecuteScalarAsync<string>("SELECT Phone FROM CRM.Lead WHERE LeadId = @leadId;", ids));
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => repository.EvaluatePhoneContactAsync(new EvaluatePhoneContactRequest
+            {
+                TenantId = tenantId,
+                LeadId = leadId,
+                PhoneNumber = "123"
+            }));
+        }
+        finally
+        {
+            await connection.ExecuteAsync("""
+DELETE FROM CRM.PhoneEntityLink WHERE TenantId = @tenantId AND EntityId IN (@leadId, @validContactId, @invalidContactId);
+DELETE FROM CRM.PhoneComplianceProfile WHERE TenantId = @tenantId AND PhoneComplianceProfileId = @profileId;
+DELETE FROM CRM.LeadContact WHERE TenantId = @tenantId AND ContactId IN (@validContactId, @invalidContactId);
+DELETE FROM CRM.Lead WHERE TenantId = @tenantId AND LeadId = @leadId;
+""", ids);
+        }
     }
 
     [SqlIntegrationFact]

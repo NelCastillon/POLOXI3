@@ -10,4 +10,5 @@ public interface IJournalEntryRepository
     Task<PagedResult<JournalEntryDto>> SearchAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
     Task<Guid> CreateAsync(CreateJournalEntryRequest request, CancellationToken cancellationToken = default);
     Task UpdateAsync(Guid id, UpdateJournalEntryRequest request, CancellationToken cancellationToken = default);
+    Task<Guid> ReverseAsync(Guid id, ReverseJournalEntryRequest request, CancellationToken cancellationToken = default);
 }

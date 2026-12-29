@@ -432,7 +432,7 @@
                         <h3><i class="bi bi-clock-history" aria-hidden="true"></i> Activity Timeline</h3>
                         @foreach (var a in ActivitiesFor(_drawerRow.CancellationId).Take(5))
                         {
-                            <div class="cc-timeline-item"><span class="cc-timeline-dot"></span><div><strong>@a.Subject</strong><span>@a.ActivityType - @a.CreatedByName - @a.ActivityDateUtc.ToLocalTime().ToString("MM/dd/yyyy h:mm tt")</span></div></div>
+                            <div class="cc-timeline-item"><span class="cc-timeline-dot"></span><div><strong>@a.Subject</strong><span>@a.ActivityType - @a.CreatedByName - @a.ActivityDateUtc.InZone(Temporal.Zone).ToString("MM/dd/yyyy h:mm tt")</span></div></div>
                         }
                     </section>
                     <div class="cc-detail-actions">
@@ -717,10 +717,10 @@
         (_actionTitle, _actionIcon, _actionButtonText, _actionHelpText) = action switch
         {
             "Review" => ("Review workflow", "bi-search", "Start Review", "Move the request into service and carrier review."),
-            "Approve Cancel" => ("Approve cancellation", "bi-slash-circle", "Approve Cancellation", "Approve and complete the policy cancellation workflow."),
+            "Approve Cancel" => ("Prepare cancellation", "bi-slash-circle", "Prepare Cancellation", "Create the linked lifecycle draft. Coverage remains unchanged until carrier evidence is recorded and the transaction completes."),
             "Deny" => ("Deny request", "bi-x-circle", "Deny", "Deny this workflow request and record the reason."),
             "Rescind" => ("Rescind cancellation", "bi-arrow-undo", "Rescind", "Rescind the cancellation request and close the workflow."),
-            "Reinstate" => ("Reinstate policy", "bi-arrow-counterclockwise", "Reinstate", "Approve reinstatement and mark the policy as reinstated."),
+            "Reinstate" => ("Prepare reinstatement", "bi-arrow-counterclockwise", "Prepare Reinstatement", "Create the linked lifecycle draft. Record carrier evidence before completing reinstatement."),
             "Add Note" => ("Add workflow note", "bi-chat-left-text", "Add Note", "Add an activity note to the workflow timeline."),
             "Archive" => ("Archive workflow", "bi-archive", "Archive", "Archive this workflow from the active register."),
             _ => ("Workflow action", "bi-lightning-charge", "Continue", "Continue this workflow action.")
@@ -745,6 +745,26 @@
                 case "Archive":
                     await Api.ArchivePolicyCancellationAsync(_selected.CancellationId, _tenantAdminUserId);
                     ShowToast("Workflow archived.");
+                    break;
+                case "Approve Cancel":
+                case "Reinstate":
+                    if (_selected.PolicyId is not { } policyId || policyId == Guid.Empty)
+                        throw new InvalidOperationException("Link this request to an existing policy before preparing the lifecycle transaction.");
+                    if (_selected.PolicyTransactionId.HasValue)
+                    {
+                        ShowToast("Continue the existing linked lifecycle transaction in the policy workspace.");
+                        Nav.NavigateTo($"/policies/lifecycle?mode=cancellations&policyId={policyId}");
+                        break;
+                    }
+                    await Api.CreatePolicyLifecycleTransactionAsync(new Ams.Application.Features.PolicyLifecycle.CreatePolicyLifecycleTransactionRequest
+                    {
+                        TenantId = _tenantId, PolicyId = policyId, CancellationId = _selected.CancellationId,
+                        TransactionTypeCode = _selected.RequestType, TransactionStatusCode = "Draft",
+                        EffectiveDate = DateOnly.FromDateTime(_selected.EffectiveDate), ReasonCode = _selected.CancellationReason,
+                        Notes = _actionForm.Notes
+                    });
+                    ShowToast("Linked lifecycle draft created. Complete the transaction with carrier evidence in the policy workspace.");
+                    Nav.NavigateTo($"/policies/lifecycle?mode=cancellations&policyId={policyId}");
                     break;
                 default:
                     await UpdateStatusAsync(_selected, StatusForAction(_pendingAction), _actionForm.Notes);

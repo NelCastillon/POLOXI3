@@ -29,11 +29,15 @@
         <div class="je-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="je-status-title" @onclick:stopPropagation="true">
             <div class="um-confirm-dialog">
                 <div class="um-confirm-icon"><i class="bi @(_pendingStatus == "Posted" ? "bi-check-circle" : "bi-arrow-counterclockwise")"></i></div>
-                <div class="um-confirm-title" id="je-status-title">@(_pendingStatus == "Posted" ? "Post Journal Entry" : "Reopen Journal Entry")</div>
-                <div class="um-confirm-body">@(_pendingStatus == "Posted" ? "Post" : "Reopen") <strong>@_statusTarget.EntryNumber</strong>? This updates the entry status in the finance workflow.</div>
+                <div class="um-confirm-title" id="je-status-title">@(_pendingStatus == "Reverse" ? "Reverse Journal Entry" : "Post Journal Entry")</div>
+                <div class="um-confirm-body">@(_pendingStatus == "Reverse" ? "Create a linked offsetting journal for" : "Post") <strong>@_statusTarget.EntryNumber</strong>? The original posted entry remains immutable.</div>
+                @if (_pendingStatus == "Reverse")
+                {
+                    <div class="um-modal-body"><label>Reversal date</label><InputDate @bind-Value="_reversalDate" class="form-control" /><label>Reason</label><input @bind="_reversalReason" maxlength="500" class="form-control" /></div>
+                }
                 <div class="um-modal-footer">
                     <button type="button" class="um-btn um-btn-ghost" @onclick="CancelStatusUpdate" disabled="@_busy">Cancel</button>
-                    <button type="button" class="um-btn um-btn-primary" @onclick="ExecuteStatusUpdateAsync" disabled="@_busy">@(_pendingStatus == "Posted" ? "Post Entry" : "Reopen Entry")</button>
+                    <button type="button" class="um-btn um-btn-primary" @onclick="ExecuteStatusUpdateAsync" disabled="@_busy">@(_pendingStatus == "Reverse" ? "Confirm Reversal" : "Post Entry")</button>
                 </div>
             </div>
         </div>
@@ -58,7 +62,7 @@
                         <div class="um-field"><label>Entry Date <span class="text-danger">*</span></label><InputDate class="form-control" @bind-Value="_form.EntryDate" /></div>
                         <div class="um-field"><label>Total Debit <span class="text-danger">*</span></label><InputNumber class="form-control" @bind-Value="_form.TotalDebit" /></div>
                         <div class="um-field"><label>Total Credit <span class="text-danger">*</span></label><InputNumber class="form-control" @bind-Value="_form.TotalCredit" /></div>
-            <div class="um-field"><label>Status <span class="text-danger">*</span></label><InputSelect class="form-select" @bind-Value="_form.StatusCode">@foreach (var status in StatusOptions) { <option value="@status">@status</option> }</InputSelect></div>
+                        <div class="um-field"><label>Status</label><input class="form-control" value="@_form.StatusCode" readonly /></div>
                         <div class="um-field um-field--full"><label>Description <span class="text-danger">*</span></label><InputTextArea class="form-control" @bind-Value="_form.Description" rows="3" /></div>
                         @if (!string.IsNullOrWhiteSpace(_formError))
                         {
@@ -77,7 +81,7 @@
 
 <div class="je-enterprise-page">
     <section class="je-header">
-        <div class="je-header-left"><div class="je-lob-icon"><i class="bi bi-journal-text" aria-hidden="true"></i></div><div class="je-header-info"><div class="je-title-row"><h1 class="je-page-title">Journal Entries</h1><span class="je-status-pill"><i class="bi bi-database-check" aria-hidden="true"></i> Live journal data</span><span class="je-status-pill"><i class="bi bi-shield-lock" aria-hidden="true"></i> Tenant scoped</span></div><div class="je-sub-row"><span>Review, draft, post, and export balanced general ledger journal entries.</span><span class="je-sub-chip"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Seed sync enabled</span><span class="je-sub-chip"><i class="bi bi-check2-circle" aria-hidden="true"></i> @_filtered.Count active matches</span></div></div></div>
+        <div class="je-header-left"><div class="je-lob-icon"><i class="bi bi-journal-text" aria-hidden="true"></i></div><div class="je-header-info"><div class="je-title-row"><h1 class="je-page-title">Journal Entries</h1><span class="je-status-pill"><i class="bi bi-database-check" aria-hidden="true"></i> Live journal data</span><span class="je-status-pill"><i class="bi bi-shield-lock" aria-hidden="true"></i> Tenant scoped</span></div><div class="je-sub-row"><span>Review, draft, post, and export balanced general ledger journal entries.</span><span class="je-sub-chip"><i class="bi bi-shield-check" aria-hidden="true"></i> Validated GL posting</span><span class="je-sub-chip"><i class="bi bi-check2-circle" aria-hidden="true"></i> @_filtered.Count active matches</span></div></div></div>
         <div class="je-header-actions"><button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/finance/glaccounts")'><i class="bi bi-journals" aria-hidden="true"></i> GL Accounts</button><button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/finance")'><i class="bi bi-speedometer2" aria-hidden="true"></i> Finance</button><button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading"><i class="bi @(_loading ? "bi-arrow-repeat je-spin" : "bi-arrow-clockwise")" aria-hidden="true"></i> Refresh</button><button type="button" class="um-btn um-btn-ghost" @onclick="ExportAsync" disabled="@(!_filtered.Any())"><i class="bi bi-download" aria-hidden="true"></i> Export</button><button type="button" class="um-btn um-btn-primary" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> New Entry</button></div>
     </section>
 
@@ -96,15 +100,63 @@
     @if (!string.IsNullOrWhiteSpace(_loadError)) { <div class="alert alert-danger je-load-error" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div> }
 
     <section class="je-content-layout"><div class="je-grid-wrap"><div class="je-grid-toolbar"><div><strong>Journal register</strong><span>@ActiveFilterText</span></div><div class="je-toolbar-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters"><i class="bi bi-eraser" aria-hidden="true"></i> Reset</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/finance/glaccounts")'><i class="bi bi-journals" aria-hidden="true"></i> GL Accounts</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> Add</button></div></div>
-            @if (_loading) { <div class="je-loading"><i class="bi bi-arrow-repeat je-spin" aria-hidden="true"></i><strong>Loading journal entries...</strong><span>Syncing schema, seed data, and journal entries.</span></div> }
+            @if (_loading) { <div class="je-loading"><i class="bi bi-arrow-repeat je-spin" aria-hidden="true"></i><strong>Loading journal entries...</strong><span>Loading persisted journals and posting eligibility.</span></div> }
             else if (!_filtered.Any()) { <div class="je-empty-state"><i class="bi bi-inbox" aria-hidden="true"></i><strong>No journal entries found</strong><span>Adjust filters or create a new journal entry.</span><button type="button" class="um-btn um-btn-primary" @onclick="OpenCreate">New Entry</button></div> }
-            else { <div class="je-table-scroll"><table class="je-table"><thead><tr><th>Entry</th><th>Status</th><th>Date</th><th class="je-number">Debit</th><th class="je-number">Credit</th><th class="je-number">Variance</th><th class="je-actions-col">Actions</th></tr></thead><tbody>@foreach (var item in PagedItems) { <tr class="je-table-row @(_selected?.JournalEntryId == item.JournalEntryId ? "je-table-row--selected" : null)" @onclick="() => SelectEntry(item)"><td><div class="je-entry-cell"><span class="je-entry-icon @StatusIconTone(item.StatusCode)"><i class="bi bi-journal-text" aria-hidden="true"></i></span><span><strong>@item.EntryNumber</strong><span>@Truncate(item.Description, 92)</span></span></div></td><td><span class="je-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td><td>@item.EntryDate.ToString("MMM d, yyyy")</td><td class="je-number">@Fmt(item.TotalDebit)</td><td class="je-number">@Fmt(item.TotalCredit)</td><td class="je-number"><span class="@(IsBalanced(item) ? "je-balanced" : "je-unbalanced")">@Fmt(Math.Abs(item.TotalDebit - item.TotalCredit))</span></td><td><div class="je-row-acts"><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="@(item.StatusCode == "Posted" ? "Reopen" : "Post")" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, item.StatusCode == "Posted" ? "Draft" : "Posted")'><i class="bi @(item.StatusCode == "Posted" ? "bi-arrow-counterclockwise" : "bi-check-circle")" aria-hidden="true"></i></button></div></td></tr> }</tbody></table></div><div class="je-pager"><span>Showing @PageStart-@PageEnd of @_filtered.Count</span><div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="PrevPage" disabled="@(_page == 1)">Previous</button><span>Page @_page of @TotalPages</span><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NextPage" disabled="@(_page >= TotalPages)">Next</button></div></div> }
+            else
+            {
+                <div class="je-table-scroll"><table class="je-table">
+                    <thead><tr><th>Entry</th><th>Status</th><th>Date</th><th class="je-number">Debit</th><th class="je-number">Credit</th><th class="je-number">Variance</th><th class="je-actions-col">Actions</th></tr></thead>
+                    <tbody>@foreach (var item in PagedItems)
+                    {
+                        <tr class="je-table-row @(_selected?.JournalEntryId == item.JournalEntryId ? "je-table-row--selected" : null)" @onclick="() => SelectEntry(item)">
+                            <td><div class="je-entry-cell"><span class="je-entry-icon @StatusIconTone(item.StatusCode)"><i class="bi bi-journal-text" aria-hidden="true"></i></span><span><strong>@item.EntryNumber</strong><span>@Truncate(item.Description, 92)</span></span></div></td>
+                            <td><span class="je-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td>
+                            <td>@item.EntryDate.ToString("MMM d, yyyy")</td><td class="je-number">@Fmt(item.TotalDebit)</td><td class="je-number">@Fmt(item.TotalCredit)</td>
+                            <td class="je-number"><span class="@(IsBalanced(item) ? "je-balanced" : "je-unbalanced")">@Fmt(Math.Abs(item.TotalDebit - item.TotalCredit))</span></td>
+                            <td><div class="je-row-acts">
+                                <button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit manual draft" disabled="@(!item.CanEdit || _busy)" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+                                <button type="button" class="um-btn um-btn-ghost um-btn-xs" title="@(item.CanPost ? "Post balanced journal" : "Posting requires a manual draft with balanced GL lines")" disabled="@(!item.CanPost || _busy)" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Posted")'><i class="bi bi-check-circle" aria-hidden="true"></i></button>
+                            </div></td>
+                        </tr>
+                    }</tbody>
+                </table></div>
+                <div class="je-pager"><span>Showing @PageStart-@PageEnd of @_filtered.Count</span><div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="PrevPage" disabled="@(_page == 1)">Previous</button><span>Page @_page of @TotalPages</span><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NextPage" disabled="@(_page >= TotalPages)">Next</button></div></div>
+            }
         </div>
-        <aside class="je-detail-panel" aria-label="Selected journal entry detail">@if (_selected is null) { <div class="je-detail-empty"><i class="bi bi-cursor" aria-hidden="true"></i><strong>Select an entry</strong><span>Choose a row to inspect balance, posting status, and workflow actions.</span></div> } else { <div class="je-detail-head"><div><span class="je-detail-eyebrow"><i class="bi bi-journal-text" aria-hidden="true"></i> Journal entry</span><h2>@_selected.EntryNumber</h2><div class="je-detail-meta"><span>@_selected.EntryDate.ToString("MMM d, yyyy")</span><span class="je-status-chip @StatusCss(_selected.StatusCode)">@_selected.StatusCode</span></div></div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button></div><div class="je-detail-body"><div class="je-detail-summary"><div class="je-meta-row"><span class="je-meta-lbl">Debit</span><span class="je-meta-val">@Fmt(_selected.TotalDebit)</span></div><div class="je-meta-row"><span class="je-meta-lbl">Credit</span><span class="je-meta-val">@Fmt(_selected.TotalCredit)</span></div><div class="je-meta-row"><span class="je-meta-lbl">Variance</span><span class="je-meta-val @(IsBalanced(_selected) ? "je-balanced" : "je-unbalanced")">@Fmt(Math.Abs(_selected.TotalDebit - _selected.TotalCredit))</span></div><div class="je-meta-row"><span class="je-meta-lbl">Created</span><span class="je-meta-val">@_selected.CreatedDateUtc.ToLocalTime().ToString("MMM d, yyyy")</span></div></div><div class="je-note-card"><span><i class="bi bi-journal-text" aria-hidden="true"></i> Entry description</span><p>@_selected.Description</p></div><div class="je-detail-actions"><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => ConfirmStatusUpdate(_selected, _selected.StatusCode == "Posted" ? "Draft" : "Posted")'><i class="bi @(_selected.StatusCode == "Posted" ? "bi-arrow-counterclockwise" : "bi-check-circle")" aria-hidden="true"></i> @(_selected.StatusCode == "Posted" ? "Reopen" : "Post")</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/finance/glaccounts")'><i class="bi bi-journals" aria-hidden="true"></i> GL Accounts</button></div></div> }</aside>
+        <aside class="je-detail-panel" aria-label="Selected journal entry detail">
+            @if (_selected is null)
+            {
+                <div class="je-detail-empty"><i class="bi bi-cursor" aria-hidden="true"></i><strong>Select an entry</strong><span>Choose a row to inspect balance, posting status, and workflow actions.</span></div>
+            }
+            else
+            {
+                <div class="je-detail-head"><div><span class="je-detail-eyebrow"><i class="bi bi-journal-text" aria-hidden="true"></i> Journal entry</span><h2>@_selected.EntryNumber</h2><div class="je-detail-meta"><span>@_selected.EntryDate.ToString("MMM d, yyyy")</span><span class="je-status-chip @StatusCss(_selected.StatusCode)">@_selected.StatusCode</span></div></div><button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@(!_selected.CanEdit || _busy)" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button></div>
+                <div class="je-detail-body">
+                    <div class="je-detail-summary"><div class="je-meta-row"><span class="je-meta-lbl">Debit</span><span class="je-meta-val">@Fmt(_selected.TotalDebit)</span></div><div class="je-meta-row"><span class="je-meta-lbl">Credit</span><span class="je-meta-val">@Fmt(_selected.TotalCredit)</span></div><div class="je-meta-row"><span class="je-meta-lbl">Variance</span><span class="je-meta-val @(IsBalanced(_selected) ? "je-balanced" : "je-unbalanced")">@Fmt(Math.Abs(_selected.TotalDebit - _selected.TotalCredit))</span></div><div class="je-meta-row"><span class="je-meta-lbl">Created</span><span class="je-meta-val">@_selected.CreatedDateUtc.InZone(Temporal.Zone).ToString("MMM d, yyyy")</span></div></div>
+                    <div class="je-note-card"><span><i class="bi bi-journal-text" aria-hidden="true"></i> Entry description</span><p>@_selected.Description</p></div>
+                    @if (!_selected.CanEdit)
+                    {
+                        <div class="je-note-card"><p>Posted and source-generated journals are read-only. Corrections must use a reversal through the originating finance workflow.</p></div>
+                    }
+                    else if (!_selected.CanPost)
+                    {
+                        <div class="je-note-card"><p>Add valid, balanced GL lines through the finance workflow before posting this draft. Header totals alone do not post to the ledger.</p></div>
+                    }
+                    <div class="je-detail-actions">
+                        <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@(!_selected.CanReverse || _busy)" @onclick="() => ConfirmReversal(_selected)"><i class="bi bi-arrow-counterclockwise"></i> Reverse</button>
+                        <button type="button" class="um-btn um-btn-primary um-btn-sm" disabled="@(!_selected.CanEdit || _busy)" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button>
+                        <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@(!_selected.CanPost || _busy)" @onclick='() => ConfirmStatusUpdate(_selected, "Posted")'><i class="bi bi-check-circle" aria-hidden="true"></i> Post</button>
+                        <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/finance/glaccounts")'><i class="bi bi-journals" aria-hidden="true"></i> GL Accounts</button>
+                    </div>
+                </div>
+            }
+        </aside>
     </section>
 </div>
 
 @code {
+    [SupplyParameterFromQuery(Name = "id")] public Guid? LinkedJournalId { get; set; }
+    [SupplyParameterFromQuery(Name = "searchTerm")] public string? LinkedSearchTerm { get; set; }
     private const int PageSize = 12;
     private Guid _tenantId;
     private Guid _tenantAdminUserId;
@@ -153,13 +205,14 @@
     private async Task LoadAsync()
     {
         _loading = true; _loadError = null;
-        try { var result = await Api.SearchJournalEntriesAsync(_tenantId, string.Empty); _items = result?.Items.OrderByDescending(x => x.EntryDate).ThenByDescending(x => x.CreatedDateUtc).ToList() ?? []; ApplyFilters(resetPage: true); EnsureSelectedStillVisible(); }
+        try { var result = await Api.SearchJournalEntriesAsync(_tenantId, LinkedSearchTerm); _items = result?.Items.OrderByDescending(x => x.EntryDate).ThenByDescending(x => x.CreatedDateUtc).ToList() ?? []; _selected = _items.FirstOrDefault(x => x.JournalEntryId == LinkedJournalId) ?? _selected; ApplyFilters(resetPage: true); EnsureSelectedStillVisible(); }
         catch (Exception ex) { _loadError = $"Journal entries failed to load: {ex.Message}"; ShowToast(_loadError, "danger"); _items = []; _filtered = []; }
         finally { _loading = false; }
     }
     private void ApplyFilters(bool resetPage)
     {
         IEnumerable<JournalEntryDto> query = _items;
+        if (LinkedJournalId.HasValue) query = query.Where(x => x.JournalEntryId == LinkedJournalId);
         if (!string.IsNullOrWhiteSpace(_searchTerm)) { var term = _searchTerm.Trim(); query = query.Where(x => Contains(x.EntryNumber, term) || Contains(x.Description, term) || Contains(x.StatusCode, term)); }
         if (!string.IsNullOrWhiteSpace(_statusFilter)) query = query.Where(x => x.StatusCode == _statusFilter);
         query = _kpiFilter switch { "posted" => query.Where(x => x.StatusCode == "Posted"), "draft" => query.Where(x => x.StatusCode == "Draft"), "balanced" => query.Where(IsBalanced), _ => query };
@@ -169,7 +222,7 @@
     private void ResetFilters() { _searchTerm = string.Empty; _statusFilter = string.Empty; _kpiFilter = "all"; ApplyFilters(resetPage: true); ShowToast("Journal entry filters reset.", "info"); }
     private void SelectEntry(JournalEntryDto item) => _selected = item;
     private void OpenCreate() { _editingId = Guid.Empty; _formError = null; _form = new JournalEntryForm { EntryNumber = $"JE-{DateTime.UtcNow:yyyyMMddHHmm}" }; _showForm = true; }
-    private void OpenEdit(JournalEntryDto entry) { _editingId = entry.JournalEntryId; _formError = null; _form = new JournalEntryForm { EntryNumber = entry.EntryNumber, EntryDate = entry.EntryDate.ToDateTime(TimeOnly.MinValue), Description = entry.Description, TotalDebit = entry.TotalDebit, TotalCredit = entry.TotalCredit, StatusCode = entry.StatusCode }; _showForm = true; }
+    private void OpenEdit(JournalEntryDto entry) { if (!entry.CanEdit) { ShowToast("Posted and source-generated entries are read-only; corrections require a reversal through the source workflow.", "warning"); return; } _editingId = entry.JournalEntryId; _formError = null; _form = new JournalEntryForm { EntryNumber = entry.EntryNumber, EntryDate = entry.EntryDate.ToDateTime(TimeOnly.MinValue), Description = entry.Description, TotalDebit = entry.TotalDebit, TotalCredit = entry.TotalCredit, StatusCode = entry.StatusCode }; _showForm = true; }
     private void CloseForm() { if (_busy) return; _showForm = false; }
     private async Task SaveAsync()
     {
@@ -184,11 +237,31 @@
         catch (Exception ex) { _formError = $"Save failed: {ex.Message}"; ShowToast(_formError, "danger"); }
         finally { _busy = false; }
     }
-    private void ConfirmStatusUpdate(JournalEntryDto item, string status) { _statusTarget = item; _pendingStatus = status; _showStatusConfirm = true; }
+    private void ConfirmStatusUpdate(JournalEntryDto item, string status) { if (!item.CanPost || status != "Posted") { ShowToast("Only a manual draft with valid, balanced persisted GL lines can be posted. Posted entries cannot be reopened.", "warning"); return; } _statusTarget = item; _pendingStatus = "Posted"; _showStatusConfirm = true; }
     private void CancelStatusUpdate() { if (_busy) return; _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; }
+    private DateTime _reversalDate = DateTime.UtcNow.Date;
+    private string _reversalReason = string.Empty;
+    private void ConfirmReversal(JournalEntryDto item)
+    {
+        if (!item.CanReverse) return;
+        _statusTarget = item; _pendingStatus = "Reverse"; _reversalReason = string.Empty;
+        _reversalDate = item.EntryDate.ToDateTime(TimeOnly.MinValue); _showStatusConfirm = true;
+    }
     private async Task ExecuteStatusUpdateAsync()
     {
         if (_statusTarget is null || string.IsNullOrWhiteSpace(_pendingStatus)) return;
+        if (_pendingStatus == "Reverse")
+        {
+            _busy = true;
+            try
+            {
+                var id = await Api.ReverseJournalEntryAsync(_statusTarget.JournalEntryId, new ReverseJournalEntryRequest { TenantId = _tenantId, ReversalDate = DateOnly.FromDateTime(_reversalDate), Reason = _reversalReason });
+                _showStatusConfirm = false; await LoadAsync(); ShowToast($"Linked reversal created: {id}", "success");
+            }
+            catch (Exception ex) { ShowToast($"Reversal failed: {ex.Message}", "danger"); }
+            finally { _busy = false; }
+            return;
+        }
         _busy = true;
         try { await Api.UpdateJournalEntryAsync(_statusTarget.JournalEntryId, new UpdateJournalEntryRequest { TenantId = _tenantId, JournalEntryId = _statusTarget.JournalEntryId, EntryNumber = _statusTarget.EntryNumber, EntryDate = _statusTarget.EntryDate, Description = _statusTarget.Description, TotalDebit = _statusTarget.TotalDebit, TotalCredit = _statusTarget.TotalCredit, StatusCode = _pendingStatus, ModifiedByUserId = _tenantAdminUserId }); ShowToast($"Journal entry marked {_pendingStatus.ToLowerInvariant()}.", "success"); _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; await LoadAsync(); }
         catch (Exception ex) { ShowToast($"Update failed: {ex.Message}", "danger"); }

@@ -35,6 +35,13 @@ public sealed partial class ApiClient
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task UpdatePolicyLifecycleEvidenceAsync(Guid policyTransactionId, UpdatePolicyLifecycleEvidenceRequest request, CancellationToken cancellationToken = default)
+    {
+        using var response = await _httpClient.PutAsJsonAsync($"api/policy-lifecycle/transactions/{policyTransactionId}/evidence", request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(await response.Content.ReadAsStringAsync(cancellationToken));
+    }
+
     public async Task<PolicyServicingActionResultDto> CreatePolicyServicingActivityAsync(CreatePolicyServicingActivityRequest request, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PostAsJsonAsync($"api/policy-lifecycle/policies/{request.PolicyId}/activities", request, cancellationToken);

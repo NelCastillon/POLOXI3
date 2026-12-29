@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Microsoft.AspNetCore.Authorization.Authorize(Policy = "PlatformAdmin")]
 [Route("api/deployment-stamps")]
 public sealed class DeploymentStampsController : ControllerBase
 {

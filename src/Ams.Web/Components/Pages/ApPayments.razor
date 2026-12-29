@@ -55,13 +55,13 @@
                 <div class="um-modal-body">
                     <div class="app-modal-intro"><span><i class="bi bi-shield-check" aria-hidden="true"></i> AP payment workflow</span><p>Schedule vendor disbursements, connect payments to invoices, and track payment status.</p></div>
                     <div class="um-form-grid">
-                        <div class="um-field"><label>Vendor <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.VendorId" class="form-select"><option value="@Guid.Empty">Select vendor...</option>@foreach (var vendor in _vendors) { <option value="@vendor.VendorId">@vendor.VendorName</option> }</InputSelect></div>
-                        <div class="um-field"><label>AP Invoice</label><InputSelect @bind-Value="_form.ApInvoiceId" class="form-select"><option value="">None</option>@foreach (var invoice in _invoices) { <option value="@invoice.ApInvoiceId">@invoice.InvoiceNumber - @VendorName(invoice.VendorId) - @Fmt(Balance(invoice)) due</option> }</InputSelect></div>
-                        <div class="um-field"><label>Payment Date <span class="text-danger">*</span></label><InputDate @bind-Value="_form.PaymentDate" class="form-control" /></div>
-                        <div class="um-field"><label>Amount <span class="text-danger">*</span></label><InputNumber @bind-Value="_form.Amount" class="form-control" /></div>
-            <div class="um-field"><label>Payment Method <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.PaymentMethodCode" class="form-select">@foreach (var method in PaymentMethodOptions) { <option value="@method">@method</option> }</InputSelect></div>
-            <div class="um-field"><label>Status <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.StatusCode" class="form-select">@foreach (var status in StatusOptions) { <option value="@status">@status</option> }</InputSelect></div>
-                        <div class="um-field"><label>Reference #</label><InputText @bind-Value="_form.ReferenceNumber" class="form-control" /></div>
+                        <div class="um-field"><label>Vendor <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.VendorId" @bind-Value:after="OnVendorChanged" disabled="@FinancialDetailsLocked" class="form-select"><option value="@Guid.Empty">Select vendor...</option>@foreach (var vendor in _vendors) { <option value="@vendor.VendorId">@vendor.VendorName</option> }</InputSelect></div>
+                        <div class="um-field"><label>AP Invoice</label><InputSelect @bind-Value="_form.ApInvoiceId" disabled="@FinancialDetailsLocked" class="form-select"><option value="">None</option>@foreach (var invoice in _invoices.Where(x => x.VendorId == _form.VendorId && (x.StatusCode != "Void" || x.ApInvoiceId == _form.ApInvoiceId))) { <option value="@invoice.ApInvoiceId">@invoice.InvoiceNumber - @VendorName(invoice.VendorId) - @Fmt(Balance(invoice)) due</option> }</InputSelect></div>
+                        <div class="um-field"><label>Payment Date <span class="text-danger">*</span></label><InputDate @bind-Value="_form.PaymentDate" disabled="@FinancialDetailsLocked" class="form-control" /></div>
+                        <div class="um-field"><label>Amount <span class="text-danger">*</span></label><InputNumber @bind-Value="_form.Amount" disabled="@FinancialDetailsLocked" class="form-control" /></div>
+                        <div class="um-field"><label>Payment Method <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.PaymentMethodCode" disabled="@FinancialDetailsLocked" class="form-select">@foreach (var method in PaymentMethodOptions) { <option value="@method">@method</option> }</InputSelect></div>
+                        <div class="um-field"><label>Status</label><input value="@_form.StatusCode" readonly class="form-control" /><small>Use the confirmed Process or Void action from the register. Processing records a disbursement; it does not confirm bank settlement or post to GL.</small></div>
+                        <div class="um-field"><label>Reference #</label><InputText @bind-Value="_form.ReferenceNumber" disabled="@FinancialDetailsLocked" class="form-control" /></div>
                         <div class="um-field um-field--full"><label>Notes</label><InputTextArea @bind-Value="_form.Notes" class="form-control" rows="3" /></div>
                         @if (!string.IsNullOrWhiteSpace(_formError))
                         {
@@ -84,7 +84,7 @@
             <div class="app-lob-icon"><i class="bi bi-credit-card-2-front" aria-hidden="true"></i></div>
             <div class="app-header-info">
                 <div class="app-title-row"><h1 class="app-page-title">AP Payments</h1><span class="app-status-pill"><i class="bi bi-database-check" aria-hidden="true"></i> Live payment data</span><span class="app-status-pill"><i class="bi bi-shield-lock" aria-hidden="true"></i> Tenant scoped</span></div>
-                <div class="app-sub-row"><span>Track vendor disbursements, payment references, methods, and processing status.</span><span class="app-sub-chip"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Seed sync enabled</span><span class="app-sub-chip"><i class="bi bi-check2-circle" aria-hidden="true"></i> @_filtered.Count active matches</span></div>
+                <div class="app-sub-row"><span>Track vendor disbursements, payment references, methods, and processing status.</span><span class="app-sub-chip"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Persisted records only</span><span class="app-sub-chip"><i class="bi bi-check2-circle" aria-hidden="true"></i> @_filtered.Count active matches</span></div>
             </div>
         </div>
         <div class="app-header-actions">
@@ -110,7 +110,7 @@
         <button type="button" class="app-workflow-card app-wf-invoice" @onclick='() => Nav.NavigateTo("/finance/ap-invoices")'><span class="app-workflow-icon"><i class="bi bi-receipt" aria-hidden="true"></i></span><span class="app-workflow-content"><strong>2</strong><span>Invoice</span><small>Review payable.</small></span></button>
         <button type="button" class="app-workflow-card app-wf-payment" @onclick="OpenCreate"><span class="app-workflow-icon"><i class="bi bi-credit-card" aria-hidden="true"></i></span><span class="app-workflow-content"><strong>3</strong><span>Payment</span><small>Create disbursement.</small></span></button>
         <button type="button" class="app-workflow-card app-wf-process" @onclick='() => SetKpiFilter("pending")'><span class="app-workflow-icon"><i class="bi bi-check2-square" aria-hidden="true"></i></span><span class="app-workflow-content"><strong>4</strong><span>Process</span><small>Clear pending.</small></span></button>
-        <button type="button" class="app-workflow-card app-wf-ledger" @onclick='() => Nav.NavigateTo("/finance/journalentries")'><span class="app-workflow-icon"><i class="bi bi-journal-text" aria-hidden="true"></i></span><span class="app-workflow-content"><strong>5</strong><span>Post</span><small>Update ledger.</small></span></button>
+        <button type="button" class="app-workflow-card app-wf-ledger" @onclick='() => Nav.NavigateTo("/finance/journalentries")'><span class="app-workflow-icon"><i class="bi bi-journal-text" aria-hidden="true"></i></span><span class="app-workflow-content"><strong>5</strong><span>Ledger</span><small>Review journals separately.</small></span></button>
     </section>
 
     <section class="app-enterprise-search" aria-label="AP payment filters">
@@ -133,7 +133,7 @@
             <div class="app-grid-toolbar"><div><strong>AP payment register</strong><span>@ActiveFilterText</span></div><div class="app-toolbar-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters"><i class="bi bi-eraser" aria-hidden="true"></i> Reset</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/finance/ap-invoices")'><i class="bi bi-receipt" aria-hidden="true"></i> Invoices</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> Add</button></div></div>
             @if (_loading)
             {
-                <div class="app-loading"><i class="bi bi-arrow-repeat app-spin" aria-hidden="true"></i><strong>Loading AP payments...</strong><span>Syncing schema, seed data, vendors, invoices, and payment entries.</span></div>
+                <div class="app-loading"><i class="bi bi-arrow-repeat app-spin" aria-hidden="true"></i><strong>Loading AP payments...</strong><span>Retrieving persisted vendors, invoices, and payment entries.</span></div>
             }
             else if (!_filtered.Any())
             {
@@ -141,7 +141,7 @@
             }
             else
             {
-                <div class="app-table-scroll"><table class="app-table"><thead><tr><th>Payment</th><th>Vendor</th><th>Invoice</th><th>Method</th><th class="app-number">Amount</th><th>Status</th><th class="app-actions-col">Actions</th></tr></thead><tbody>@foreach (var item in PagedItems) { <tr class="app-table-row @(_selected?.ApPaymentId == item.ApPaymentId ? "app-table-row--selected" : null)" @onclick="() => SelectPayment(item)"><td><div class="app-entry-cell"><span class="app-entry-icon @StatusIconTone(item.StatusCode)"><i class="bi bi-credit-card" aria-hidden="true"></i></span><span><strong>@PaymentReference(item)</strong><span>@item.PaymentDate.ToString("MMM d, yyyy") - @item.CreatedDateUtc.ToLocalTime().ToString("MMM d")</span></span></div></td><td>@VendorName(item.VendorId)</td><td>@InvoiceNumber(item.ApInvoiceId)</td><td><span class="app-method-chip @MethodCss(item.PaymentMethodCode)">@item.PaymentMethodCode</span></td><td class="app-number">@Fmt(item.Amount)</td><td><span class="app-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td><td><div class="app-row-acts"><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Process" disabled="@(item.StatusCode == "Processed")" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Processed")'><i class="bi bi-check-circle" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Void" disabled="@(item.StatusCode == "Void")" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Void")'><i class="bi bi-slash-circle" aria-hidden="true"></i></button></div></td></tr> }</tbody></table></div>
+                <div class="app-table-scroll"><table class="app-table"><thead><tr><th>Payment</th><th>Vendor</th><th>Invoice</th><th>Method</th><th class="app-number">Amount</th><th>Status</th><th class="app-actions-col">Actions</th></tr></thead><tbody>@foreach (var item in PagedItems) { <tr class="app-table-row @(_selected?.ApPaymentId == item.ApPaymentId ? "app-table-row--selected" : null)" @onclick="() => SelectPayment(item)"><td><div class="app-entry-cell"><span class="app-entry-icon @StatusIconTone(item.StatusCode)"><i class="bi bi-credit-card" aria-hidden="true"></i></span><span><strong>@PaymentReference(item)</strong><span>@item.PaymentDate.ToString("MMM d, yyyy") - @item.CreatedDateUtc.InZone(Temporal.Zone).ToString("MMM d")</span></span></div></td><td>@VendorName(item.VendorId)</td><td>@InvoiceNumber(item.ApInvoiceId)</td><td><span class="app-method-chip @MethodCss(item.PaymentMethodCode)">@item.PaymentMethodCode</span></td><td class="app-number">@Fmt(item.Amount)</td><td><span class="app-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td><td><div class="app-row-acts"><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Process" disabled="@(item.StatusCode != "Pending")" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Processed")'><i class="bi bi-check-circle" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Void" disabled="@(item.StatusCode == "Void")" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Void")'><i class="bi bi-slash-circle" aria-hidden="true"></i></button></div></td></tr> }</tbody></table></div>
                 <div class="app-pager"><span>Showing @PageStart-@PageEnd of @_filtered.Count</span><div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="PrevPage" disabled="@(_page == 1)">Previous</button><span>Page @_page of @TotalPages</span><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NextPage" disabled="@(_page >= TotalPages)">Next</button></div></div>
             }
         </div>
@@ -310,7 +310,17 @@
         }
     }
 
-    private void ConfirmStatusUpdate(ApPaymentDto item, string status) { _statusTarget = item; _pendingStatus = status; _showStatusConfirm = true; }
+    private bool FinancialDetailsLocked => _editingId != Guid.Empty && _items.Any(x => x.ApPaymentId == _editingId && x.StatusCode != "Pending");
+    private void OnVendorChanged() => _form.ApInvoiceId = null;
+    private void ConfirmStatusUpdate(ApPaymentDto item, string status)
+    {
+        if (item.StatusCode == "Void" || (status == "Processed" && item.StatusCode != "Pending"))
+        {
+            ShowToast("This payment is not eligible for that transition.", "warning");
+            return;
+        }
+        _statusTarget = item; _pendingStatus = status; _showStatusConfirm = true;
+    }
     private void CancelStatusUpdate() { if (_busy) return; _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; }
     private async Task ExecuteStatusUpdateAsync()
     {

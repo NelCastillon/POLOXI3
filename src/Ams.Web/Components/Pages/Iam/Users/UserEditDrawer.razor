@@ -1,205 +1,217 @@
 @*
-    UserEditDrawer ? reusable right-side drawer for creating or editing an IAM user.
-    Create mode:  <UserEditDrawer @bind-Visible="_show" OnSaved="ReloadAsync" />
-    Edit mode:    <UserEditDrawer @bind-Visible="_show" UserId="_userId" OnSaved="ReloadAsync" />
+    UserManagementPopup ? premium popup for creating or editing an IAM user.
+    Create mode:  <UserManagementPopup @bind-Visible="_show" OnSaved="ReloadAsync" />
+    Edit mode:    <UserManagementPopup @bind-Visible="_show" UserId="_userId" OnSaved="ReloadAsync" />
 *@
+@using System.ComponentModel.DataAnnotations
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
 
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="4000" NewestOnTop="true" />
 
-<AppCrudDrawer @bind-Visible="_open"
-               Title="@DrawerTitle"
-               Icon="@DrawerIcon"
-               Width="580px"
-               IsBusy="_busy"
-               OnClose="HandleCloseAsync">
+<UserManagementPopup Visible="Visible" VisibleChanged="OnVisibilityChanged"
+                     Title="@DrawerTitle"
+                     Icon="@DrawerIcon"
+                     Width="860px"
+                     IsBusy="@(_busy || _loading)">
     <Content>
-        @if (_loading)
-        {
-            <div class="ued-loading">
-                <span class="um-spin" aria-hidden="true"></span>
-                <span>Loading user?</span>
-            </div>
-        }
-        else
-        {
-            @if (!string.IsNullOrEmpty(_errorMsg))
+        <EditForm id="user-management-editor" Model="_form" OnValidSubmit="ExecuteSaveAsync" FormName="user-management-editor">
+            <DataAnnotationsValidator />
+
+            @if (_loading)
             {
-                <div class="ued-error">
-                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                    @_errorMsg
+                <div class="ued-loading">
+                    <span class="um-spin" aria-hidden="true"></span>
+                    <span>Loading user?</span>
                 </div>
             }
+            else
+            {
+                @if (!string.IsNullOrEmpty(_errorMsg))
+                {
+                    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">
+                        <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                        @_errorMsg
+                    </div>
+                }
 
-            <!-- Account -->
-            <div class="ued-section">
-                <h4 class="ued-section-title">Account</h4>
-                <div class="ued-grid">
-                    <div class="ued-field">
-                        <label class="ued-label">User Number</label>
-                        @if (IsCreate)
-                        {
-                            <AppTextBox @bind-Value="_form.UserNumber" Placeholder="Auto-assigned if blank" />
-                        }
-                        else
-                        {
-                            <span class="ued-readonly">@(_form.UserNumber ?? "?")</span>
-                        }
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Status</label>
-                        @if (IsCreate)
-                        {
-                            <AppSelect TValue="string" TItem="LabelValue"
-                                            DataSource="_statusOptions"
-                                            @bind-Value="_form.StatusCode">
-                                
-                            </AppSelect>
-                        }
-                        else
-                        {
-                            <span class="ued-readonly">@_form.StatusCode</span>
-                        }
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Username <span class="req">*</span></label>
-                        @if (IsCreate)
-                        {
-                            <AppTextBox @bind-Value="_form.UserName" Placeholder="e.g. jsmith" />
-                        }
-                        else
-                        {
-                            <span class="ued-readonly">@_form.UserName</span>
-                        }
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Email <span class="req">*</span></label>
-                        @if (IsCreate)
-                        {
-                            <AppTextBox @bind-Value="_form.Email" Placeholder="user@example.com" />
-                        }
-                        else
-                        {
-                            <span class="ued-readonly">@_form.Email</span>
-                        }
-                    </div>
-                </div>
-            </div>
-
-            <!-- Identity -->
-            <div class="ued-section">
-                <h4 class="ued-section-title">Identity</h4>
-                <div class="ued-grid">
-                    <div class="ued-field">
-                        <label class="ued-label">First Name <span class="req">*</span></label>
-                        <AppTextBox @bind-Value="_form.FirstName" Placeholder="First name" />
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Last Name <span class="req">*</span></label>
-                        <AppTextBox @bind-Value="_form.LastName" Placeholder="Last name" />
-                    </div>
-                    <div class="ued-field ued-field--full">
-                        <label class="ued-label">Display Name</label>
-                        <AppTextBox @bind-Value="_form.DisplayName" Placeholder="Optional preferred name" />
-                    </div>
-                </div>
-            </div>
-
-            <!-- Organisation -->
-            <div class="ued-section">
-                <h4 class="ued-section-title">Organisation</h4>
-                <div class="ued-grid">
-                    @if (IsCreate)
-                    {
+                <!-- Account -->
+                <div class="ued-section">
+                    <h4 class="ued-section-title">Account</h4>
+                    <div class="ued-grid">
                         <div class="ued-field">
-                            <label class="ued-label">User Type</label>
-                            <AppSelect TValue="string" TItem="LabelValue"
-                                            DataSource="_userTypeOptions"
-                                            @bind-Value="_form.UserTypeCode">
-                                
-                            </AppSelect>
+                            <label class="ued-label">User Number</label>
+                            @if (IsCreate)
+                            {
+                                <span class="ued-readonly">Not stored in the user profile</span>
+                            }
+                            else
+                            {
+                                <span class="ued-readonly">@(_form.UserNumber ?? "?")</span>
+                            }
                         </div>
-                    }
-                    <div class="ued-field">
-                        <label class="ued-label">Department</label>
-                        <AppSelect TValue="Guid?" TItem="DepartmentDto"
-                                        DataSource="_departments"
-                                        Value="_form.DepartmentId"
-                                        ValueChanged="OnDepartmentChangedAsync"
-                                        Placeholder="Select department?"
-                                        ShowClearButton="true">
-                            
-                        </AppSelect>
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Branch</label>
-                        <AppSelect TValue="string" TItem="BranchDto"
-                                        DataSource="_branches"
-                                        ShowClearButton="true"
-                                        Value="_form.BranchCode"
-                                        ValueChanged="@((string v) => _form.BranchCode = v)">
-                            
-                        </AppSelect>
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Region</label>
-                        <AppTextBox @bind-Value="_form.Region" Placeholder="e.g. APAC, EMEA" />
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Job Title</label>
-                        <AppSelect TValue="Guid?" TItem="JobTitleDto"
-                                        DataSource="_jobTitles"
-                                        @bind-Value="_form.JobTitleId"
-                                        Placeholder="Select job title?"
-                                        ShowClearButton="true">
-                        </AppSelect>
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Phone</label>
-                        <AppTextBox @bind-Value="_form.PhoneNumber" Placeholder="(555) 123-4567" Type="InputType.Tel" />
-                        <small class="text-muted">Use enterprise phone format: (555) 123-4567 or +1 555 123 4567 x123.</small>
+                        <div class="ued-field">
+                            <label class="ued-label">Status</label>
+                            <span class="ued-readonly">@_form.StatusCode</span>
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Username <span class="req">*</span></label>
+                            @if (IsCreate)
+                            {
+                                <InputText @bind-Value="_form.UserName" class="form-control" placeholder="e.g. jsmith" />
+                            }
+                            else
+                            {
+                                <span class="ued-readonly">@_form.UserName</span>
+                            }
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Email <span class="req">*</span></label>
+                            @if (IsCreate)
+                            {
+                                <InputText @bind-Value="_form.Email" class="form-control" placeholder="user@example.com" />
+                            }
+                            else
+                            {
+                                <span class="ued-readonly">@_form.Email</span>
+                            }
+                        </div>
                     </div>
                 </div>
-            </div>
 
-            <!-- Settings -->
-            <div class="ued-section">
-                <h4 class="ued-section-title">Settings</h4>
-                <div class="ued-grid">
-                    <div class="ued-field">
-                        <label class="ued-label">Time Zone</label>
-                        <AppTextBox @bind-Value="_form.TimeZoneCode" Placeholder="e.g. America/New_York" />
-                    </div>
-                    <div class="ued-field">
-                        <label class="ued-label">Locale</label>
-                        <AppTextBox @bind-Value="_form.LocaleCode" Placeholder="e.g. en-US" />
-                    </div>
-                    <div class="ued-field ued-field--full">
-                        <label class="ued-toggle">
-                            <AppCheckBox @bind-Checked="_form.MfaRequired" />
-                            <span class="ued-toggle-text">Require MFA on next login</span>
-                        </label>
+                <!-- Identity -->
+                <div class="ued-section">
+                    <h4 class="ued-section-title">Identity</h4>
+                    <div class="ued-grid">
+                        <div class="ued-field">
+                            <label class="ued-label">First Name <span class="req">*</span></label>
+                            <InputText @bind-Value="_form.FirstName" class="form-control" placeholder="First name" />
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Last Name <span class="req">*</span></label>
+                            <InputText @bind-Value="_form.LastName" class="form-control" placeholder="Last name" />
+                        </div>
+                        <div class="ued-field ued-field--full">
+                            <label class="ued-label">Display Name</label>
+                            <InputText @bind-Value="_form.DisplayName" class="form-control" placeholder="Optional preferred name" />
+                            <ValidationMessage For="@(() => _form.DisplayName)" class="text-danger" />
+                        </div>
                     </div>
                 </div>
-            </div>
-        }
+
+                <!-- Organisation -->
+                <div class="ued-section">
+                    <h4 class="ued-section-title">Organisation</h4>
+                    <div class="ued-grid">
+                        @if (IsCreate)
+                        {
+                            <div class="ued-field">
+                                <label class="ued-label">User Type</label>
+                                <InputSelect TValue="string" @bind-Value="_form.UserTypeCode" class="form-select">
+                                    <option value="">Select user type...</option>
+                                    @if (!string.IsNullOrWhiteSpace(_form.UserTypeCode) && !_userTypeOptions.Contains(_form.UserTypeCode))
+                                    {
+                                        <option value="@_form.UserTypeCode">@_form.UserTypeCode (current setting)</option>
+                                    }
+                                    @foreach (var userType in _userTypeOptions)
+                                    {
+                                        <option value="@userType">@userType</option>
+                                    }
+                                </InputSelect>
+                            </div>
+                        }
+                        <div class="ued-field">
+                            <label class="ued-label">Department</label>
+                            <InputSelect TValue="Guid?" Value="_form.DepartmentId" ValueChanged="OnDepartmentChangedAsync" ValueExpression="() => _form.DepartmentId" class="form-select">
+                                <option value="">Select department</option>
+                                @foreach (var department in _departments)
+                                {
+                                    <option value="@department.DepartmentId">@department.DepartmentName</option>
+                                }
+                            </InputSelect>
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Branch</label>
+                            <InputSelect @bind-Value="_form.BranchCode" class="form-select">
+                                <option value="">Select branch</option>
+                                @foreach (var branch in _branches)
+                                {
+                                    <option value="@branch.BranchCode">@branch.BranchName</option>
+                                }
+                            </InputSelect>
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Region</label>
+                            <span class="ued-readonly">Not stored in the user profile</span>
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Job Title</label>
+                            <InputSelect TValue="Guid?" @bind-Value="_form.JobTitleId" class="form-select">
+                                <option value="">Select job title</option>
+                                @foreach (var title in _jobTitles)
+                                {
+                                    <option value="@title.JobTitleId">@title.JobTitleName</option>
+                                }
+                            </InputSelect>
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Phone</label>
+                            <InputText @bind-Value="_form.PhoneNumber" class="form-control" placeholder="(555) 123-4567" type="tel" />
+                            <small class="text-muted">Use enterprise phone format: (555) 123-4567 or +1 555 123 4567 x123.</small>
+                            <ValidationMessage For="@(() => _form.PhoneNumber)" class="text-danger" />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Settings -->
+                <div class="ued-section">
+                    <h4 class="ued-section-title">Settings</h4>
+                    <div class="ued-grid">
+                        <div class="ued-field">
+                            <label class="ued-label">Time Zone</label>
+                            <InputSelect class="form-select" @bind-Value="_form.TimeZoneCode">
+                                <option value="">Select timezone...</option>
+                                @if (!string.IsNullOrWhiteSpace(_form.TimeZoneCode) && !_timezones.Contains(_form.TimeZoneCode))
+                                {
+                                    <option value="@_form.TimeZoneCode">@_form.TimeZoneCode (current setting)</option>
+                                }
+                                @foreach (var timezone in _timezones)
+                                {
+                                    <option value="@timezone">@timezone</option>
+                                }
+                            </InputSelect>
+                        </div>
+                        <div class="ued-field">
+                            <label class="ued-label">Locale</label>
+                            <InputText @bind-Value="_form.LocaleCode" class="form-control" placeholder="e.g. en-US" />
+                            <ValidationMessage For="@(() => _form.LocaleCode)" class="text-danger" />
+                        </div>
+                        <div class="ued-field ued-field--full">
+                            <label class="ued-toggle">
+                                <InputCheckbox @bind-Checked="_form.MfaRequired" />
+                                <span class="ued-toggle-text">Require MFA on next login</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            }
+        </EditForm>
     </Content>
-    <Footer>
-        <button class="um-btn um-btn-ghost" @onclick="HandleCloseAsync" disabled="@_busy">Cancel</button>
+    <FooterTemplate>
+        <button class="um-btn um-btn-ghost" type="button" @onclick="HandleCloseAsync" disabled="@_busy">Cancel</button>
         @if (IsCreate)
         {
-            <button class="um-btn um-btn-ghost" @onclick="SaveAndAddAnotherAsync" disabled="@(_busy || _loading)">
+            <button class="um-btn um-btn-ghost" type="submit" form="user-management-editor" @onclick="() => _addAnother = true" disabled="@(_busy || _loading || _loadFailed)">
                 @if (_busy && _addAnother) { <span class="um-spin" aria-hidden="true"></span> }
                 Save &amp; Add Another
             </button>
         }
-        <button class="um-btn um-btn-primary" @onclick="SaveAsync" disabled="@(_busy || _loading)">
+        <button class="um-btn um-btn-primary" type="submit" form="user-management-editor" @onclick="() => _addAnother = false" disabled="@(_busy || _loading || _loadFailed)">
             @if (_busy && !_addAnother) { <span class="um-spin" aria-hidden="true"></span> }
             @(IsCreate ? "Create User" : "Save Changes")
         </button>
-    </Footer>
-</AppCrudDrawer>
+    </FooterTemplate>
+</UserManagementPopup>
 
 @code {
     Guid TenantId { get; set; }
@@ -224,6 +236,7 @@
     private bool   _prevVisible;
     private bool   _busy;
     private bool   _loading;
+    private bool   _loadFailed;
     private bool   _addAnother;
     private string _errorMsg     = string.Empty;
     private Guid?  _loadedUserId;
@@ -239,26 +252,10 @@
     private string DrawerTitle => IsCreate ? "New User" : "Edit User";
     private string DrawerIcon  => IsCreate ? "bi-person-plus" : "bi-person-gear";
 
-    // -- Static options ------------------------------------------------------------
-    private static readonly List<LabelValue> _statusOptions =
-    [
-        new("Active",   "Active"),
-        new("Inactive", "Inactive"),
-        new("Pending",  "Pending"),
-    ];
-
-    private static readonly List<LabelValue> _userTypeOptions =
-    [
-        new("Internal", "Internal"),
-        new("External", "External"),
-        new("Service",  "Service"),
-    ];
-
     // -- Lifecycle -----------------------------------------------------------------
     protected override async Task OnInitializedAsync()
     {
         await ResolveCurrentUserContextAsync();
-        await Task.WhenAll(LoadBranchesAsync(), LoadDepartmentsAsync());
     }
 
     protected override void OnParametersSet()
@@ -281,9 +278,17 @@
     // -- Data ----------------------------------------------------------------------
     private async Task LoadBranchesAsync()
     {
-        if (_branches.Count > 0) return;
-        var result = await Api.SearchBranchesAsync(_tenantId);
-        _branches = result?.Items.ToList() ?? [];
+        var branches = new List<BranchDto>();
+        for (var page = 1; ; page++)
+        {
+            var result = await Api.SearchBranchesAsync(_tenantId, pageNumber: page, pageSize: 100)
+                ?? throw new InvalidOperationException("Branch search returned no response.");
+            var rows = result.Items.Where(b => branches.All(existing => existing.BranchId != b.BranchId)).ToList();
+            branches.AddRange(rows);
+            if (branches.Count >= result.TotalCount) break;
+            if (rows.Count == 0) throw new InvalidOperationException("Branch search did not return the remaining records.");
+        }
+        _branches = branches;
     }
 
     private async Task LoadDepartmentsAsync()
@@ -296,26 +301,35 @@
             .ToList() ?? [];
     }
 
+    private IReadOnlyList<string> _userTypeOptions = Array.Empty<string>();
+    private IReadOnlyList<string> _timezones = [];
     private async Task RefreshFormAsync()
     {
         _errorMsg = string.Empty;
-
-        if (IsCreate)
-        {
-            _form = new();
-            return;
-        }
-
         _loading = true;
-        StateHasChanged();
+        _loadFailed = true;
+        _addAnother = false;
         try
         {
-            var user = await Api.GetUserByIdAsync(UserId!.Value);
-            if (user is not null) await PopulateFormAsync(user);
+            await Task.WhenAll(LoadBranchesAsync(), LoadDepartmentsAsync());
+            _userTypeOptions = await Api.GetManagedUserTypesAsync(_tenantId);
+            _timezones = await Api.GetTimeZoneOptionsAsync();
+            if (IsCreate)
+            {
+                _form = new() { UserTypeCode = _userTypeOptions.FirstOrDefault() ?? "" };
+                _jobTitles = [];
+            }
+            else
+            {
+                var user = await Api.GetUserByIdAsync(UserId!.Value);
+                if (user is null || user.TenantId != _tenantId) throw new InvalidOperationException("User was not found in the current tenant.");
+                await PopulateFormAsync(user);
+            }
+            _loadFailed = false;
         }
-        catch
+        catch (Exception ex)
         {
-            _errorMsg = "Failed to load user data.";
+            _errorMsg = $"Failed to load user data: {ex.Message}";
         }
         finally
         {
@@ -343,7 +357,7 @@
             PhoneNumber  = user.PhoneNumber,
             TimeZoneCode = user.TimeZoneCode,
             LocaleCode   = user.LocaleCode,
-            MfaRequired  = false,
+            MfaRequired  = user.MfaEnabled,
         };
         await LoadEligibleJobTitlesAsync(preserveSelection: true);
     }
@@ -362,20 +376,10 @@
     }
 
     // -- Save actions --------------------------------------------------------------
-    private async Task SaveAsync()
-    {
-        _addAnother = false;
-        await ExecuteSaveAsync();
-    }
-
-    private async Task SaveAndAddAnotherAsync()
-    {
-        _addAnother = true;
-        await ExecuteSaveAsync();
-    }
-
     private async Task ExecuteSaveAsync()
     {
+        if (_busy || _loading || _loadFailed) return;
+
         _errorMsg = string.Empty;
         if (!Validate()) return;
 
@@ -391,8 +395,8 @@
                 await Api.CreateUserAsync(new CreateUserRequest
                 {
                     TenantId     = _tenantId,
+                    CreatedByUserId = _tenantAdminUserId,
                     BranchId     = branchId,
-                    UserNumber   = _form.UserNumber,
                     UserName     = _form.UserName.Trim(),
                     Email        = _form.Email.Trim(),
                     FullName     = _form.FullName,
@@ -401,7 +405,6 @@
                     StatusCode   = _form.StatusCode,
                     PhoneNumber  = _form.PhoneNumber,
                     DepartmentId = _form.DepartmentId,
-                    Region       = _form.Region,
                     JobTitleId   = _form.JobTitleId,
                     TimeZoneCode = _form.TimeZoneCode,
                     LocaleCode   = _form.LocaleCode,
@@ -414,11 +417,13 @@
                 await Api.UpdateUserAsync(UserId!.Value, new UpdateUserRequest
                 {
                     UserId       = UserId.Value,
+                    ModifiedByUserId = _tenantAdminUserId,
+                    BranchId = _branches.FirstOrDefault(b => b.BranchCode == _form.BranchCode)?.BranchId,
+                    UpdateBranch = true,
                     FullName     = _form.FullName,
                     DisplayName  = _form.DisplayName,
                     PhoneNumber  = _form.PhoneNumber,
                     DepartmentId = _form.DepartmentId,
-                    Region       = _form.Region,
                     JobTitleId   = _form.JobTitleId,
                     TimeZoneCode = _form.TimeZoneCode,
                     LocaleCode   = _form.LocaleCode,
@@ -431,11 +436,13 @@
 
             if (_addAnother)
             {
-                _form         = new();
+                _form         = new() { UserTypeCode = _userTypeOptions.FirstOrDefault() ?? "" };
+                _jobTitles = [];
                 _loadedUserId = Guid.Empty;
             }
             else
             {
+                _busy = false;
                 await HandleCloseAsync();
             }
         }
@@ -451,30 +458,25 @@
 
     private bool Validate()
     {
-        if (string.IsNullOrWhiteSpace(_form.FirstName) || string.IsNullOrWhiteSpace(_form.LastName))
-        {
-            _errorMsg = "First name and last name are required.";
-            return false;
-        }
-        if (IsCreate && string.IsNullOrWhiteSpace(_form.UserName))
-        {
-            _errorMsg = "Username is required.";
-            return false;
-        }
-        if (IsCreate && string.IsNullOrWhiteSpace(_form.Email))
-        {
-            _errorMsg = "Email address is required.";
-            return false;
-        }
+        if (!string.IsNullOrEmpty(_form.BranchCode) && !_branches.Any(b => b.BranchCode == _form.BranchCode))
+        { _errorMsg = "Select an available branch."; return false; }
+        if (_form.JobTitleId.HasValue && !_jobTitles.Any(t => t.JobTitleId == _form.JobTitleId))
+        { _errorMsg = "Select a job title eligible for this department."; return false; }
         return true;
     }
 
     // -- Close ---------------------------------------------------------------------
     private async Task HandleCloseAsync()
     {
+        if (_busy) return;
         _errorMsg = string.Empty;
         _open     = false;
         await VisibleChanged.InvokeAsync(false);
+    }
+
+    private async Task OnVisibilityChanged(bool visible)
+    {
+        if (!visible) await HandleCloseAsync();
     }
 
     // -- Toast ---------------------------------------------------------------------
@@ -496,30 +498,28 @@
     {
         // Account
         public string? UserNumber   { get; set; }
-        public string  UserName     { get; set; } = string.Empty;
-        public string  Email        { get; set; } = string.Empty;
+        [Required, StringLength(100)] public string UserName { get; set; } = string.Empty;
+        [Required, EmailAddress, StringLength(254)] public string Email { get; set; } = string.Empty;
         public string  StatusCode   { get; set; } = "Active";
-        public string  UserTypeCode { get; set; } = "Internal";
+        [Required, StringLength(30)] public string UserTypeCode { get; set; } = string.Empty;
         // Identity
-        public string  FirstName   { get; set; } = string.Empty;
-        public string  LastName    { get; set; } = string.Empty;
-        public string? DisplayName { get; set; }
+        [Required, StringLength(100)] public string FirstName { get; set; } = string.Empty;
+        [Required, StringLength(100)] public string LastName { get; set; } = string.Empty;
+        [StringLength(200)] public string? DisplayName { get; set; }
         // Organisation
         public Guid?   DepartmentId { get; set; }
-        public string? BranchCode  { get; set; }
+        [StringLength(50)] public string? BranchCode { get; set; }
         public string? Region      { get; set; }
         public Guid?   JobTitleId  { get; set; }
-        [AmsPhone]
+        [AmsPhone, StringLength(50)]
         public string? PhoneNumber { get; set; }
         // Settings
-        public string? TimeZoneCode { get; set; }
-        public string? LocaleCode   { get; set; }
+        [StringLength(100)] public string? TimeZoneCode { get; set; }
+        [StringLength(20)] public string? LocaleCode { get; set; }
         public bool    MfaRequired  { get; set; }
         // Computed
         public string FullName => (FirstName.Trim() + " " + LastName.Trim()).Trim();
     }
-
-    private sealed record LabelValue(string Value, string Label);
 
     async Task ResolveCurrentUserContextAsync()
     {

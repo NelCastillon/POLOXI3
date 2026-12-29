@@ -225,6 +225,38 @@ VALUES (@Id, @TenantId, @PaymentId, @PaymentGatewayCredentialId, @ProviderCode, 
         return id;
     }
 
+    public async Task<PaymentProcessorOperationDto> ReserveReversalAsync(Guid tenantId, Guid paymentId, Guid credentialId, decimal? amount, bool isVoid, string requestPayload, CancellationToken cancellationToken = default)
+    {
+        if (tenantId == Guid.Empty || paymentId == Guid.Empty || credentialId == Guid.Empty || (!isVoid && (amount <= 0 || amount is null)))
+            throw new InvalidOperationException("A tenant, payment, credential and positive refund amount are required.");
+        if (!isVoid && decimal.Round(amount!.Value, 2) != amount.Value)
+            throw new InvalidOperationException("Refund amount must have at most two decimal places.");
+        const string sql = """
+SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN;
+DECLARE @Original uniqueidentifier,@ProviderId nvarchar(200),@Currency nvarchar(3),@Captured decimal(18,2),@Provider nvarchar(80),@Reserved decimal(18,2),@Id uniqueidentifier=NEWID();
+IF (SELECT COUNT(*) FROM Billing.PaymentProcessorOperation WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@tenantId AND PaymentId=@paymentId AND PaymentGatewayCredentialId=@credentialId AND OperationType=N'Charge' AND StatusCode IN(N'Succeeded',N'Settled') AND ProviderOperationId IS NOT NULL AND IsDeleted=0)<>1
+    THROW 52630,N'A single successful original charge is required; reconcile ambiguous payment operations first.',1;
+SELECT @Original=PaymentProcessorOperationId,@ProviderId=ProviderOperationId,@Currency=CurrencyCode,@Captured=Amount,@Provider=ProviderCode
+FROM Billing.PaymentProcessorOperation WHERE TenantId=@tenantId AND PaymentId=@paymentId AND PaymentGatewayCredentialId=@credentialId AND OperationType=N'Charge' AND StatusCode IN(N'Succeeded',N'Settled') AND ProviderOperationId IS NOT NULL AND IsDeleted=0;
+IF NOT EXISTS(SELECT 1 FROM Billing.PaymentGatewayCredential WITH(UPDLOCK,HOLDLOCK) WHERE PaymentGatewayCredentialId=@credentialId AND TenantId=@tenantId AND ProviderCode=@Provider AND IsActive=1 AND IsDeleted=0)
+    THROW 52634,N'Original charge credential/provider does not match an active tenant credential.',1;
+IF NOT EXISTS(SELECT 1 FROM Billing.Payment WHERE TenantId=@tenantId AND PaymentId=@paymentId AND IsDeleted=0)
+    THROW 52631,N'The original charge must reference an existing payment in this tenant.',1;
+IF EXISTS(SELECT 1 FROM Billing.PaymentProcessorOperation WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@tenantId AND PaymentId=@paymentId AND OperationType=N'Void' AND IsDeleted=0)
+    THROW 52632,N'A void has already been requested; reconcile its provider outcome.',1;
+SELECT @Reserved=COALESCE(SUM(Amount),0) FROM Billing.PaymentProcessorOperation WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@tenantId AND PaymentId=@paymentId AND OperationType=N'Refund' AND IsDeleted=0
+    AND NOT (StatusCode=N'Failed' AND ISNULL(FailureCode,N'')=N'provider_confirmed_no_reversal');
+IF @Captured IS NULL OR @Captured<=0 OR NULLIF(@Currency,N'') IS NULL OR (@isVoid=1 AND @Reserved<>0) OR (@isVoid=0 AND @amount+@Reserved>@Captured)
+    THROW 52633,N'Reversal exceeds unreserved charge capacity or conflicts with prior refund requests. Reconcile failed or uncertain requests before releasing capacity.',1;
+INSERT Billing.PaymentProcessorOperation(PaymentProcessorOperationId,TenantId,PaymentId,PaymentGatewayCredentialId,ProviderCode,OperationType,StatusCode,Amount,CurrencyCode,RequestPayloadJson,RetryCount,CreatedDateUtc,CreatedByUserId,IsDeleted)
+VALUES(@Id,@tenantId,@paymentId,@credentialId,@Provider,CASE WHEN @isVoid=1 THEN N'Void' ELSE N'Refund' END,N'Pending',CASE WHEN @isVoid=1 THEN @Captured ELSE @amount END,@Currency,JSON_MODIFY(@requestPayload,'$.OriginalChargeOperationId',CONVERT(nvarchar(36),@Original)),0,SYSUTCDATETIME(),TRY_CONVERT(uniqueidentifier,JSON_VALUE(@requestPayload,'$.CreatedByUserId')),0);
+COMMIT;
+SELECT PaymentProcessorOperationId,TenantId,PaymentId,PaymentGatewayCredentialId,ProviderCode,OperationType,StatusCode,Amount,CurrencyCode,RequestPayloadJson,@ProviderId AS ProviderOperationId FROM Billing.PaymentProcessorOperation WHERE PaymentProcessorOperationId=@Id AND TenantId=@tenantId;
+""";
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        return await cn.QuerySingleAsync<PaymentProcessorOperationDto>(new CommandDefinition(sql, new { tenantId, paymentId, credentialId, amount, isVoid, requestPayload }, cancellationToken: cancellationToken));
+    }
+
     public async Task UpdateOperationAsync(PaymentProcessorOperationDto operation, CancellationToken cancellationToken = default)
     {
         await EnsureSchemaAsync(cancellationToken);
@@ -242,7 +274,7 @@ SET PaymentId = @PaymentId,
     NextRetryDateUtc = @NextRetryDateUtc,
     CompletedDateUtc = @CompletedDateUtc,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE PaymentProcessorOperationId = @PaymentProcessorOperationId AND IsDeleted = 0;";
+WHERE PaymentProcessorOperationId = @PaymentProcessorOperationId AND TenantId=@TenantId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, operation, cancellationToken: cancellationToken));
     }

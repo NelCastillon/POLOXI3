@@ -11,6 +11,7 @@
 @inject ApiClient Api
 @inject NavigationManager Nav
 @inject IJSRuntime JS
+@inject Microsoft.Extensions.Logging.ILogger<AppQuickSearch> Logger
 @implements IAsyncDisposable
 @using Ams.Application.Features.Intelligence
 
@@ -264,24 +265,35 @@
         _hasSearched = true;
         _searchError = null;
         await InvokeAsync(StateHasChanged);
+        var request = new QuickSearchRequest(Guid.Empty, Guid.Empty, normalizedQuery, 8, Guid.NewGuid().ToString("N"));
+        var fallbackFailed = false;
         try
         {
-            var request = new QuickSearchRequest(Guid.Empty, Guid.Empty, normalizedQuery, 8, Guid.NewGuid().ToString("N"));
             var fastPath = await Api.QuickSearchFastPathAsync(request, token);
             if (token.IsCancellationRequested || !string.Equals(normalizedQuery, _query.Trim(), StringComparison.OrdinalIgnoreCase)) return;
             var results = fastPath?.Search.Results ?? [];
             _usedIntelligentFallback = fastPath?.IntelligentFallbackRecommended == true;
             if (_usedIntelligentFallback)
             {
-                var fallback = await Api.QuickSearchIntelligentFallbackAsync(request, token);
-                if (token.IsCancellationRequested || !string.Equals(normalizedQuery, _query.Trim(), StringComparison.OrdinalIgnoreCase)) return;
-                results = results
-                    .Concat(fallback?.Results ?? [])
-                    .DistinctBy(result => (result.EntityTypeCode, result.EntityId))
-                    .OrderByDescending(result => result.CombinedScore)
-                    .Take(8)
-                    .ToArray();
+                try
+                {
+                    var fallback = await Api.QuickSearchIntelligentFallbackAsync(request, token);
+                    results = results
+                        .Concat(fallback?.Results ?? [])
+                        .DistinctBy(result => (result.EntityTypeCode, result.EntityId))
+                        .OrderByDescending(result => result.CombinedScore)
+                        .Take(8)
+                        .ToArray();
+                }
+                catch (Exception ex) when (IsSearchRequestFailure(ex, token))
+                {
+                    fallbackFailed = true;
+                    LogSearchFailure(ex, "intelligent-fallback", request.CorrelationId);
+                }
             }
+            if (token.IsCancellationRequested || !string.Equals(normalizedQuery, _query.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+
+            if (fallbackFailed) _usedIntelligentFallback = false;
             _recordResults = results
                 .Where(result => !string.IsNullOrWhiteSpace(result.NavigationRoute))
                 .Select(result => new SearchItem(
@@ -290,16 +302,32 @@
                     IconFor(result.EntityTypeCode),
                     $"Quick Search · {result.ModuleCode} · {result.EntityTypeCode} · {result.CombinedScore:P0}"))
                 .ToList();
-            _quickSearchCache[normalizedQuery] = new(DateTimeOffset.UtcNow.AddSeconds(45), _recordResults.ToArray(), _usedIntelligentFallback);
-            TrimQuickSearchCache();
+            if (!fallbackFailed)
+            {
+                _quickSearchCache[normalizedQuery] = new(DateTimeOffset.UtcNow.AddSeconds(45), _recordResults.ToArray(), _usedIntelligentFallback);
+                TrimQuickSearchCache();
+            }
+            else if (_recordResults.Count == 0)
+            {
+                _searchError = "No fast results. Extended search is temporarily unavailable.";
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
+            return;
         }
-        catch (HttpRequestException)
+        catch (Exception ex) when (IsSearchRequestFailure(ex, token))
         {
+            LogSearchFailure(ex, "fast", request.CorrelationId);
+            if (token.IsCancellationRequested || !string.Equals(normalizedQuery, _query.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+
             _recordResults = [];
-            _searchError = "Search is temporarily unavailable.";
+            _searchError = (ex as HttpRequestException)?.StatusCode switch
+            {
+                System.Net.HttpStatusCode.Unauthorized => "Sign in again to search records.",
+                System.Net.HttpStatusCode.Forbidden => "You don’t have permission to search records.",
+                _ => "Search is temporarily unavailable. Try again shortly."
+            };
         }
         finally
         {
@@ -310,6 +338,14 @@
             }
         }
     }
+
+    private static bool IsSearchRequestFailure(Exception ex, CancellationToken token)
+        => ex is HttpRequestException or System.Text.Json.JsonException
+            || (ex is OperationCanceledException && !token.IsCancellationRequested);
+
+    private void LogSearchFailure(Exception ex, string phase, string correlationId)
+        => Logger.LogWarning("Quick Search {Phase} failed. HTTP status: {StatusCode}. Error type: {ErrorType}. Correlation ID: {CorrelationId}",
+            phase, (int?)(ex as HttpRequestException)?.StatusCode, ex.GetType().Name, correlationId);
 
     private void TrimQuickSearchCache()
     {

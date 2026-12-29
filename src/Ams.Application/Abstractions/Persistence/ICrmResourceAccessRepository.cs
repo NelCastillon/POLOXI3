@@ -38,7 +38,13 @@ public enum CrmResourceKind
     PolicyCheckItem,
     PolicyCheckDiscrepancy,
     PolicyTransaction,
-    PolicyTerm
+    PolicyTerm,
+    ComplianceDocument,
+    ComplianceAudience,
+    PolicyCertificate,
+    CertificateHolder,
+    RenewalCase,
+    RenewalOffer
 }
 
 public sealed record CrmResourceOwner(Guid TenantId, Guid? ParentId);

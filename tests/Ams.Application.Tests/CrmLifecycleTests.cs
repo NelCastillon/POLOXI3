@@ -20,6 +20,20 @@ public sealed class CrmLifecycleTests
     public void StageMapping_UsesCodesNotDatabaseOrdinals(string? stage, string? expected)
         => Assert.Equal(expected, LeadStatusCode.FromStage(stage));
 
+    [Theory]
+    [InlineData(false, "CONVERTED", "New", "This lead is already converted.")]
+    [InlineData(false, "WORKING", "Won", "This lead is already converted.")]
+    [InlineData(true, "WORKING", "New", "This lead is already converted.")]
+    [InlineData(false, "DISQUALIFIED", "Qualified", "Reopen this disqualified lead before converting it.")]
+    [InlineData(false, "WORKING", "Lost", "Reopen this disqualified lead before converting it.")]
+    [InlineData(false, "QUALIFIED", "Qualified", null)]
+    public void ConversionEligibility_UsesBothPersistedStateAndHistory(bool hasConversion, string status, string stage, string? expected)
+    {
+        var lead = new LeadDto { HasConversion = hasConversion, WorkflowStatusCode = status, NurturingStageCode = stage };
+
+        Assert.Equal(expected, lead.ConversionBlockedReason);
+    }
+
     [Fact]
     public void AssignmentUpdate_PreservesIdentityInterestRevenueQualificationAndLinks()
     {

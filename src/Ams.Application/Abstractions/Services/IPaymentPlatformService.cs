@@ -16,6 +16,7 @@ public interface IPaymentPlatformService
     Task<PaymentProcessorOperationDto> ChargeAsync(ChargePaymentRequest request, CancellationToken cancellationToken = default);
     Task<PaymentProcessorOperationDto> RefundAsync(RefundPaymentRequest request, CancellationToken cancellationToken = default);
     Task<PaymentProcessorOperationDto> VoidAsync(VoidPaymentRequest request, CancellationToken cancellationToken = default);
+    Task<PaymentProcessorOperationDto> ReconcileAsync(Guid operationId, Guid tenantId, CancellationToken cancellationToken = default);
 
     Task<Guid> IngestWebhookAsync(PaymentWebhookIngestRequest request, CancellationToken cancellationToken = default);
     Task<PagedResult<PaymentWebhookEventDto>> SearchWebhookEventsAsync(Guid tenantId, string? providerCode, bool? isProcessed, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default);

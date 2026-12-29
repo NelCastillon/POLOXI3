@@ -1,4 +1,5 @@
 using Ams.Application.Features.Commissions;
+using System.ComponentModel.DataAnnotations;
 using Xunit;
 
 namespace Ams.Application.Tests;
@@ -61,4 +62,35 @@ public sealed class CommissionAccountingRulesTests
     [InlineData(-0.01, true)]
     public void RequiresVarianceException_TracksPositiveAndNegativeDifferences(decimal variance, bool expected)
         => Assert.Equal(expected, CommissionAccountingRules.RequiresVarianceException(variance));
+
+    [Fact]
+    public void GenerateStatements_AcceptsSourceBackedDraftRequest()
+    {
+        var request = new GenerateCommissionPayoutStatementsRequest { TenantId = Guid.NewGuid(), CurrencyCode = "USD" };
+        Assert.True(Validator.TryValidateObject(request, new ValidationContext(request), [], true));
+    }
+
+    [Theory]
+    [InlineData(10, false, "Draft")]
+    [InlineData(0, true, "Draft")]
+    [InlineData(0, false, "Issued")]
+    public void GenerateStatements_RejectsEstimatedClawbacksAndImmediateIssuance(decimal clawbackPercent, bool issueImmediately, string status)
+    {
+        var request = new GenerateCommissionPayoutStatementsRequest { TenantId = Guid.NewGuid(), CurrencyCode = "USD", ClawbackPercent = clawbackPercent, IssueImmediately = issueImmediately, StatusCode = status };
+        Assert.False(Validator.TryValidateObject(request, new ValidationContext(request), [], true));
+    }
+
+    [Fact]
+    public void GenerateStatements_RejectsEmptyTenantMissingCurrencyAndReversedDates()
+    {
+        var request = new GenerateCommissionPayoutStatementsRequest { PayPeriodStart = new DateOnly(2026, 4, 2), PayPeriodEnd = new DateOnly(2026, 4, 1) };
+        var errors = new List<ValidationResult>();
+        Assert.False(Validator.TryValidateObject(request, new ValidationContext(request), errors, true));
+        Assert.Contains(errors, x => x.MemberNames.Contains(nameof(request.CurrencyCode)));
+        request.CurrencyCode = "USD";
+        errors.Clear();
+        Assert.False(Validator.TryValidateObject(request, new ValidationContext(request), errors, true));
+        Assert.Contains(errors, x => x.MemberNames.Contains(nameof(request.TenantId)));
+        Assert.Contains(errors, x => x.MemberNames.Contains(nameof(request.PayPeriodStart)));
+    }
 }

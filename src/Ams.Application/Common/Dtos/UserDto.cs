@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class UserDto
@@ -14,6 +17,7 @@ public sealed class UserDto
     public string StatusCode { get; set; } = string.Empty;
     public string? Region { get; set; }
     public bool MfaEnabled { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? LastLoginDateUtc { get; set; }
     public string? PhoneNumber { get; set; }
     public string? TimeZoneCode { get; set; }
@@ -22,13 +26,17 @@ public sealed class UserDto
     public string? Department { get; set; }
     public Guid? JobTitleId { get; set; }
     public string? JobTitle { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? PasswordChangedDateUtc { get; set; }
     public bool IsLockedOut { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? LockoutEndDateUtc { get; set; }
     public int FailedLoginAttempts { get; set; }
     public int AssignedRoleCount { get; set; }
     public string? AssignedRoleNames { get; set; }
     public string? AssignedRoleCodes { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ModifiedDateUtc { get; set; }
 }

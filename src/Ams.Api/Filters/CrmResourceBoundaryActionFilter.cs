@@ -11,7 +11,7 @@ public sealed class CrmResourceBoundaryActionFilter(ICrmResourceAccessRepository
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         var controller = (context.ActionDescriptor as ControllerActionDescriptor)?.ControllerName;
-        if (controller is not ("Leads" or "Opportunities" or "Submissions" or "Contacts" or "AccountNotes" or "PolicyCancellations" or "NonRenewals" or "PolicyChecks" or "PolicyLifecycle"))
+        if (controller is not ("Leads" or "Opportunities" or "Submissions" or "Contacts" or "AccountNotes" or "PolicyCancellations" or "NonRenewals" or "PolicyChecks" or "PolicyLifecycle" or "Compliance" or "CertificateWorkflow" or "PolicyCertificates" or "RenewalRetention"))
         {
             await next();
             return;
@@ -29,13 +29,20 @@ public sealed class CrmResourceBoundaryActionFilter(ICrmResourceAccessRepository
         var contact = controller == "Contacts";
         var accountNote = controller == "AccountNotes";
         var servicing = controller is "PolicyCancellations" or "NonRenewals" or "PolicyChecks" or "PolicyLifecycle";
+        var compliance = controller == "Compliance";
+        var certificate = controller is "CertificateWorkflow" or "PolicyCertificates";
+        var renewal = controller == "RenewalRetention";
+        if (compliance && context.ActionArguments.ContainsKey("tenantId"))
+            context.ActionArguments["tenantId"] = tenantId.Value;
         var rootId = ReadGuid(context, "id") ?? (lead ? ReadGuid(context, "leadId") : null);
-        var resources = servicing ? PolicyResources : accountNote ? AccountNoteResources : contact ? ContactResources : submission ? SubmissionResources : lead ? LeadResources : OpportunityResources;
+        var resources = renewal ? RenewalResources : compliance ? ComplianceResources : certificate ? CertificateResources : servicing ? PolicyResources : accountNote ? AccountNoteResources : contact ? ContactResources : submission ? SubmissionResources : lead ? LeadResources : OpportunityResources;
         var rootKind = controller switch
         {
             "PolicyCancellations" => CrmResourceKind.PolicyCancellation,
             "NonRenewals" => CrmResourceKind.PolicyNonRenewal,
             "PolicyChecks" => CrmResourceKind.PolicyCheck,
+            "Compliance" => CrmResourceKind.ComplianceDocument,
+            "RenewalRetention" => context.HttpContext.Request.Path.Value?.Contains("/offers/", StringComparison.OrdinalIgnoreCase) == true ? CrmResourceKind.RenewalOffer : CrmResourceKind.RenewalCase,
             _ => accountNote ? CrmResourceKind.AccountNote : contact ? CrmResourceKind.Contact : submission ? CrmResourceKind.Submission : lead ? CrmResourceKind.Lead : CrmResourceKind.Opportunity
         };
         if (rootId.HasValue && !await CheckAsync(rootKind, rootId.Value, tenantId.Value, null, context))
@@ -96,7 +103,7 @@ public sealed class CrmResourceBoundaryActionFilter(ICrmResourceAccessRepository
         new(CrmResourceKind.Account, "accountId", "AccountId", false),
         new(CrmResourceKind.SubmissionQuote, "quoteId", "QuoteId", false),
         new(CrmResourceKind.Submission, "submissionId", "RemarketSubmissionId", false),
-        new(CrmResourceKind.PolicyCancellation, "cancellationId", "CancellationId", false),
+        new(CrmResourceKind.PolicyCancellation, "cancellationId", "CancellationId", false, "policyId", "PolicyId"),
         new(CrmResourceKind.PolicyNonRenewal, "nonRenewalId", "NonRenewalId", false),
         new(CrmResourceKind.PolicyCheck, "policyCheckId", "PolicyCheckId", false),
         new(CrmResourceKind.PolicyCheckItem, "itemId", "PolicyCheckItemId", false, "policyCheckId", "PolicyCheckId"),
@@ -105,6 +112,26 @@ public sealed class CrmResourceBoundaryActionFilter(ICrmResourceAccessRepository
         new(CrmResourceKind.PolicyTransaction, "parentPolicyTransactionId", "ParentPolicyTransactionId", false, "policyId", "PolicyId"),
         new(CrmResourceKind.PolicyTransaction, "supersedesPolicyTransactionId", "SupersedesPolicyTransactionId", false, "policyId", "PolicyId"),
         new(CrmResourceKind.PolicyTerm, "policyTermId", "PolicyTermId", false, "policyId", "PolicyId")
+    ];
+
+    private static readonly ResourceBinding[] RenewalResources =
+    [
+        new(CrmResourceKind.RenewalCase, "retentionCaseId", "RetentionCaseId", false),
+        new(CrmResourceKind.SubmissionPolicy, "policyId", "PolicyId", false),
+        new(CrmResourceKind.Account, "accountId", "AccountId", false)
+    ];
+
+    private static readonly ResourceBinding[] ComplianceResources =
+    [
+        new(CrmResourceKind.ComplianceDocument, "policyId", "PolicyDocumentId", false),
+        new(CrmResourceKind.ComplianceAudience, "audienceId", "AudienceId")
+    ];
+
+    private static readonly ResourceBinding[] CertificateResources =
+    [
+        new(CrmResourceKind.PolicyCertificate, "certificateId", "CertificateId", false),
+        new(CrmResourceKind.CertificateHolder, "certificateHolderId", "CertificateHolderId", false),
+        new(CrmResourceKind.SubmissionPolicy, "policyId", "PolicyId", false)
     ];
 
     private static readonly ResourceBinding[] ContactResources =

@@ -9,6 +9,7 @@ public sealed class AuditLogDto
     public string EventTypeCode { get; set; } = string.Empty;
     public string ActionName { get; set; } = string.Empty;
     public Guid? PerformedByUserId { get; set; }
+    public string? PerformedByName { get; set; }
     public string? OldValues { get; set; }
     public string? NewValues { get; set; }
     public string? IpAddress { get; set; }

@@ -57,9 +57,9 @@ SET PayeeId = @PayeeId,
     StatusCode = @StatusCode,
     ProcessedDateUtc = @ProcessedDateUtc,
     Notes = @Notes
-WHERE PayoutId = @Id AND IsDeleted = 0;";
+WHERE PayoutId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.PayeeId, request.PayoutDate, request.TotalAmount, request.StatusCode, request.ProcessedDateUtc, request.Notes }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.PayeeId, request.PayoutDate, request.TotalAmount, request.StatusCode, request.ProcessedDateUtc, request.Notes }, cancellationToken: cancellationToken));
     }
 
     private async Task EnsureSchemaAndSeedAsync(Guid? tenantId, CancellationToken cancellationToken)

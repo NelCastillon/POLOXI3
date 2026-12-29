@@ -1,9 +1,12 @@
 using Ams.Application.Abstractions.Services;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/billing/invoice-lines")]
 public sealed class InvoiceLinesController : ControllerBase
 {
@@ -14,7 +17,7 @@ public sealed class InvoiceLinesController : ControllerBase
     public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
     {
         var item = await _service.GetByIdAsync(id, cancellationToken);
-        return item is null ? NotFound() : Ok(item);
+        return item is null || !AuthenticatedRequestContext.HasTenantAccess(User,item.TenantId) ? NotFound() : Ok(item);
     }
 
     [HttpGet]

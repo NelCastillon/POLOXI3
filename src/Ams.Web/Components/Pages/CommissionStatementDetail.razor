@@ -5,6 +5,7 @@
 @inject BreadcrumbService Breadcrumbs
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
+@inject ConfirmationDialogService Confirmations
 
 <PageTitle>Statement Detail ? AMS</PageTitle>
 
@@ -18,7 +19,7 @@
         <button class="um-btn um-btn-ghost" @onclick="() => _showDispute = true">
             <i class="bi bi-exclamation-circle" aria-hidden="true"></i> Raise Dispute
         </button>
-        @if (_statement.Status == "Pending")
+        @if (_statement.Status == "Draft" && _statementItems.Count > 0)
         {
             <button class="um-btn um-btn-primary" @onclick="ApproveAsync">
                 <i class="bi bi-check-circle" aria-hidden="true"></i> Approve &amp; Issue
@@ -53,9 +54,7 @@
     </div>
     <!-- Payout summary -->
     <div class="sd-payout-summary">
-        <div class="sd-ps-row"><span class="sd-ps-lbl">Gross Earned (New Biz)</span><span class="sd-ps-val">@_statement.NewBizGross.ToString("C2")</span></div>
-        <div class="sd-ps-row"><span class="sd-ps-lbl">Gross Earned (Renewal)</span><span class="sd-ps-val">@_statement.RenewalGross.ToString("C2")</span></div>
-        <div class="sd-ps-row"><span class="sd-ps-lbl">Override / Bonus</span><span class="sd-ps-val">@_statement.Override.ToString("C2")</span></div>
+        <div class="sd-ps-row"><span class="sd-ps-lbl">Gross Earnings</span><span class="sd-ps-val">@(_statementDto?.GrossEarnings.ToString("C2"))</span></div>
         <div class="sd-ps-row sd-ps-sub"><span class="sd-ps-lbl">Clawbacks</span><span class="sd-ps-val sd-ps-neg">(@_statement.Clawbacks.ToString("C2"))</span></div>
         <div class="sd-ps-row sd-ps-sub"><span class="sd-ps-lbl">Adjustments</span><span class="sd-ps-val sd-ps-neg">(@_statement.Adjustments.ToString("C2"))</span></div>
         <div class="sd-ps-divider"></div>
@@ -74,18 +73,18 @@
                     <AppGrid DataSource="_lineItems" AllowSorting="true" AllowPaging="true" Height="360px">
                         <GridPageSettings PageSize="12"></GridPageSettings>
                         <GridColumns>
-                            <GridColumn Field="@nameof(LineItem.PolicyNumber)" HeaderText="Policy" Width="160"></GridColumn>
-                            <GridColumn Field="@nameof(LineItem.Insured)" HeaderText="Insured" Width="180"></GridColumn>
+                            <GridColumn Field="@nameof(LineItem.PolicyNumber)" HeaderText="Source" Width="260"></GridColumn>
+                            <GridColumn Field="@nameof(LineItem.Insured)" HeaderText="Source ID" Width="260"></GridColumn>
                             <GridColumn HeaderText="Type" Width="110">
                                 <Template>
                                     @{ var li = (LineItem)context; }
                                     <span class="sd-type-chip sd-t-@li.Type.ToLower()">@li.Type</span>
                                 </Template>
                             </GridColumn>
-                            <GridColumn Field="@nameof(LineItem.Premium)" HeaderText="Premium" Format="C2" Width="120" TextAlign=@("Right")></GridColumn>
-                            <GridColumn Field="@nameof(LineItem.Rate)" HeaderText="Rate %" Format="N2" Width="80" TextAlign=@("Right")></GridColumn>
-                            <GridColumn Field="@nameof(LineItem.Commission)" HeaderText="Commission" Format="C2" Width="120" TextAlign=@("Right")></GridColumn>
-                            <GridColumn Field="@nameof(LineItem.EffectiveDate)" HeaderText="Effective" Type="ColumnType.Date" Format="d" Width="110"></GridColumn>
+                            <GridColumn Field="@nameof(LineItem.Premium)" HeaderText="Gross" Format="C2" Width="120" TextAlign=@("Right")></GridColumn>
+                            <GridColumn Field="@nameof(LineItem.Rate)" HeaderText="Clawback" Format="C2" Width="120" TextAlign=@("Right")></GridColumn>
+                            <GridColumn Field="@nameof(LineItem.Commission)" HeaderText="Net" Format="C2" Width="120" TextAlign=@("Right")></GridColumn>
+                            <GridColumn Field="@nameof(LineItem.EffectiveDate)" HeaderText="Recorded" Type="ColumnType.Date" Format="d" Width="110"></GridColumn>
                         </GridColumns>
                     </AppGrid>
                 </div>
@@ -98,7 +97,7 @@
                 <div class="sd-tab-content">
                     <div class="sd-split-info">
                         <i class="bi bi-info-circle" aria-hidden="true"></i>
-                        Multi-producer splits applied per plan <strong>@_statement.Plan</strong>. Adjustments for branch overrides and house account rules are included.
+                        This statement belongs to one payee. Amounts below are stored statement totals; plan settings are not evidence that an override was applied.
                     </div>
                     <AppGrid DataSource="_splits" AllowSorting="true" Height="320px">
                         <GridColumns>
@@ -208,6 +207,7 @@
     private List<CommissionTransactionDto> _transactions = [];
     private List<CommissionClawbackDto> _clawbackDtos = [];
     private List<CommissionDisputeDto> _disputes = [];
+    private IReadOnlyList<CommissionStatementItemDto> _statementItems = [];
 
     private async Task SubmitDisputeAndNav()
     {
@@ -267,7 +267,6 @@
         _loadError = null;
         try
         {
-            await Api.EnsureCommissionPayoutStatementsSeedAsync(_tenantId, _tenantAdminUserId);
             _statementDto = await Api.GetCommissionPayoutStatementAsync(StatementId);
             if (_statementDto is null)
             {
@@ -281,13 +280,15 @@
             var transactionsTask = Api.SearchCommissionTransactionsAsync(_tenantId, null);
             var clawbacksTask = Api.SearchCommissionClawbacksAsync(_tenantId, null);
             var disputesTask = Api.SearchCommissionDisputesAsync(_tenantId, null);
-            await Task.WhenAll(payeesTask, plansTask, transactionsTask, clawbacksTask, disputesTask);
+            var itemsTask = Api.GetCommissionStatementItemsAsync(_tenantId, StatementId);
+            await Task.WhenAll(payeesTask, plansTask, transactionsTask, clawbacksTask, disputesTask, itemsTask);
+            _statementItems = itemsTask.Result ?? [];
 
             _payees = payeesTask.Result?.Items.ToList() ?? [];
             _plans = plansTask.Result?.Items.ToList() ?? [];
-            _transactions = transactionsTask.Result?.Items.Where(t => t.PayeeId == _statementDto.PayeeId).ToList() ?? [];
-            _clawbackDtos = clawbacksTask.Result?.Items.Where(c => c.PayeeId == _statementDto.PayeeId).ToList() ?? [];
-            _disputes = disputesTask.Result?.Items.Where(d => d.PayeeId == _statementDto.PayeeId).ToList() ?? [];
+            _transactions = transactionsTask.Result?.Items.Where(t => _statementItems.Any(i => i.TransactionId == t.TransactionId)).ToList() ?? [];
+            _clawbackDtos = clawbacksTask.Result?.Items.Where(c => _statementItems.Any(i => i.ClawbackId == c.ClawbackId)).ToList() ?? [];
+            _disputes = disputesTask.Result?.Items.Where(d => d.TransactionId.HasValue && _statementItems.Any(i => i.TransactionId == d.TransactionId)).ToList() ?? [];
 
             MapStatementDetail();
         }
@@ -305,6 +306,7 @@
     private async Task ApproveAsync()
     {
         if (_statementDto is null) return;
+        if (!await Confirmations.ConfirmAsync("Issue commission statement", "Issue this reviewed draft? This does not confirm payout settlement.", "Issue")) return;
         try
         {
             await Api.UpdateCommissionPayoutStatementAsync(_statementDto.StatementId, new UpdateCommissionPayoutStatementRequest
@@ -335,8 +337,6 @@
         if (_statementDto is null) return;
         var payee = _payees.FirstOrDefault(p => p.PayeeId == _statementDto.PayeeId);
         var plan = payee is null ? null : _plans.FirstOrDefault(p => p.CommissionPlanId == payee.CommissionPlanId);
-        var grossFromTransactions = _transactions.Sum(t => t.CommissionAmount);
-        var clawbacks = _clawbackDtos.Sum(c => c.Amount);
         _statement = new(
             PayeeLabel(payee),
             _statementDto.StatementDate.ToString("MMMM yyyy"),
@@ -344,15 +344,14 @@
             _statementDto.CurrencyCode,
             _statementDto.StatusCode,
             _statementDto.IssuedDateUtc,
-            grossFromTransactions,
+            _statementDto.GrossEarnings,
             0m,
-            Math.Max(0m, _statementDto.GrossEarnings - grossFromTransactions),
+            0m,
             _statementDto.TotalClawbacks,
             Math.Max(0m, _statementDto.GrossEarnings - _statementDto.TotalClawbacks - _statementDto.NetPayout));
 
-        _lineItems = _transactions.Select(t => new LineItem(t.SourceEntityId.ToString()[..8], t.SourceEntityName, t.StatusCode, t.GrossAmount, t.CommissionRate, t.CommissionAmount, t.TransactionDate.ToDateTime(TimeOnly.MinValue))).ToList();
-        var splitPct = payee?.SplitPercentage ?? 100m;
-        _splits = [new(PayeeLabel(payee), payee?.PayeeTypeCode ?? "Payee", splitPct, _statementDto.GrossEarnings, _statementDto.TotalClawbacks, _statementDto.NetPayout, plan?.BranchOverrideEligible ?? false, plan?.HouseAccountRules ?? false)];
+        _lineItems = _statementItems.Select(i => new LineItem(i.SourceLabel, (i.TransactionId ?? i.CommissionPayableId ?? i.ClawbackId)?.ToString() ?? "", i.TransactionId.HasValue ? "Transaction" : i.CommissionPayableId.HasValue ? "Payable" : "Clawback", i.GrossAmount, i.ClawbackAmount, i.NetAmount, i.CreatedDateUtc)).ToList();
+        _splits = payee is null ? [] : [new(PayeeLabel(payee), payee.PayeeTypeCode, payee.SplitPercentage, _statementDto.GrossEarnings, _statementDto.TotalClawbacks, _statementDto.NetPayout, false, false)];
         _clawbacks = _clawbackDtos.Select(c => new ClawbackRow(c.ClawbackDate.ToDateTime(TimeOnly.MinValue), c.ReasonCode, string.IsNullOrWhiteSpace(c.TransactionReference) ? c.OriginalTransactionId.ToString()[..8] : c.TransactionReference, c.Amount, c.Notes ?? c.StatusCode)).ToList();
         _auditTrail = BuildAuditTrail(payee);
     }

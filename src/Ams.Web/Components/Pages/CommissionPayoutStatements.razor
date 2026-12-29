@@ -1,0 +1,89 @@
+@page "/commissions/statements"
+@using Ams.Application.Features.Commissions
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+@inject NavigationManager Nav
+
+<PageTitle>Commission Statements</PageTitle>
+<EnterpriseToast @ref="_toast" />
+<AppPageHeader Title="Commission Statements" Subtitle="Review source-backed earnings and clawbacks. Issuance does not confirm payout settlement." Icon="bi-file-earmark-text">
+    <Actions>
+        <a class="um-btn um-btn-ghost" href="/commissions">Commission Center</a>
+        <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_busy">Refresh</button>
+        <button type="button" class="um-btn um-btn-primary" @onclick="OpenGenerate" disabled="@_busy">Generate Drafts</button>
+    </Actions>
+</AppPageHeader>
+<div class="pc-kpi-strip">
+    <button type="button" class="pc-kpi-card @(_activeFilter.Length == 0 ? "pc-kpi-card--active" : null)" @onclick='() => SetFilter("")' title="Show all statements"><strong>@_items.Count</strong><span>All statements</span></button>
+    @foreach (var option in _options.Where(x => x.GroupCode == "StatementStatus"))
+    {
+        <button type="button" class="pc-kpi-card @(_activeFilter == option.Code ? "pc-kpi-card--active" : null)" @onclick="() => SetFilter(option.Code)" title="@($"Show {option.Label} statements")"><strong>@_items.Count(x => x.StatusCode == option.Code)</strong><span>@option.Label</span></button>
+    }
+</div>
+<div class="enterprise-grid-card mb-3 p-3 d-flex flex-wrap gap-3 align-items-center">
+    <input type="search" class="form-control flex-grow-1 w-auto" placeholder="Search statement ID, payee, or currency" @bind="SearchText" @bind:event="oninput" aria-label="Search statements" />
+    <button type="button" class="um-btn um-btn-ghost" @onclick="Reset">Reset</button>
+    <a class="um-btn um-btn-ghost" href="/commissions/reconciliation">Reconciliation</a>
+    <a class="um-btn um-btn-ghost" href="/commissions/payout-batches">Payout batches</a>
+</div>
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div>
+}
+<div class="enterprise-grid-card">
+    <div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Statement</th><th>Payee</th><th>Date</th><th>Currency</th><th class="text-end">Gross</th><th class="text-end">Clawbacks</th><th class="text-end">Net</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        @foreach (var item in _filtered)
+        {
+            <tr @onclick="() => OpenDetail(item)"><td>@item.StatementId.ToString()[..8]</td><td>@PayeeLabel(item.PayeeId)</td><td>@item.StatementDate.ToString("MMM d, yyyy")</td><td>@item.CurrencyCode</td><td class="text-end">@item.GrossEarnings.ToString("N2")</td><td class="text-end">@item.TotalClawbacks.ToString("N2")</td><td class="text-end">@item.NetPayout.ToString("N2")</td><td>@item.StatusCode</td><td><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick:stopPropagation="true" @onclick="() => OpenDetail(item)">Review</button></td></tr>
+        }
+    </tbody></table></div>
+    @if (!_busy && _filtered.Count == 0) { <div class="p-4">No statements match. Generate drafts from persisted earned transactions and approved payables.</div> }
+</div>
+<AppModal @bind-Visible="_showGenerate" Width="900px" ShowCloseIcon="false" IsModal="true">
+    <DialogTemplates><Content>
+        <div class="um-modal-header"><i class="bi bi-file-earmark-plus"></i><span>Generate Draft Statements</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _showGenerate = false" disabled="@_busy"><i class="bi bi-x-lg"></i></button></div>
+        <EditForm Model="_form" OnValidSubmit="GenerateAsync"><DataAnnotationsValidator />
+            <div class="um-modal-body"><div class="um-form-grid">
+                <div class="um-field"><label>Period start</label><InputDate @bind-Value="_form.PayPeriodStart" class="form-control" /></div>
+                <div class="um-field"><label>Period end</label><InputDate @bind-Value="_form.PayPeriodEnd" class="form-control" /></div>
+                <div class="um-field"><label>Currency</label><InputSelect @bind-Value="_form.CurrencyCode" class="form-select"><option value="">Select currency</option>@foreach (var option in _options.Where(x => x.GroupCode == "Currency")) { <option value="@option.Code">@option.Label (@option.Code)</option> }</InputSelect></div>
+                <div class="um-field"><label>Payee</label><InputSelect @bind-Value="_form.PayeeId" class="form-select"><option value="">All eligible payees</option>@foreach (var payee in _payees) { <option value="@payee.PayeeId">@PayeeLabel(payee.PayeeId)</option> }</InputSelect></div>
+            </div><p class="mt-3">Only unassigned source records are included. Clawbacks use approved amounts, never percentage estimates.</p>@if (_formError is not null) { <div class="text-danger" role="alert">@_formError</div> }</div>
+            <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _showGenerate = false" disabled="@_busy">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_busy">Generate Drafts</button></div>
+        </EditForm>
+    </Content></DialogTemplates>
+</AppModal>
+
+@code {
+    private Guid _tenantId;
+    private bool _busy, _showGenerate;
+    private string? _loadError, _formError;
+    private string _search = "", _activeFilter = "";
+    private EnterpriseToast _toast = default!;
+    private GenerateCommissionPayoutStatementsRequest _form = new();
+    private List<CommissionPayoutStatementDto> _items = [], _filtered = [];
+    private List<CommissionPayeeDto> _payees = [];
+    private IReadOnlyList<CommissionFinanceOptionDto> _options = [];
+    private string SearchText { get => _search; set { _search = value; ApplyFilter(); } }
+    protected override async Task OnInitializedAsync() { try { _tenantId = (await CurrentUser.RequireAsync()).TenantId; await LoadAsync(); } catch (Exception ex) { _loadError = $"Statement initialization failed: {ex.Message}"; } }
+    private async Task LoadAsync()
+    {
+        _busy = true; _loadError = null;
+        try { _options = await Api.GetCommissionFinanceOptionsAsync(_tenantId) ?? []; _payees = (await Api.SearchCommissionPayeesAsync(_tenantId))?.Items.ToList() ?? []; _items = (await Api.SearchCommissionPayoutStatementsAsync(_tenantId))?.Items.ToList() ?? []; ApplyFilter(); }
+        catch (Exception ex) { _loadError = $"Statements failed to load: {ex.Message}"; }
+        finally { _busy = false; }
+    }
+    private void SetFilter(string value) { _activeFilter = value; ApplyFilter(); }
+    private void Reset() { _search = ""; SetFilter(""); }
+    private void ApplyFilter() => _filtered = _items.Where(x => (_activeFilter.Length == 0 || x.StatusCode == _activeFilter) && (_search.Length == 0 || $"{x.StatementId} {PayeeLabel(x.PayeeId)} {x.CurrencyCode}".Contains(_search, StringComparison.OrdinalIgnoreCase))).ToList();
+    private string PayeeLabel(Guid id) => _payees.FirstOrDefault(x => x.PayeeId == id) is { } payee ? $"{payee.PayeeTypeCode} · {id.ToString()[..8]}" : id.ToString();
+    private void OpenDetail(CommissionPayoutStatementDto item) => Nav.NavigateTo($"/commissions/statements/{item.StatementId}");
+    private void OpenGenerate() { _form = new() { TenantId = _tenantId }; _formError = null; _showGenerate = true; }
+    private async Task GenerateAsync()
+    {
+        if (_busy) return; _busy = true; _formError = null;
+        try { var ids = await Api.GenerateCommissionPayoutStatementsAsync(_form); _showGenerate = false; await LoadAsync(); await _toast.ShowAsync(new ToastModel { Content = ids?.Count > 0 ? $"Generated {ids.Count} draft statement(s)." : "No eligible unassigned earnings were found for this period and currency.", CssClass = "enterprise-toast-success" }); }
+        catch (Exception ex) { _formError = $"Generation failed: {ex.Message}"; await _toast.ShowAsync(new ToastModel { Content = _formError, CssClass = "enterprise-toast-danger" }); }
+        finally { _busy = false; }
+    }
+}

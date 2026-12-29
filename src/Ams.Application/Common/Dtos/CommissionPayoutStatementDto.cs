@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class CommissionPayoutStatementDto
@@ -12,6 +15,8 @@ public sealed class CommissionPayoutStatementDto
     public decimal NetPayout { get; set; }
     public string CurrencyCode { get; set; } = string.Empty;
     public string StatusCode { get; set; } = string.Empty;
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? IssuedDateUtc { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

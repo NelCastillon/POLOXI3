@@ -1,4 +1,4 @@
-using System.Security.Claims;
+using Ams.Api.Security;
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.Commissions;
 using Microsoft.AspNetCore.Authorization;
@@ -76,13 +76,13 @@ public sealed class CommissionAccountingController(ICommissionAccountingService 
     private bool TryTenant(Guid requestedTenantId, out IActionResult denied)
     {
         denied = Forbid();
-        var claim = User.FindFirstValue("tenant_id") ?? User.FindFirstValue("tenantId") ?? User.FindFirstValue("TenantId");
-        return requestedTenantId != Guid.Empty && Guid.TryParse(claim, out var authenticatedTenantId) && authenticatedTenantId == requestedTenantId;
+        return HttpMethods.IsGet(Request.Method)
+            ? AuthenticatedRequestContext.CanViewCommissions(User, requestedTenantId)
+            : AuthenticatedRequestContext.CanManageCommissions(User, requestedTenantId) && GetUserId() is { } actor && actor != Guid.Empty;
     }
 
     private Guid? GetUserId()
     {
-        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
-        return Guid.TryParse(claim, out var userId) ? userId : null;
+        return AuthenticatedRequestContext.GetUserId(User);
     }
 }

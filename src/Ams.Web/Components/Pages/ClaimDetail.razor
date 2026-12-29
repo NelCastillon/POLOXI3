@@ -204,7 +204,7 @@
                                         @foreach (var activity in FilteredActivities.OrderByDescending(a => a.ActivityDate))
                                         {
                                             <tr>
-                                                <td data-label="Date">@activity.ActivityDate.ToLocalTime().ToString("MM/dd/yyyy")</td>
+                                                <td data-label="Date">@Temporal.Format(activity.ActivityDate, "MM/dd/yyyy")</td>
                                                 <td data-label="Type"><span class="@ActivityTypeClass(activity.ActivityType)">@activity.ActivityType</span></td>
                                                 <td data-label="Title"><strong>@activity.Title</strong><small>@DisplayValue(activity.Category, "General")</small></td>
                                                 <td data-label="Party">@DisplayValue(activity.Party, "-")</td>
@@ -216,7 +216,7 @@
                                 </table>
                             </div>
                         </div>
-                        <div class="cd-timeline">@foreach (var activity in FilteredActivities.OrderByDescending(a => a.ActivityDate)){<section class="cd-timeline-item"><div class="@TimelineIconClass(activity.ActivityType)"><i class="bi @ActivityIcon(activity.ActivityType)" aria-hidden="true"></i></div><div class="cd-timeline-body"><header><strong>@activity.Title</strong><span class="@ActivityTypeClass(activity.ActivityType)">@activity.ActivityType</span><em>@activity.ActivityDate.ToLocalTime().ToString("MM/dd/yyyy h:mm tt")</em></header><div class="cd-timeline-meta"><span>@DisplayValue(activity.Category,"General")</span>@if (!string.IsNullOrWhiteSpace(activity.Party)){<span>@activity.Party</span>}<span>@DisplayValue(activity.CreatedBy,"System")</span>@if (activity.Amount.HasValue){<span>@activity.Amount.Value.ToString("C0")</span>}</div>@if (!string.IsNullOrWhiteSpace(activity.Notes)){<p>@activity.Notes</p>}</div></section>}</div>
+                        <div class="cd-timeline">@foreach (var activity in FilteredActivities.OrderByDescending(a => a.ActivityDate)){<section class="cd-timeline-item"><div class="@TimelineIconClass(activity.ActivityType)"><i class="bi @ActivityIcon(activity.ActivityType)" aria-hidden="true"></i></div><div class="cd-timeline-body"><header><strong>@activity.Title</strong><span class="@ActivityTypeClass(activity.ActivityType)">@activity.ActivityType</span><em>@Temporal.Format(activity.ActivityDate)</em></header><div class="cd-timeline-meta"><span>@DisplayValue(activity.Category,"General")</span>@if (!string.IsNullOrWhiteSpace(activity.Party)){<span>@activity.Party</span>}<span>@DisplayValue(activity.CreatedBy,"System")</span>@if (activity.Amount.HasValue){<span>@activity.Amount.Value.ToString("C0")</span>}</div>@if (!string.IsNullOrWhiteSpace(activity.Notes)){<p>@activity.Notes</p>}</div></section>}</div>
                     }
                 }
                 else if (_activeTab == "financials")
@@ -237,7 +237,7 @@
                     }
                     else
                     {
-                        <div class="cd-note-list">@foreach (var note in Notes.OrderByDescending(n => n.IsPinned).ThenByDescending(n => n.ActivityDate)){<section class="@(note.IsPinned ? "cd-note-card cd-note-pinned" : "cd-note-card")"><header><span class="@NoteCategoryClass(note.Category)">@DisplayValue(note.Category,"General")</span>@if (note.IsPinned){<i class="bi bi-pin-angle-fill" aria-hidden="true"></i>}<em>@note.CreatedBy - @note.ActivityDate.ToLocalTime().ToString("MM/dd/yyyy h:mm tt")</em></header><p>@DisplayValue(note.Notes, note.Title)</p></section>}</div>
+                        <div class="cd-note-list">@foreach (var note in Notes.OrderByDescending(n => n.IsPinned).ThenByDescending(n => n.ActivityDate)){<section class="@(note.IsPinned ? "cd-note-card cd-note-pinned" : "cd-note-card")"><header><span class="@NoteCategoryClass(note.Category)">@DisplayValue(note.Category,"General")</span>@if (note.IsPinned){<i class="bi bi-pin-angle-fill" aria-hidden="true"></i>}<em>@note.CreatedBy - @Temporal.Format(note.ActivityDate)</em></header><p>@DisplayValue(note.Notes, note.Title)</p></section>}</div>
                     }
                 }
             </div>
@@ -428,7 +428,7 @@
 
     private void OpenActivityDialog(string activityType)
     {
-        _activity = new ActivityForm { ActivityType = activityType, ActivityDate = DateTime.Today, Category = DefaultCategory(activityType), Title = DefaultTitle(activityType), DialogTitle = DialogTitle(activityType) };
+        _activity = new ActivityForm { ActivityType = activityType, ActivityDate = Temporal.LocalValue(DateTime.UtcNow).Date, Category = DefaultCategory(activityType), Title = DefaultTitle(activityType), DialogTitle = DialogTitle(activityType) };
         _showActivityDialog = true;
     }
 
@@ -464,7 +464,8 @@
         _savingActivity = true;
         try
         {
-            await Api.AddClaimActivityAsync(new CreateClaimActivityRequest { TenantId = _claim.TenantId, ClaimId = _claim.ClaimId, ActivityType = _activity.ActivityType, Title = _activity.Title, Category = _activity.Category, Party = _activity.Party, Notes = _activity.Notes, Amount = _activity.Amount, PriorAmount = _activity.PriorAmount, ActivityDate = _activity.ActivityDate.ToUniversalTime(), CreatedBy = "Authenticated User", IsPinned = _activity.IsPinned });
+            await Temporal.InitializeAsync();
+            await Api.AddClaimActivityAsync(new CreateClaimActivityRequest { TenantId = _claim.TenantId, ClaimId = _claim.ClaimId, ActivityType = _activity.ActivityType, Title = _activity.Title, Category = _activity.Category, Party = _activity.Party, Notes = _activity.Notes, Amount = _activity.Amount, PriorAmount = _activity.PriorAmount, ActivityDate = Temporal.InputToUtc(_activity.ActivityDate), CreatedBy = "Authenticated User", IsPinned = _activity.IsPinned });
             await LoadAsync();
             _showActivityDialog = false;
             await ShowToast($"{_activity.ActivityType} activity saved.");
@@ -480,7 +481,7 @@
         try
         {
             await Api.UpdateClaimFollowUpAsync(_claim.ClaimId, new UpdateClaimFollowUpRequest { TenantId = _claim.TenantId, FollowUpReason = _followUp.FollowUpReason, Priority = _followUp.Priority, FollowUpDueDate = _followUp.FollowUpDueDate, IsSnoozed = _followUp.IsSnoozed, ModifiedByUserId = _userContext?.UserId });
-            await Api.AddClaimActivityAsync(new CreateClaimActivityRequest { TenantId = _claim.TenantId, ClaimId = _claim.ClaimId, ActivityType = "Task", Title = "Follow-up updated", Category = _followUp.Priority, Party = _followUp.IsSnoozed ? "Snoozed" : "Active", Notes = _followUp.FollowUpReason ?? string.Empty, ActivityDate = (_followUp.FollowUpDueDate ?? DateTime.Today).ToUniversalTime(), CreatedBy = "Authenticated User" });
+            await Api.AddClaimActivityAsync(new CreateClaimActivityRequest { TenantId = _claim.TenantId, ClaimId = _claim.ClaimId, ActivityType = "Task", Title = "Follow-up updated", Category = _followUp.Priority, Party = _followUp.IsSnoozed ? "Snoozed" : "Active", Notes = _followUp.FollowUpReason ?? string.Empty, ActivityDate = DateTime.UtcNow, CreatedBy = "Authenticated User" });
             await LoadAsync();
             _showFollowUpDialog = false;
             await ShowToast("Follow-up updated.");
@@ -535,7 +536,7 @@
         foreach (var row in rows.OrderByDescending(r => r.ActivityDate))
         {
             builder.OpenElement(seq++, "tr");
-            builder.OpenElement(seq++, "td"); builder.AddAttribute(seq++, "data-label", "Date"); builder.AddContent(seq++, row.ActivityDate.ToLocalTime().ToString("MM/dd/yyyy")); builder.CloseElement();
+            builder.OpenElement(seq++, "td"); builder.AddAttribute(seq++, "data-label", "Date"); builder.AddContent(seq++, Temporal.Format(row.ActivityDate, "MM/dd/yyyy")); builder.CloseElement();
             builder.OpenElement(seq++, "td"); builder.AddAttribute(seq++, "data-label", "Category"); builder.AddContent(seq++, DisplayValue(row.Category, "General")); builder.CloseElement();
             builder.OpenElement(seq++, "td"); builder.AddAttribute(seq++, "data-label", "Party"); builder.AddContent(seq++, DisplayValue(row.Party, "-")); builder.CloseElement();
             builder.OpenElement(seq++, "td"); builder.AddAttribute(seq++, "data-label", "Amount"); builder.AddAttribute(seq++, "class", "text-end"); builder.OpenElement(seq++, "strong"); builder.AddContent(seq++, (row.Amount ?? 0).ToString("C0")); builder.CloseElement(); builder.CloseElement();

@@ -48,7 +48,19 @@ VALUES(NEWID(),@TenantId,@NotificationId,@DocumentId,@StorageReference,@FileName
 
     public async Task<NotificationDeliveryResult> DeliverAsync(Guid tenantId, Guid notificationId, CancellationToken cancellationToken = default)
     {
+        using var lockConnection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        var resource = $"NotificationDelivery:{tenantId}:{notificationId}";
+        var acquired = await lockConnection.ExecuteScalarAsync<int>(new CommandDefinition("DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Session',@LockTimeout=0; SELECT @r;", new { resource }, cancellationToken: cancellationToken));
+        if (acquired < 0) return new(notificationId, "Processing", null, "Another delivery owns this notification.", false);
+        try { return await DeliverCoreAsync(tenantId, notificationId, cancellationToken); }
+        finally { await lockConnection.ExecuteAsync(new CommandDefinition("EXEC sys.sp_releaseapplock @Resource=@resource,@LockOwner='Session';", new { resource }, cancellationToken: CancellationToken.None)); }
+    }
+
+    private async Task<NotificationDeliveryResult> DeliverCoreAsync(Guid tenantId, Guid notificationId, CancellationToken cancellationToken)
+    {
         using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        var state = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT StatusCode FROM Core.Notification WHERE TenantId=@tenantId AND NotificationId=@notificationId AND IsDeleted=0;", new { tenantId, notificationId }, cancellationToken: cancellationToken));
+        if (state is not ("Queued" or "Failed" or "Processing")) return new(notificationId, state ?? "NotFound", null, null, false);
         const string claimSql = """
 UPDATE Core.Notification WITH(ROWLOCK) SET StatusCode=N'Processing',DeliveryStatus=N'Processing',AttemptCount=AttemptCount+1,LastAttemptDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME()
 WHERE TenantId=@TenantId AND NotificationId=@NotificationId AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed',N'Processing') AND AttemptCount<MaxAttempts;
@@ -65,6 +77,7 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
         var item = await multi.ReadSingleOrDefaultAsync<DeliveryRow>();
         var attachments = (await multi.ReadAsync<AttachmentRow>()).AsList();
         if (item is null) return new(notificationId, "NotFound", null, "Notification was not found.", false);
+        if (await CheckCampaignAsync(connection, tenantId, notificationId, cancellationToken) is { } blocked) return blocked;
         if (string.IsNullOrWhiteSpace(item.RecipientAddress))
             return await FailAsync(connection, item, "Notification recipient address is missing.", cancellationToken, retry: false);
         if (string.IsNullOrWhiteSpace(item.EndpointReference) || string.IsNullOrWhiteSpace(item.SenderAddress))
@@ -91,6 +104,7 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
                 }
                 using var client = new SmtpClient(endpoint.Host, endpoint.Port > 0 ? endpoint.Port : 25) { EnableSsl = configuration.EnableSsl, DeliveryMethod = SmtpDeliveryMethod.Network };
                 if (!string.IsNullOrWhiteSpace(configuration.Username)) client.Credentials = new NetworkCredential(configuration.Username, ResolveSecret(item.CredentialReference));
+                if (await CheckCampaignAsync(connection, tenantId, notificationId, cancellationToken) is { } blockedAtSend) return blockedAtSend;
                 await client.SendMailAsync(message, cancellationToken);
             }
             finally
@@ -103,6 +117,7 @@ INSERT Core.NotificationDeliveryAttempt(TenantId,NotificationId,ProviderName,Cha
 INSERT Core.NotificationAuditLog(TenantId,NotificationId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES(@TenantId,@NotificationId,N'Sent',N'Email sent through shared Notification Platform.',SYSUTCDATETIME(),0);
 """;
             await connection.ExecuteAsync(new CommandDefinition(sentSql, new { TenantId = tenantId, NotificationId = notificationId, item.ProviderCode }, cancellationToken: cancellationToken));
+            await ReconcileCampaignAsync(connection, tenantId, notificationId, cancellationToken);
             return new(notificationId, "Sent", $"smtp:{notificationId}", null, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -120,7 +135,7 @@ INSERT Core.NotificationAuditLog(TenantId,NotificationId,ActionName,Details,Crea
 (
     SELECT TOP(@BatchSize) * FROM Core.Notification WITH(UPDLOCK,READPAST,ROWLOCK)
     WHERE ChannelCode=N'Email' AND DeliveryProvider=N'PLATFORM_SMTP' AND NULLIF(LTRIM(RTRIM(RecipientAddress)),N'') IS NOT NULL
-      AND ExternalCorrelationId IS NOT NULL AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed') AND AttemptCount<MaxAttempts
+      AND ExternalCorrelationId IS NOT NULL AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed',N'Processing') AND AttemptCount<MaxAttempts
       AND COALESCE(NextAttemptDateUtc,CreatedDateUtc)<=SYSUTCDATETIME()
       AND (LeaseExpiresDateUtc IS NULL OR LeaseExpiresDateUtc<SYSUTCDATETIME())
     ORDER BY COALESCE(NextAttemptDateUtc,CreatedDateUtc),CreatedDateUtc
@@ -133,6 +148,32 @@ OUTPUT inserted.TenantId,inserted.NotificationId;
         foreach (var item in items) await DeliverAsync(item.TenantId, item.NotificationId, cancellationToken);
         return items.Count;
     }
+
+    private static async Task<NotificationDeliveryResult?> CheckCampaignAsync(System.Data.IDbConnection connection, Guid tenantId, Guid notificationId, CancellationToken ct)
+    {
+        var isCampaign = await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT CAST(CASE WHEN EntityName=N'Campaign' THEN 1 ELSE 0 END AS BIT) FROM Core.Notification WHERE TenantId=@tenantId AND NotificationId=@notificationId", new { tenantId, notificationId }, cancellationToken: ct));
+        if (!isCampaign) return null;
+        const string sql = """
+SELECT CASE WHEN c.CampaignId IS NULL OR c.IsDeleted=1 OR e.CampaignRecipientId IS NULL OR e.ConsentEligible=0 OR e.Email<>n.RecipientAddress OR c.Status NOT IN(N'Active',N'Paused') OR c.EndDate<SYSUTCDATETIME() THEN N'Cancelled'
+ WHEN c.Status=N'Paused' OR e.WithinContactHours=0 OR e.RecentlyContacted=1 OR c.ScheduledDateUtc>SYSUTCDATETIME() THEN N'Queued' ELSE N'Ready' END
+FROM Core.Notification n
+LEFT JOIN Comms.Campaign c ON c.TenantId=n.TenantId AND c.CampaignId=n.EntityId
+LEFT JOIN Comms.CampaignRecipientEligibility e ON e.TenantId=n.TenantId AND e.NotificationId=n.NotificationId
+WHERE n.TenantId=@tenantId AND n.NotificationId=@notificationId;
+""";
+        var state = await connection.ExecuteScalarAsync<string>(new CommandDefinition(sql, new { tenantId, notificationId }, cancellationToken: ct));
+        if (state == "Ready") return null;
+        var message = state == "Queued" ? "Campaign paused, outside contact hours or recently contacted; deferred." : "Campaign membership, contact address or consent is no longer eligible.";
+        await connection.ExecuteAsync(new CommandDefinition("UPDATE Core.Notification SET StatusCode=@state,DeliveryStatus=@state,AttemptCount=CASE WHEN AttemptCount>0 THEN AttemptCount-1 ELSE 0 END,NextAttemptDateUtc=CASE WHEN @state=N'Queued' THEN DATEADD(minute,15,SYSUTCDATETIME()) ELSE NULL END,LeaseOwner=NULL,LeaseExpiresDateUtc=NULL,ErrorMessage=@message,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@tenantId AND NotificationId=@notificationId", new { tenantId, notificationId, state, message }, cancellationToken: ct));
+        return new(notificationId, state ?? "Cancelled", null, message, state == "Queued");
+    }
+
+    private static Task ReconcileCampaignAsync(System.Data.IDbConnection connection, Guid tenantId, Guid notificationId, CancellationToken ct)
+        => connection.ExecuteAsync(new CommandDefinition("""
+UPDATE c SET Reached=(SELECT COUNT(*) FROM Core.Notification sent WHERE sent.TenantId=c.TenantId AND sent.EntityName=N'Campaign' AND sent.EntityId=c.CampaignId AND sent.StatusCode=N'Sent' AND sent.IsDeleted=0),ModifiedDateUtc=SYSUTCDATETIME()
+FROM Comms.Campaign c JOIN Core.Notification n ON n.TenantId=c.TenantId AND n.EntityId=c.CampaignId AND n.EntityName=N'Campaign'
+WHERE n.TenantId=@tenantId AND n.NotificationId=@notificationId;
+""", new { tenantId, notificationId }, cancellationToken: ct));
 
     private static void Validate(QueueEmailNotificationRequest request)
     {

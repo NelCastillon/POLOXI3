@@ -1,0 +1,57 @@
+@using Microsoft.JSInterop
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<div class="ump-host">
+    <dialog @ref="_dialog" class="ump-dialog" style="--ump-width:@Width" aria-labelledby="@_titleId" @onkeydown="OnKeyDown">
+        @if (Visible)
+        {
+            <div class="um-modal-header ump-header"><i class="bi @Icon" aria-hidden="true"></i><span id="@_titleId">@if (Header is not null) { @Header } else { @Title }</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close dialog" disabled="@IsBusy" @onclick="Close"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+            <div class="um-modal-body ump-body">
+                @if (Feedback?.Error is not null)
+                {
+                    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@Feedback.Error</div>
+                }
+                @Content @ChildContent
+            </div>
+            @if (FooterTemplate is not null) { <div class="um-modal-footer ump-footer">@FooterTemplate</div> }
+        }
+    </dialog>
+</div>
+
+@code {
+    [Parameter] public bool Visible { get; set; }
+    [CascadingParameter] public UserManagementFeedback? Feedback { get; set; }
+    private bool _wasVisible;
+    protected override void OnParametersSet()
+    {
+        if (Visible && !_wasVisible && Feedback is not null) Feedback.Error = null;
+        _wasVisible = Visible;
+    }
+    [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+    [Parameter] public string Title { get; set; } = "User Management";
+    [Parameter] public string Icon { get; set; } = "bi-person-gear";
+    [Parameter] public string Width { get; set; } = "760px";
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public RenderFragment? Header { get; set; }
+    [Parameter] public RenderFragment? Content { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public RenderFragment? FooterTemplate { get; set; }
+    private readonly string _titleId = "ump-" + Guid.NewGuid().ToString("N");
+    private ElementReference _dialog;
+    private IJSObjectReference? _module;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_module is null && !Visible) return;
+        _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/Iam/Users/UserManagementPopup.razor.js");
+        await _module.InvokeVoidAsync(Visible ? "show" : "close", _dialog);
+    }
+    private async Task Close() { if (!IsBusy) await VisibleChanged.InvokeAsync(false); }
+    private async Task OnKeyDown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args) { if (args.Key == "Escape") await Close(); }
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is null) return;
+        try { await _module.DisposeAsync(); }
+        catch (JSDisconnectedException) { /* The browser circuit has disconnected. */ }
+    }
+}

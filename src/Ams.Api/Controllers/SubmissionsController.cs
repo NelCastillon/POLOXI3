@@ -374,9 +374,12 @@ public sealed class SubmissionsController : ControllerBase
         => Ok(await _service.SearchPoliciesAsync(tenantId, searchTerm, status, lineOfBusiness, pageNumber, pageSize, cancellationToken));
 
     [HttpGet("policies/{policyId:guid}")]
+    [Authorize]
     public async Task<IActionResult> GetPolicyById(Guid policyId, CancellationToken cancellationToken)
     {
-        var policy = await _service.GetPolicyByIdAsync(policyId, cancellationToken);
+        var claim = User.FindFirstValue("tenant_id") ?? User.FindFirstValue("tenantId") ?? User.FindFirstValue("TenantId");
+        if (!Guid.TryParse(claim, out var tenantId) || !TryTenant(tenantId, out _)) return Forbid();
+        var policy = await _service.GetPolicyByIdAsync(tenantId, policyId, cancellationToken);
         return policy is null ? NotFound() : Ok(policy);
     }
 

@@ -15,7 +15,7 @@ public sealed class TenantDomainRepository : ITenantDomainRepository
         TenantDomainId, TenantId, DomainName, IsPrimary,
         SslStatusCode, VerificationStatusCode, VerificationToken,
         VerifiedDateUtc, RedirectTarget, SslExpiresDateUtc,
-        IsActive, CreatedDateUtc, ModifiedDateUtc, CreatedByUserId, Notes
+        IsActive, CreatedDateUtc, ModifiedDateUtc, CreatedByUserId
         """;
 
     public async Task<TenantDomainDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
@@ -59,7 +59,7 @@ public sealed class TenantDomainRepository : ITenantDomainRepository
                 SELECT d.TenantDomainId, d.TenantId, d.DomainName, d.IsPrimary,
                        d.SslStatusCode, d.VerificationStatusCode, d.VerificationToken,
                        d.VerifiedDateUtc, d.RedirectTarget, d.SslExpiresDateUtc,
-                       d.IsActive, d.CreatedDateUtc, d.ModifiedDateUtc, d.CreatedByUserId, d.Notes,
+                       d.IsActive, d.CreatedDateUtc, d.ModifiedDateUtc, d.CreatedByUserId,
                        t.TenantName
                 FROM Core.TenantDomain d
                 INNER JOIN Core.Tenant t ON t.TenantId = d.TenantId
@@ -88,19 +88,28 @@ public sealed class TenantDomainRepository : ITenantDomainRepository
 
     public async Task<Guid> CreateAsync(CreateTenantDomainRequest request, CancellationToken cancellationToken = default)
     {
+        if (!string.IsNullOrWhiteSpace(request.Notes))
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Domain notes are not supported by the database schema.");
         const string sql = """
+            IF NOT EXISTS (SELECT 1 FROM Core.Tenant WITH (UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IsDeleted=0)
+                THROW 51000, 'Tenant not found.', 1;
+            IF EXISTS (SELECT 1 FROM Core.TenantDomain WITH (UPDLOCK,HOLDLOCK) WHERE LOWER(DomainName)=@DomainName AND IsDeleted=0)
+                THROW 51000, 'This hostname is already registered.', 1;
             INSERT INTO Core.TenantDomain
                 (TenantDomainId, TenantId, DomainName, IsPrimary,
                  SslStatusCode, VerificationStatusCode, VerificationToken,
-                 RedirectTarget, Notes, IsActive, CreatedDateUtc, CreatedByUserId, IsDeleted)
+                 RedirectTarget, IsActive, CreatedDateUtc, CreatedByUserId, IsDeleted)
             VALUES
-                (@TenantDomainId, @TenantId, @DomainName, @IsPrimary,
+                (@TenantDomainId, @TenantId, @DomainName, 0,
                  'None', 'Pending', @VerificationToken,
-                 @RedirectTarget, @Notes, 1, SYSUTCDATETIME(), @CreatedByUserId, 0);
+                 @RedirectTarget, 1, SYSUTCDATETIME(), @CreatedByUserId, 0);
+            INSERT INTO Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId)
+            VALUES(@TenantId,'TenantDomain',@TenantDomainId,'Created','Registered custom domain',@CreatedByUserId);
             """;
         var id = Guid.NewGuid();
         var token = $"ams-verify={Guid.NewGuid():N}";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        using var tx = cn.BeginTransaction(System.Data.IsolationLevel.Serializable);
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
             TenantDomainId    = id,
@@ -109,58 +118,82 @@ public sealed class TenantDomainRepository : ITenantDomainRepository
             request.IsPrimary,
             VerificationToken = token,
             request.RedirectTarget,
-            request.Notes,
             request.CreatedByUserId,
-        }, cancellationToken: cancellationToken));
+        }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
         return id;
     }
 
-    public async Task UpdateRedirectAsync(Guid id, string? redirectTarget, string? notes = null, CancellationToken cancellationToken = default)
+    public async Task UpdateRedirectAsync(Guid id, string? redirectTarget, string? notes = null, CancellationToken cancellationToken = default, Guid? actorUserId = null)
     {
+        if (!string.IsNullOrWhiteSpace(notes))
+            throw new System.ComponentModel.DataAnnotations.ValidationException("Domain notes are not supported by the database schema.");
         const string sql = """
             UPDATE Core.TenantDomain SET
                 RedirectTarget  = @RedirectTarget,
-                Notes           = @Notes,
                 ModifiedDateUtc = SYSUTCDATETIME()
             WHERE TenantDomainId = @Id AND IsDeleted = 0;
+            IF @@ROWCOUNT=0 THROW 51000, 'Domain not found.', 1;
+            INSERT INTO Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId)
+            SELECT TenantId,'TenantDomain',TenantDomainId,'Updated','Updated domain redirect',@ActorUserId FROM Core.TenantDomain WHERE TenantDomainId=@Id;
             """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, RedirectTarget = redirectTarget, Notes = notes }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, RedirectTarget = redirectTarget, ActorUserId = actorUserId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
     }
 
-    public async Task SetPrimaryAsync(Guid tenantId, Guid domainId, CancellationToken cancellationToken = default)
+    public async Task SetPrimaryAsync(Guid tenantId, Guid domainId, CancellationToken cancellationToken = default, Guid? actorUserId = null)
     {
         const string sql = """
+            IF NOT EXISTS (SELECT 1 FROM Core.TenantDomain WITH (UPDLOCK,HOLDLOCK)
+                WHERE TenantId=@TenantId AND TenantDomainId=@DomainId AND IsDeleted=0 AND IsActive=1 AND VerificationStatusCode='Verified')
+                THROW 51000, 'Only a verified domain belonging to this tenant can be primary.', 1;
             UPDATE Core.TenantDomain SET IsPrimary = 0, ModifiedDateUtc = SYSUTCDATETIME()
             WHERE TenantId = @TenantId AND IsDeleted = 0;
             UPDATE Core.TenantDomain SET IsPrimary = 1, ModifiedDateUtc = SYSUTCDATETIME()
-            WHERE TenantDomainId = @DomainId AND IsDeleted = 0;
+            WHERE TenantId=@TenantId AND TenantDomainId = @DomainId AND IsDeleted = 0;
+            UPDATE Core.Tenant SET PrimaryDomain=(SELECT DomainName FROM Core.TenantDomain WHERE TenantId=@TenantId AND TenantDomainId=@DomainId), ModifiedDateUtc=SYSUTCDATETIME()
+            WHERE TenantId=@TenantId AND IsDeleted=0;
+            INSERT INTO Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId)
+            VALUES(@TenantId,'TenantDomain',@DomainId,'Updated','Changed primary domain',@ActorUserId);
             """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, DomainId = domainId }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, DomainId = domainId, ActorUserId = actorUserId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
     }
 
-    public async Task VerifyAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task VerifyAsync(Guid id, CancellationToken cancellationToken = default, Guid? actorUserId = null)
     {
         const string sql = """
             UPDATE Core.TenantDomain SET
                 VerificationStatusCode = 'Verified',
-                SslStatusCode          = 'Provisioning',
                 VerifiedDateUtc        = SYSUTCDATETIME(),
                 ModifiedDateUtc        = SYSUTCDATETIME()
             WHERE TenantDomainId = @Id AND IsDeleted = 0;
+            IF @@ROWCOUNT=0 THROW 51000, 'Domain not found.', 1;
+            INSERT INTO Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId)
+            SELECT TenantId,'TenantDomain',TenantDomainId,'Updated','Verified public DNS ownership',@ActorUserId FROM Core.TenantDomain WHERE TenantDomainId=@Id;
             """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, ActorUserId = actorUserId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
     }
 
-    public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default, Guid? actorUserId = null)
     {
         const string sql = """
-            UPDATE Core.TenantDomain SET IsDeleted = 1, ModifiedDateUtc = SYSUTCDATETIME()
-            WHERE TenantDomainId = @Id AND IsDeleted = 0;
+            UPDATE Core.TenantDomain SET IsDeleted = 1, IsActive=0, ModifiedDateUtc = SYSUTCDATETIME()
+            WHERE TenantDomainId = @Id AND IsDeleted = 0 AND IsPrimary=0;
+            IF @@ROWCOUNT=0 THROW 51000, 'Domain missing or primary. Select another primary domain before removal.', 1;
+            INSERT INTO Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId)
+            SELECT TenantId,'TenantDomain',TenantDomainId,'Deleted','Removed domain registration',@ActorUserId FROM Core.TenantDomain WHERE TenantDomainId=@Id;
             """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, ActorUserId = actorUserId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
     }
 }

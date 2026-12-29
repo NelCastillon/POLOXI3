@@ -61,6 +61,16 @@ public sealed class PolicyLifecycleController : ControllerBase
         return NoContent();
     }
 
+    [HttpPut("transactions/{policyTransactionId:guid}/evidence")]
+    public async Task<IActionResult> UpdateEvidence(Guid policyTransactionId, [FromBody] UpdatePolicyLifecycleEvidenceRequest request, CancellationToken cancellationToken)
+    {
+        if (!CanManage(request.TenantId)) return Forbid();
+        request.ModifiedByUserId = GetAuthenticatedUserId();
+        if (request.ModifiedByUserId is null || request.ModifiedByUserId == Guid.Empty) return Forbid();
+        await _service.UpdateEvidenceAsync(policyTransactionId, request, cancellationToken);
+        return NoContent();
+    }
+
     [HttpPost("policies/{policyId:guid}/activities")]
     public async Task<IActionResult> CreateActivity(Guid policyId, [FromBody] CreatePolicyServicingActivityRequest request, CancellationToken cancellationToken)
     {

@@ -70,7 +70,7 @@ SELECT COUNT(1) FROM @Changed;
     public async Task<IReadOnlyList<TenantOnboardingRequestDto>> GetRequestsAsync(CancellationToken cancellationToken)
     {
         using var cn = await connections.CreateOpenConnectionAsync(cancellationToken);
-        return (await cn.QueryAsync<TenantOnboardingRequestDto>(new CommandDefinition("SELECT TOP(200) RequestId,AgencyName,AdministratorName,AdministratorEmail,StatusCode,CreatedDateUtc,VerifiedDateUtc,ReviewedDateUtc,ReviewNotes FROM Core.TenantOnboardingRequest WHERE IsDeleted=0 ORDER BY CreatedDateUtc DESC", cancellationToken: cancellationToken))).AsList();
+        return (await cn.QueryAsync<TenantOnboardingRequestDto>(new CommandDefinition("SELECT TOP(200) RequestId,AgencyName,AdministratorName,AdministratorEmail,StatusCode,CreatedDateUtc,VerifiedDateUtc,ReviewedDateUtc,ReviewNotes,ProvisionedTenantId FROM Core.TenantOnboardingRequest WHERE IsDeleted=0 ORDER BY CreatedDateUtc DESC,RequestId DESC", cancellationToken: cancellationToken))).AsList();
     }
 
     public async Task ReviewAsync(Guid requestId, ReviewTenantOnboardingRequest request, Guid actorId, CancellationToken cancellationToken)
@@ -90,8 +90,43 @@ SELECT COUNT(1) FROM @Changed;
 """;
         var changed = await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { Id = requestId, Status = request.Approve ? "Approved" : "Rejected", Notes = request.Notes.Trim(), Actor = actorId }, transaction, cancellationToken: cancellationToken));
         if (changed != 1) throw new ValidationException("Request must be email-verified and awaiting review. It may already have been reviewed.");
+        if (request.Approve)
+            await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(RegistryHandoffSql, new { Id = requestId, Actor = actorId }, transaction, cancellationToken: cancellationToken));
         transaction.Commit();
     }
+
+    public async Task<Guid> CompleteRegistryAsync(Guid requestId, Guid actorId, CancellationToken cancellationToken)
+    {
+        if (actorId == Guid.Empty) throw new ValidationException("An authenticated platform reviewer is required.");
+        using var cn = await connections.CreateOpenConnectionAsync(cancellationToken);
+        using var tx = cn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        var id = await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(RegistryHandoffSql, new { Id = requestId, Actor = actorId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
+        return id;
+    }
+
+    private const string RegistryHandoffSql = """
+DECLARE @Tenant uniqueidentifier, @Owner uniqueidentifier, @Agency nvarchar(200);
+SELECT @Tenant=ProvisionedTenantId,@Owner=TenantId,@Agency=AgencyName
+FROM Core.TenantOnboardingRequest WITH(UPDLOCK,HOLDLOCK)
+WHERE RequestId=@Id AND StatusCode=N'Approved' AND VerifiedDateUtc IS NOT NULL AND IsDeleted=0;
+IF @Agency IS NULL THROW 51000, 'An approved email-verified onboarding request is required.', 1;
+IF @Tenant IS NULL
+BEGIN
+    SET @Tenant=NEWID();
+    INSERT Core.Tenant(TenantId,TenantCode,TenantName,StatusCode,IsActive,CreatedByUserId,DefaultCurrencyCode,DefaultCountryCode,DefaultTimeZoneId,Locale,CurrencyCode,TimeZoneId)
+    SELECT @Tenant,N'ONB-'+REPLACE(CONVERT(nvarchar(36),@Id),N'-',N''),@Agency,N'Provisioning',0,@Actor,
+        DefaultCurrencyCode,DefaultCountryCode,DefaultTimeZoneId,Locale,CurrencyCode,TimeZoneId
+    FROM Core.Tenant WHERE TenantId=@Owner AND IsDeleted=0;
+    IF @@ROWCOUNT<>1 THROW 51000, 'Onboarding owner configuration is unavailable.', 1;
+    UPDATE Core.TenantOnboardingRequest SET ProvisionedTenantId=@Tenant,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@Actor WHERE RequestId=@Id;
+    INSERT Core.TenantOnboardingHistory(HistoryId,TenantId,RequestId,StatusCode,Notes,CreatedDateUtc,CreatedByUserId,IsDeleted)
+    VALUES(NEWID(),@Owner,@Id,N'Approved',N'Linked inactive Provisioning tenant in registry. Administrator setup and activation remain required.',SYSUTCDATETIME(),@Actor,0);
+    INSERT Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId)
+    VALUES(@Tenant,N'Tenant',@Tenant,N'Created',N'Created Provisioning tenant from approved onboarding',@Actor);
+END;
+SELECT @Tenant;
+""";
 
     private sealed record Setting(string SettingKey, string? SettingValue);
     private sealed record MailTemplate(string? SubjectTemplate, string BodyTemplate);

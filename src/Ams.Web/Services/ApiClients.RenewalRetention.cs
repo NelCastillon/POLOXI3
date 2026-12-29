@@ -29,7 +29,7 @@ public sealed partial class ApiClient
     public async Task<Guid> CreateRenewalRetentionCaseAsync(CreateRenewalRetentionCaseRequest request, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PostAsJsonAsync("api/renewal-retention/cases", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
         return (await response.Content.ReadFromJsonAsync<IdResult>(cancellationToken: cancellationToken))!.Id;
     }
 

@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
 using Ams.Application.Common.Validation;
 
 namespace Ams.Application.Common.Dtos;
@@ -188,6 +190,8 @@ public sealed class PortalMyAccountDto
     public string AdminEmail { get; set; } = string.Empty;
     public string AdminRole { get; set; } = string.Empty;
     public string AdminPhone { get; set; } = string.Empty;
+    [Required]
+    [StringLength(120)]
     public string TimeZone { get; set; } = string.Empty;
     public string Locale { get; set; } = string.Empty;
     public string PlanName { get; set; } = string.Empty;
@@ -205,7 +209,9 @@ public sealed class PortalMyAccountDto
     public int MobileInstalls { get; set; }
     public int ChatSessions30d { get; set; }
     public int ApiCalls30d { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime LastPortalPublishUtc { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime LastAdminLoginUtc { get; set; }
     public bool MfaEnabled { get; set; }
     public bool SsoEnabled { get; set; }
@@ -242,6 +248,7 @@ public sealed class UpdatePortalMyAccountRequest
     [StringLength(50)]
     public string AdminPhone { get; set; } = string.Empty;
 
+    [Required]
     [StringLength(120)]
     public string TimeZone { get; set; } = string.Empty;
 

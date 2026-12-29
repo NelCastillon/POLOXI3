@@ -26,7 +26,7 @@ public sealed class ESignRepository : IESignRepository
         var sql = $@"
 SELECT {SelectColumns}
 FROM DMS.ESignRequest e
-LEFT JOIN DMS.Document d ON d.DocumentId = e.DocumentId
+LEFT JOIN DMS.Document d ON d.TenantId=e.TenantId AND d.DocumentId = e.DocumentId AND d.IsDeleted=0
 LEFT JOIN Submissions.BoundPolicy policy ON policy.TenantId=e.TenantId AND policy.PolicyId=e.PolicyId AND policy.IsDeleted=0
 WHERE e.TenantId = @TenantId AND e.IsDeleted = 0
 ORDER BY e.SentDate DESC;";
@@ -40,7 +40,7 @@ ORDER BY e.SentDate DESC;";
         var sql = $@"
 SELECT {SelectColumns}
 FROM DMS.ESignRequest e
-LEFT JOIN DMS.Document d ON d.DocumentId = e.DocumentId
+LEFT JOIN DMS.Document d ON d.TenantId=e.TenantId AND d.DocumentId = e.DocumentId AND d.IsDeleted=0
 LEFT JOIN Submissions.BoundPolicy policy ON policy.TenantId=e.TenantId AND policy.PolicyId=e.PolicyId AND policy.IsDeleted=0
 WHERE e.TenantId=@TenantId AND e.ESignRequestId = @Id AND e.IsDeleted = 0;
 SELECT ESignSignerId,TenantId,ESignRequestId,RoutingOrder,SignerName,SignerEmail,StatusCode,ViewedDateUtc,SignedDateUtc,DeclinedDateUtc,DeclineReason FROM DMS.ESignSigner WHERE TenantId=@TenantId AND ESignRequestId=@Id AND IsDeleted=0 ORDER BY RoutingOrder;

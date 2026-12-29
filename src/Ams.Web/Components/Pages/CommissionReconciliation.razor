@@ -3,6 +3,7 @@
 @using Microsoft.AspNetCore.Components.Forms
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
+@inject ConfirmationDialogService Confirmations
 
 <PageTitle>Commission Reconciliation</PageTitle>
 
@@ -37,6 +38,7 @@
 <section class="enterprise-grid-card mb-3">
     <div class="sr-grid-toolbar"><div><strong>Import carrier statement</strong><span class="sr-filter-note">CSV data is validated and stored as immutable statement lines.</span></div></div>
     <div class="p-3 row g-3">
+        <div class="col-md-3"><label class="form-label">Currency</label><select class="form-select" @bind="_currencyCode"><option value="">Select currency</option>@foreach (var option in _financeOptions.Where(x => x.GroupCode == "Currency")) { <option value="@option.Code">@option.Label (@option.Code)</option> }</select></div>
         <div class="col-md-3"><label class="form-label">Statement number</label><input class="form-control" @bind="_statementNumber" /></div>
         <div class="col-md-3"><label class="form-label">Statement date</label><InputDate class="form-control" @bind-Value="_statementDate" /></div>
         <div class="col-md-3"><label class="form-label">Billing type</label><select class="form-select" @bind="_billingType"><option value="">Select</option>@foreach (var option in Options("BillingType")){<option value="@option.OptionCode">@option.DisplayName</option>}</select></div>
@@ -44,6 +46,11 @@
         <div class="col-12"><button class="um-btn um-btn-primary" @onclick="ImportAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_csvContent))"><i class="bi bi-upload"></i> Import statement</button></div>
     </div>
 </section>
+
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div>
+}
 
 <section class="enterprise-grid-card mb-3">
     <div class="sr-grid-toolbar"><div><strong>Carrier statements</strong><span class="sr-filter-note">Select Match to run deterministic policy, amount, and date matching.</span></div></div>
@@ -114,6 +121,9 @@
     private string _fileName = string.Empty;
     private Guid? _selectedStatementId;
     private IReadOnlyList<CarrierCommissionStatementLineDto> _statementLines = [];
+    private IReadOnlyList<CommissionFinanceOptionDto> _financeOptions = [];
+    private string _currencyCode = string.Empty;
+    private string? _loadError;
 
     protected override async Task OnInitializedAsync()
     {
@@ -122,7 +132,7 @@
     }
 
     private IEnumerable<CommissionAccountingOptionDto> Options(string group) => _workspace?.Options.Where(x => x.OptionGroupCode == group) ?? [];
-    private async Task LoadAsync() => _workspace = await Api.GetCommissionAccountingWorkspaceAsync(_tenantId);
+    private async Task LoadAsync() { _loadError = null; try { _workspace = await Api.GetCommissionAccountingWorkspaceAsync(_tenantId); _financeOptions = await Api.GetCommissionFinanceOptionsAsync(_tenantId) ?? []; } catch (Exception ex) { _loadError = $"Reconciliation failed to load: {ex.Message}"; } }
 
     private async Task ReadFileAsync(InputFileChangeEventArgs args)
     {
@@ -134,7 +144,8 @@
     private async Task ImportAsync() => await ExecuteAsync(async () =>
     {
         if (string.IsNullOrWhiteSpace(_statementNumber)) throw new InvalidOperationException("Statement number is required.");
-        var result = await Api.ImportCarrierCommissionStatementAsync(new(_tenantId, null, _statementNumber.Trim(), _statementDate, null, null, string.IsNullOrWhiteSpace(_billingType) ? null : _billingType, "USD", _fileName, _csvContent, null, null));
+        if (string.IsNullOrWhiteSpace(_currencyCode)) throw new InvalidOperationException("Select the statement currency.");
+        var result = await Api.ImportCarrierCommissionStatementAsync(new(_tenantId, null, _statementNumber.Trim(), _statementDate, null, null, string.IsNullOrWhiteSpace(_billingType) ? null : _billingType, _currencyCode, _fileName, _csvContent, null, null));
         _message = $"Imported {result?.ImportedLineCount ?? 0} statement lines.";
         _csvContent = string.Empty;
         await LoadAsync();
@@ -157,8 +168,8 @@
     });
 
     private async Task SynchronizeAsync() => await ExecuteAsync(async () => { await Api.SynchronizeCommissionExpectedReceivablesAsync(new(_tenantId, null, null, null)); _message = "Expected receivables synchronized."; await LoadAsync(); });
-    private async Task GeneratePayablesAsync() => await ExecuteAsync(async () => { var ids = await Api.GenerateCommissionPayablesAsync(new(_tenantId, DateOnly.FromDateTime(DateTime.Today), null, "USD", null)); _message = $"Generated {ids?.Count ?? 0} payable(s) from approved matches and persisted allocations."; await LoadAsync(); });
-    private async Task ResolveAsync(Guid id) => await ExecuteAsync(async () => { await Api.ResolveCommissionReconciliationExceptionAsync(id, new(_tenantId, id, "Reviewed and resolved in the commission reconciliation workspace.", null)); _message = "Exception resolved."; await LoadAsync(); });
+    private async Task GeneratePayablesAsync() => await ExecuteAsync(async () => { if (string.IsNullOrWhiteSpace(_currencyCode)) throw new InvalidOperationException("Select the payable currency."); var ids = await Api.GenerateCommissionPayablesAsync(new(_tenantId, DateOnly.FromDateTime(DateTime.Today), null, _currencyCode, null)); _message = $"Generated {ids?.Count ?? 0} payable(s) from approved matches and persisted allocations."; await LoadAsync(); });
+    private async Task ResolveAsync(Guid id) { if (!await Confirmations.ConfirmAsync("Resolve reconciliation exception", "Confirm this accounting exception has been reviewed and resolved?", "Resolve")) return; await ExecuteAsync(async () => { await Api.ResolveCommissionReconciliationExceptionAsync(id, new(_tenantId, id, "Reviewed and resolved in the commission reconciliation workspace.", null)); _message = "Exception resolved."; await LoadAsync(); }); }
 
     private async Task ExecuteAsync(Func<Task> action)
     {

@@ -54,4 +54,22 @@ public sealed class ApiBearerAuthenticationHandler(
         foreach (var permission in (user.EffectivePermissionCodes ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) claims.Add(new("permission", permission));
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, ApiAccessTokenService.Scheme)), ApiAccessTokenService.Scheme));
     }
+
+    protected override Task HandleForbiddenAsync(AuthenticationProperties properties)
+    {
+        if (Request.Path.StartsWithSegments("/api/intelligence/quick-search"))
+        {
+            var user = Context.User;
+            var correlationId = Guid.TryParseExact(Request.Headers["X-Correlation-ID"].ToString(), "N", out var id)
+                ? id.ToString("N")
+                : Context.TraceIdentifier;
+            Logger.LogWarning("Quick Search authorization denied. Authenticated: {IsAuthenticated}. Has administrator role: {IsAdministrator}. Has search permission or NAV_ALL: {HasPermission}. Correlation ID: {CorrelationId}",
+                user.Identity?.IsAuthenticated == true,
+                AuthenticatedRequestContext.HasIntelligenceAdministratorRole(user),
+                IntelligencePermissionAuthorizationHandler.HasPermission(user, IntelligencePolicies.Search),
+                correlationId);
+        }
+
+        return base.HandleForbiddenAsync(properties);
+    }
 }

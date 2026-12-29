@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Microsoft.AspNetCore.Authorization.Authorize(Policy = "PlatformAdmin")]
 [Route("api/deployment-bindings")]
 public sealed class DeploymentBindingsController : ControllerBase
 {

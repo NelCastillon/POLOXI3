@@ -57,6 +57,16 @@ public sealed class CrmResourceAccessRepository(ISqlConnectionFactory connection
 
     private static string? BuildPolicyOwnershipSql(CrmResourceKind kind)
     {
+        if (kind == CrmResourceKind.RenewalCase)
+            return "SELECT resource.TenantId, resource.PolicyId AS ParentId FROM Renewal.RetentionCase resource LEFT JOIN Submissions.BoundPolicy parent ON parent.PolicyId = resource.PolicyId AND parent.TenantId = resource.TenantId AND parent.IsDeleted = 0 WHERE resource.RetentionCaseId = @ResourceId AND resource.IsDeleted = 0 AND (resource.PolicyId IS NULL OR parent.PolicyId IS NOT NULL);";
+        if (kind == CrmResourceKind.RenewalOffer)
+            return "SELECT resource.TenantId, resource.RetentionCaseId AS ParentId FROM Renewal.RetentionOffer resource JOIN Renewal.RetentionCase parent ON parent.RetentionCaseId = resource.RetentionCaseId AND parent.TenantId = resource.TenantId AND parent.IsDeleted = 0 WHERE resource.RetentionOfferId = @ResourceId AND resource.IsDeleted = 0;";
+        if (kind == CrmResourceKind.ComplianceDocument)
+            return "SELECT TenantId, CAST(NULL AS uniqueidentifier) AS ParentId FROM Compliance.PolicyDocument WHERE PolicyDocumentId = @ResourceId AND IsDeleted = 0;";
+        if (kind == CrmResourceKind.ComplianceAudience)
+            return "SELECT parent.TenantId, resource.PolicyDocumentId AS ParentId FROM Compliance.PolicyAudience resource JOIN Compliance.PolicyDocument parent ON parent.PolicyDocumentId = resource.PolicyDocumentId AND parent.TenantId = resource.TenantId AND parent.IsDeleted = 0 WHERE resource.AudienceId = @ResourceId AND resource.IsDeleted = 0;";
+        if (kind == CrmResourceKind.CertificateHolder)
+            return "SELECT TenantId, CAST(NULL AS uniqueidentifier) AS ParentId FROM Policy.CertificateHolder WHERE CertificateHolderId = @ResourceId AND IsDeleted = 0;";
         var (table, key, checkParent) = kind switch
         {
             CrmResourceKind.PolicyCancellation => ("PolicyCancellation", "CancellationId", false),
@@ -66,6 +76,7 @@ public sealed class CrmResourceAccessRepository(ISqlConnectionFactory connection
             CrmResourceKind.PolicyCheckDiscrepancy => ("PolicyCheckDiscrepancy", "PolicyCheckDiscrepancyId", true),
             CrmResourceKind.PolicyTransaction => ("PolicyTransaction", "PolicyTransactionId", false),
             CrmResourceKind.PolicyTerm => ("PolicyTerm", "PolicyTermId", false),
+            CrmResourceKind.PolicyCertificate => ("PolicyCertificate", "CertificateId", false),
             _ => ((string?)null, (string?)null, false)
         };
         if (table is null) return null;

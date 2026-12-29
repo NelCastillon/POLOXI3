@@ -1,0 +1,76 @@
+@page "/signup/user-invitation"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@layout LoginLayout
+@using System.ComponentModel.DataAnnotations
+@using Ams.Application.Features.Iam
+@using Microsoft.JSInterop
+@inject ApiClient Api
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Accept user invitation | AgencyBinder</PageTitle>
+<main class="uia-page">
+    <section class="uia-card">
+        <div class="uia-heading"><span><i class="bi bi-person-lock" aria-hidden="true"></i></span><div><small>SECURE USER ONBOARDING</small><h1>Accept your invitation</h1></div></div>
+        @if (_accepted)
+        {
+            <div class="alert alert-success" role="status">Your account and invited role have been created. Sign in using your email and the password you selected.</div>
+            <a class="um-btn um-btn-primary" href="/login">Continue to sign in</a>
+        }
+        else
+        {
+            <p>Your single-use invitation expires 48 hours after issuance. Choose a strong password to establish your own credentials.</p>
+            @if (_loadError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+            <EditForm Model="_form" OnValidSubmit="AcceptAsync" FormName="user-invitation-acceptance">
+                <DataAnnotationsValidator />
+                <fieldset disabled="@_busy">
+                    <div class="um-form-grid">
+                        <div class="um-field um-field--full"><label for="uia-code">Invitation code</label><InputTextArea id="uia-code" class="form-control" @bind-Value="_form.Token" rows="2" spellcheck="false" autocomplete="off" /><ValidationMessage For="() => _form.Token" class="text-danger" /></div>
+                        <div class="um-field"><label for="uia-first">First name</label><InputText id="uia-first" class="form-control" @bind-Value="_form.FirstName" maxlength="100" autocomplete="given-name" /></div>
+                        <div class="um-field"><label for="uia-last">Last name</label><InputText id="uia-last" class="form-control" @bind-Value="_form.LastName" maxlength="100" autocomplete="family-name" /></div>
+                        <div class="um-field um-field--full"><label for="uia-password">New password</label><InputText id="uia-password" type="password" class="form-control" @bind-Value="_form.Password" maxlength="256" autocomplete="new-password" /><small>12–256 characters with uppercase, lowercase, a number and a symbol.</small></div>
+                        <div class="um-field um-field--full"><label for="uia-confirm">Confirm password</label><InputText id="uia-confirm" type="password" class="form-control" @bind-Value="_form.ConfirmPassword" maxlength="256" autocomplete="new-password" /><ValidationMessage For="() => _form.ConfirmPassword" class="text-danger" /></div>
+                    </div>
+                    <button type="submit" class="um-btn um-btn-primary mt-3">@(_busy ? "Securing your account…" : "Accept and create account")</button>
+                </fieldset>
+            </EditForm>
+        }
+    </section>
+</main>
+@code {
+    private readonly AcceptanceForm _form = new();
+    private bool _busy, _accepted;
+    private string? _loadError;
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        var fragment = new Uri(Nav.Uri).Fragment;
+        if (fragment.Length < 2) return;
+        _form.Token = fragment[1..];
+        try { await JS.InvokeVoidAsync("history.replaceState", null, "", "/signup/user-invitation"); }
+        catch (Exception ex) { _loadError = $"Could not clear the invitation URL: {ex.Message}"; }
+        StateHasChanged();
+    }
+    private async Task AcceptAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _loadError = null;
+        try
+        {
+            await Api.AcceptManagedUserInvitationAsync(new(_form.Token.Trim(), _form.FirstName, _form.LastName, _form.Password, _form.ConfirmPassword));
+            _accepted = true;
+            _form.Token = _form.Password = _form.ConfirmPassword = "";
+        }
+        catch (Exception ex) { _loadError = $"Acceptance failed: {ex.Message}"; }
+        finally { _busy = false; }
+    }
+    private sealed class AcceptanceForm
+    {
+        [Required, StringLength(64, MinimumLength = 64), RegularExpression("^[A-Fa-f0-9]{64}$")] public string Token { get; set; } = "";
+        [Required, StringLength(100)] public string FirstName { get; set; } = "";
+        [Required, StringLength(100)] public string LastName { get; set; } = "";
+        [Required, StringLength(256, MinimumLength = 12)] public string Password { get; set; } = "";
+        [Required, Compare(nameof(Password))] public string ConfirmPassword { get; set; } = "";
+    }
+}

@@ -32,4 +32,10 @@ public sealed partial class ApiClient
         var body = await response.Content.ReadAsStringAsync();
         throw new HttpRequestException($"Onboarding request failed ({(int)response.StatusCode}): {body}", null, response.StatusCode);
     }
+
+    public async Task CompleteTenantOnboardingRegistryAsync(Guid id)
+    {
+        using var response = await _httpClient.PostAsync($"api/tenant-onboarding/requests/{id}/registry", null);
+        await EnsureOnboardingSuccessAsync(response);
+    }
 }

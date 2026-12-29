@@ -17,6 +17,7 @@ public interface IFinanceService
     Task<PagedResult<JournalEntryDto>> SearchJournalEntriesAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
     Task<Guid> CreateJournalEntryAsync(CreateJournalEntryRequest request, CancellationToken cancellationToken = default);
     Task UpdateJournalEntryAsync(Guid id, UpdateJournalEntryRequest request, CancellationToken cancellationToken = default);
+    Task<Guid> ReverseJournalEntryAsync(Guid id, ReverseJournalEntryRequest request, CancellationToken cancellationToken = default);
 
     // ── Vendors ──────────────────────────────────────────────────
     Task<VendorDto?> GetVendorByIdAsync(Guid id, CancellationToken cancellationToken = default);

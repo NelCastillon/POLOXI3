@@ -6,7 +6,7 @@ public sealed record SynchronizeAgencyBillRequest([Required] Guid TenantId, Date
 
 public sealed record CreateAgencyBillInstallmentScheduleRequest([Required] Guid TenantId, [Required] Guid AgencyBillReceivableId, [Range(1, 120)] int InstallmentCount, DateOnly FirstDueDate, [Range(1, 24)] int FrequencyMonths, [Range(0, 90)] int GraceDays, Guid? UserId);
 
-public sealed record AllocateAgencyBillPaymentRequest([Required] Guid TenantId, [Required] Guid PaymentId, [Required] Guid AgencyBillReceivableId, Guid? AgencyBillInstallmentId, [Range(typeof(decimal), "0.01", "9999999999999999")] decimal AllocationAmount, [StringLength(1000)] string? Notes, Guid? UserId);
+public sealed record AllocateAgencyBillPaymentRequest([Required] Guid TenantId, [Required] Guid PaymentId, [Required] Guid AgencyBillReceivableId, Guid? AgencyBillInstallmentId, [Range(typeof(decimal), "0.01", "9999999999999999")] decimal AllocationAmount, [StringLength(1000)] string? Notes, Guid? UserId, Guid? IdempotencyKey = null);
 
 public sealed record ReverseAgencyBillPaymentAllocationRequest([Required] Guid TenantId, [Required] Guid AgencyBillPaymentAllocationId, [Required, StringLength(1000)] string Reason, Guid? UserId);
 
@@ -21,6 +21,8 @@ public sealed record ReviewNonPaymentReferralRequest([Required] Guid TenantId, [
 public sealed record CreateAgencyBillReconciliationRequest([Required] Guid TenantId, [Required, StringLength(100)] string StatementReference, DateOnly StatementDate, DateOnly? PeriodStartDate, DateOnly? PeriodEndDate, [Range(typeof(decimal), "0", "9999999999999999")] decimal StatementAmount, Guid? UserId);
 
 public sealed record AddAgencyBillReconciliationLineRequest([Required] Guid TenantId, [Required] Guid AgencyBillReconciliationId, Guid? AgencyBillReceivableId, Guid? PaymentAllocationId, [StringLength(100)] string? StatementLineReference, decimal StatementAmount, decimal SubledgerAmount, [StringLength(1000)] string? ExceptionReason, Guid? UserId);
+
+public sealed record UpdateAgencyBillReconciliationLineRequest([Required] Guid TenantId, [Required] Guid AgencyBillReconciliationLineId, decimal StatementAmount, [Required, StringLength(1000)] string Reason, Guid? UserId);
 
 public sealed record CompleteAgencyBillReconciliationRequest([Required] Guid TenantId, [Required] Guid AgencyBillReconciliationId, [Range(typeof(decimal), "0", "9999999999999999")] decimal VarianceTolerance, Guid? UserId);
 

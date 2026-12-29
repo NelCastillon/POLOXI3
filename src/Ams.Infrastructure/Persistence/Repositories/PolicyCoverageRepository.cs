@@ -2,6 +2,11 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Features.PolicyCoverages;
 using Dapper;
+using System.Data;
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using Microsoft.Data.SqlClient;
+using Ams.Infrastructure.Persistence.ConnectionFactory;
 
 namespace Ams.Infrastructure.Persistence.Repositories;
 
@@ -10,6 +15,99 @@ public sealed class PolicyCoverageRepository : IPolicyCoverageRepository
     private readonly ISqlConnectionFactory _cf;
 
     public PolicyCoverageRepository(ISqlConnectionFactory cf) => _cf = cf;
+
+    public async Task<Guid> SaveAsync(SavePolicyCoverageRequest request, CancellationToken cancellationToken = default)
+    {
+        Validator.ValidateObject(request, new ValidationContext(request), true);
+        var ambient = PromotionTransaction.Current.Value;
+        using var connection = ambient is null ? await _cf.CreateOpenConnectionAsync(cancellationToken) : new PromotionTransaction.ConnectionLease(ambient);
+        var transaction = ambient ?? (SqlTransaction)connection.BeginTransaction(IsolationLevel.Serializable);
+        var savepoint = "Coverage" + Guid.NewGuid().ToString("N")[..20];
+        if (ambient is not null) transaction.Save(savepoint);
+        var repository = new PolicyCoverageRepository(new CoverageTransactionFactory(transaction));
+        try
+        {
+            var policyNumber = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
+                "SELECT PolicyNumber FROM Submissions.BoundPolicy WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0;",
+                new { request.TenantId, request.PolicyId }, transaction, cancellationToken: cancellationToken));
+            if (policyNumber is null) throw new InvalidOperationException("Policy was not found in the current tenant.");
+            Guid id;
+            PolicyCoverageDetailDto? before = null;
+            if (request.Create is { } create)
+            {
+                create.PolicyNumber = policyNumber;
+                create.CreatedByUserId = request.UserId;
+                foreach (var field in create.Fields)
+                {
+                    field.TenantId = request.TenantId;
+                    field.CreatedByUserId = request.UserId;
+                }
+                if (create.Fields.Select(x => x.FieldCode.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != create.Fields.Count)
+                    throw new ValidationException("Coverage field codes must be unique.");
+                id = await repository.CreateAsync(create, cancellationToken);
+            }
+            else
+            {
+                var update = request.Update!;
+                id = update.CoverageDetailId;
+                before = await repository.GetByIdAsync(request.TenantId, id, cancellationToken);
+                if (before is null || before.PolicyId != request.PolicyId)
+                    throw new InvalidOperationException("Coverage does not belong to this policy.");
+                var expected = request.ExpectedCoverage!;
+                if (expected.CoverageDetailId != id || expected.PolicyId != request.PolicyId || expected.TenantId != request.TenantId
+                    || (expected.ModifiedDateUtc ?? expected.CreatedDateUtc).Ticks != (before.ModifiedDateUtc ?? before.CreatedDateUtc).Ticks
+                    || JsonSerializer.Serialize(expected.Fields.OrderBy(x => x.FieldId)) != JsonSerializer.Serialize(before.Fields.OrderBy(x => x.FieldId)))
+                    throw new DBConcurrencyException("Coverage or fields changed. Reload before saving.");
+                var changedIds = request.UpdateFields.Select(x => x.FieldId).Concat(request.DeleteFieldIds).ToArray();
+                if (changedIds.Distinct().Count() != changedIds.Length || changedIds.Any(x => !before.Fields.Any(field => field.FieldId == x)))
+                    throw new InvalidOperationException("A coverage field is duplicated or does not belong to this coverage.");
+                var codes = before.Fields.Where(x => !request.DeleteFieldIds.Contains(x.FieldId) && !request.UpdateFields.Any(u => u.FieldId == x.FieldId)).Select(x => x.FieldCode)
+                    .Concat(request.UpdateFields.Select(x => x.FieldCode)).Concat(request.CreateFields.Select(x => x.FieldCode)).ToArray();
+                if (codes.Distinct(StringComparer.OrdinalIgnoreCase).Count() != codes.Length)
+                    throw new InvalidOperationException("Coverage field codes must be unique.");
+                update.ModifiedByUserId = request.UserId;
+                await repository.UpdateAsync(id, update, cancellationToken);
+                foreach (var field in request.UpdateFields)
+                {
+                    field.TenantId = request.TenantId;
+                    field.ModifiedByUserId = request.UserId;
+                    await repository.UpdateFieldAsync(field.FieldId, field, cancellationToken);
+                }
+                foreach (var field in request.CreateFields)
+                {
+                    field.TenantId = request.TenantId;
+                    field.CoverageDetailId = id;
+                    field.CreatedByUserId = request.UserId;
+                    await repository.CreateFieldAsync(field, cancellationToken);
+                }
+                foreach (var fieldId in request.DeleteFieldIds)
+                    await repository.DeleteFieldAsync(request.TenantId, fieldId, request.UserId, cancellationToken);
+            }
+            var after = await repository.GetByIdAsync(request.TenantId, id, cancellationToken);
+            await connection.ExecuteAsync(new CommandDefinition(@"INSERT Policy.PolicyAuditEvent
+(PolicyAuditEventId,TenantId,PolicyId,EntityType,EntityId,ActionCode,SourceCode,UserId,BeforeJson,AfterJson,CreatedByUserId)
+VALUES(NEWID(),@TenantId,@PolicyId,N'Coverage',@Id,N'Save',N'PolicyCoverage',@UserId,@BeforeJson,@AfterJson,@UserId);",
+                new { request.TenantId, request.PolicyId, Id = id, request.UserId, BeforeJson = before is null ? null : JsonSerializer.Serialize(before), AfterJson = JsonSerializer.Serialize(after) }, transaction, cancellationToken: cancellationToken));
+            if (ambient is null) transaction.Commit();
+            return id;
+        }
+        catch
+        {
+            if (ambient is null) transaction.Rollback();
+            else transaction.Rollback(savepoint);
+            throw;
+        }
+        finally
+        {
+            if (ambient is null) transaction.Dispose();
+        }
+    }
+
+    private sealed class CoverageTransactionFactory(SqlTransaction transaction) : ISqlConnectionFactory
+    {
+        public Task<IDbConnection> CreateOpenConnectionAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IDbConnection>(new PromotionTransaction.ConnectionLease(transaction));
+    }
 
     private const string DetailCols = @"CoverageDetailId, TenantId, PolicyId, PolicyNumber, CoverageTypeId, CoverageCode, CoverageName,
 LineOfBusinessCode, CoverageCategoryCode, CoverageFormCode, CoverageTriggerCode, ValuationBasisCode, TerritoryCode,

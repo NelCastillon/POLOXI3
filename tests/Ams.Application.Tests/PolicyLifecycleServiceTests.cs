@@ -136,8 +136,66 @@ public sealed class PolicyLifecycleServiceTests
         Assert.Null(repository.CommunicationRequest);
     }
 
+    [Fact]
+    public async Task UpdateEvidenceAsync_NormalizesAndForwardsRequest()
+    {
+        var repository = new FakePolicyLifecycleRepository();
+        var service = new PolicyLifecycleService(repository);
+        var request = EvidenceRequest();
+        request.CarrierTransactionNumber = "  carrier-reference  ";
+        request.DocumentRoleCode = "  evidence-role  ";
+        await service.UpdateEvidenceAsync(Guid.NewGuid(), request);
+        Assert.Same(request, repository.EvidenceRequest);
+        Assert.Equal("carrier-reference", request.CarrierTransactionNumber);
+        Assert.Equal("evidence-role", request.DocumentRoleCode);
+    }
+
+    [Theory]
+    [InlineData("transaction")]
+    [InlineData("tenant")]
+    [InlineData("policy")]
+    [InlineData("document")]
+    [InlineData("actor")]
+    [InlineData("reference")]
+    [InlineData("role")]
+    [InlineData("long-reference")]
+    [InlineData("long-role")]
+    public async Task UpdateEvidenceAsync_RejectsInvalidInputBeforePersistence(string invalid)
+    {
+        var repository = new FakePolicyLifecycleRepository();
+        var service = new PolicyLifecycleService(repository);
+        var request = EvidenceRequest();
+        var transactionId = Guid.NewGuid();
+        switch (invalid)
+        {
+            case "transaction": transactionId = Guid.Empty; break;
+            case "tenant": request.TenantId = Guid.Empty; break;
+            case "policy": request.PolicyId = Guid.Empty; break;
+            case "document": request.DocumentId = Guid.Empty; break;
+            case "actor": request.ModifiedByUserId = null; break;
+            case "reference": request.CarrierTransactionNumber = " "; break;
+            case "role": request.DocumentRoleCode = " "; break;
+            case "long-reference": request.CarrierTransactionNumber = new string('x', 161); break;
+            case "long-role": request.DocumentRoleCode = new string('x', 81); break;
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateEvidenceAsync(transactionId, request));
+        Assert.Null(repository.EvidenceRequest);
+    }
+
+    private static UpdatePolicyLifecycleEvidenceRequest EvidenceRequest() => new()
+    {
+        TenantId = Guid.NewGuid(), PolicyId = Guid.NewGuid(), DocumentId = Guid.NewGuid(),
+        ModifiedByUserId = Guid.NewGuid(), CarrierTransactionNumber = "reference", DocumentRoleCode = "role"
+    };
+
     private sealed class FakePolicyLifecycleRepository : IPolicyLifecycleRepository
     {
+        public UpdatePolicyLifecycleEvidenceRequest? EvidenceRequest { get; private set; }
+        public Task UpdateEvidenceAsync(Guid policyTransactionId, UpdatePolicyLifecycleEvidenceRequest request, CancellationToken cancellationToken = default)
+        {
+            EvidenceRequest = request;
+            return Task.CompletedTask;
+        }
         public PolicyServicingWorkspaceDto? Workspace { get; set; }
         public PolicyServicingActionResultDto ActionResult { get; set; } = new();
         public Guid TenantId { get; private set; }

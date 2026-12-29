@@ -6,6 +6,19 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 
 public sealed class EndorsementAccountingRepository(ISqlConnectionFactory factory) : IEndorsementAccountingRepository
 {
+    private const string ApplyCreditSql = """
+SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN;
+EXEC Billing.ApplyEndorsementCredit @TenantId=@TenantId,@AllocationId=@AllocationId,@CreditId=@CreditId,@InstallmentId=@InstallmentId,@Amount=@Amount,@UserId=@UserId,@Notes=@Notes,@Reverse=@Reverse;
+UPDATE s SET OutstandingBalance=COALESCE((SELECT SUM(i.BalanceAmount) FROM Billing.Invoice i WHERE i.TenantId=s.TenantId AND i.PolicyId=s.PolicyId AND i.PolicyTermId=s.PolicyTermId AND i.CurrencyCode=s.CurrencyCode AND i.IsDeleted=0),0),
+    ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@UserId
+FROM Accounting.PolicyAccountingState s
+WHERE s.TenantId=@TenantId AND s.IsDeleted=0 AND
+    (EXISTS(SELECT 1 FROM Billing.EndorsementCredit c WHERE c.TenantId=s.TenantId AND c.CreditId=@CreditId AND c.PolicyId=s.PolicyId AND c.CurrencyCode=s.CurrencyCode AND c.IsDeleted=0)
+    OR EXISTS(SELECT 1 FROM Billing.EndorsementCreditAllocation a JOIN Billing.AgencyBillReceivable r ON r.TenantId=a.TenantId AND r.AgencyBillReceivableId=a.AgencyBillReceivableId AND r.IsDeleted=0
+        WHERE a.TenantId=s.TenantId AND a.AllocationId=@AllocationId AND a.CreditId=@CreditId AND a.IsDeleted=0 AND r.PolicyId=s.PolicyId AND r.CurrencyCode=s.CurrencyCode));
+COMMIT;
+""";
+
     public async Task<IReadOnlyList<EndorsementChartAccountDto>> GetChartAccountsAsync(Guid tenantId, CancellationToken ct)
     {
         using var cn = await factory.CreateOpenConnectionAsync(ct);
@@ -61,7 +74,7 @@ COMMIT;
     {
         if (request.AllocationId == Guid.Empty || request.AgencyBillInstallmentId == Guid.Empty) throw new ArgumentException("Allocation and installment IDs are required.");
         using var cn = await factory.CreateOpenConnectionAsync(ct);
-        await cn.ExecuteAsync(new CommandDefinition("Billing.ApplyEndorsementCredit", new { request.TenantId, request.AllocationId, creditId, InstallmentId = request.AgencyBillInstallmentId, request.Amount, userId, request.Notes }, commandType: System.Data.CommandType.StoredProcedure, cancellationToken: ct));
+        await cn.ExecuteAsync(new CommandDefinition(ApplyCreditSql, new { request.TenantId, request.AllocationId, CreditId = creditId, InstallmentId = request.AgencyBillInstallmentId, request.Amount, UserId = userId, request.Notes, Reverse = false }, cancellationToken: ct));
     }
 
     public async Task ReverseAsync(Guid tenantId, Guid creditId, Guid allocationId, Guid? userId, CancellationToken ct)

@@ -32,10 +32,10 @@
 
 <div class="rnw-kpi-strip">
     @Kpi("bi-stack", "Total", FilterSource.Count().ToString(), PremiumAtStake.ToString("C0"), "rnw-kpi-total", null)
-    @Kpi("bi-hourglass", "Not Started", CountStage("Not Started").ToString(), "Renewal not started", "rnw-kpi-new", "stage:Not Started")
-    @Kpi("bi-arrow-clockwise", "In Progress", CountStage("In Progress").ToString(), "Active renewal work", "rnw-kpi-progress", "stage:In Progress")
-    @Kpi("bi-quote", "Quoted", CountStage("Quoted").ToString(), "Quoted renewals", "rnw-kpi-quoted", "stage:Quoted")
-    @Kpi("bi-check-circle", "Renewed", CountStage("Renewed").ToString(), RetentionRate, "rnw-kpi-renewed", "stage:Renewed")
+    @foreach (var stage in _stages)
+    {
+        @Kpi("bi-arrow-repeat", stage.DisplayName, CountStage(stage.OptionCode).ToString(), stage.DisplayName, "rnw-kpi-progress", $"stage:{stage.OptionCode}")
+    }
     @Kpi("bi-exclamation-triangle", "Urgent", FilterSource.Count(IsUrgent).ToString(), "Expiring within 30 days or overdue task", "rnw-kpi-risk", "urgent")
 </div>
 
@@ -49,6 +49,10 @@
     <span class="rnw-filter-count">@Filtered.Count() item(s)</span>
 </div>
 
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
 @if (_loading)
 {
     <div class="mt-loading"><div class="um-spinner"></div><span>Loading @Title.ToLowerInvariant()...</span></div>
@@ -122,8 +126,8 @@ else
     RenewalWorkRow? _selected;
     readonly List<RenewalWorkRow> _rows = [];
 
-    readonly List<Ams.Application.Features.Operations.OperationalOptionDto> _stages = [];
-    readonly List<Ams.Application.Features.Operations.OperationalOptionDto> _activityTypes = [];
+    readonly List<Ams.Application.Common.Dtos.RenewalWorkflowOptionDto> _stages = [];
+    string? _loadError;
     string ModeKey => Mode.Trim().ToLowerInvariant();
     IEnumerable<RenewalWorkRow> FilterSource => _rows;
     IEnumerable<RenewalWorkRow> Filtered => FilterSource.Where(x => MatchesKpi(x)
@@ -154,14 +158,33 @@ else
     protected override async Task OnInitializedAsync()
     {
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Renewals", "/renewals"), new(Title, CurrentUrl));
-        var context = await CurrentUser.RequireAsync();
-        _stages.AddRange(await Api.GetOperationalOptionsAsync(context.TenantId, "RenewalStage") ?? []);
-        _activityTypes.AddRange(await Api.GetOperationalOptionsAsync(context.TenantId, "ActivityType") ?? []);
         await LoadAsync();
     }
 
     string CurrentUrl => ModeKey switch { "pipeline" => "/renewals/pipeline", "activities" => "/renewals/activities", _ => "/renewals" };
-    async Task LoadAsync() { _loading = true; await Task.Delay(0); if (_rows.Count == 0) BuildStub(); _selected ??= Filtered.FirstOrDefault(); _loading = false; }
+    async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            var context = await CurrentUser.RequireAsync();
+            var center = await Api.GetRenewalRetentionCenterAsync(context.TenantId) ?? throw new InvalidOperationException("Renewal data was not returned.");
+            _rows.Clear();
+            _stages.Clear();
+            _stages.AddRange(center.Options.Where(x => x.OptionGroupCode == "Stage").OrderBy(x => x.SortOrder));
+            foreach (var item in center.Cases)
+            {
+                var activities = center.Activities.Where(x => x.RetentionCaseId == item.RetentionCaseId).ToList();
+                if (ModeKey == "activities")
+                    foreach (var activity in activities) _rows.Add(ToRow(item, activity));
+                else _rows.Add(ToRow(item, null));
+            }
+            _selected = _selected is null ? Filtered.FirstOrDefault() : Filtered.FirstOrDefault(x => x.Id == _selected.Id);
+        }
+        catch (Exception ex) { _rows.Clear(); _selected = null; _loadError = $"Renewal load failed: {ex.Message}"; }
+        finally { _loading = false; }
+    }
     bool MatchesKpi(RenewalWorkRow x) => _activeFilter switch { "urgent" => IsUrgent(x), _ when _activeFilter.StartsWith("stage:") => x.Stage == _activeFilter[6..], _ => true };
     int CountStage(string stage) => FilterSource.Count(x => x.Stage == stage);
     void ResetFilters() { _search = _stageFilter = _lobFilter = _producerFilter = _activeFilter = string.Empty; _daysFilter = 0; }
@@ -169,11 +192,25 @@ else
     void SetStageFilter(string stage) => SetFilter($"stage:{stage}");
     void Select(RenewalWorkRow row) => _selected = row;
     void Open(RenewalWorkRow row) => Nav.NavigateTo($"/renewals/{row.Id}");
-    Task PrimaryActionAsync() => ModeKey == "pipeline" ? NavigateAsync("/renewals") : ToastAsync($"{PrimaryText} started.");
+    Task PrimaryActionAsync() => NavigateAsync(ModeKey == "pipeline" ? "/renewals" : "/renewals/retention-center");
     Task NavigateAsync(string url) { Nav.NavigateTo(url); return Task.CompletedTask; }
-    Task LogActivityAsync(RenewalWorkRow row) => ToastAsync($"Activity logged for {row.AccountName}.");
-    Task QuoteAsync(RenewalWorkRow row) => ToastAsync($"Quote workflow started for {row.PolicyNumber}.");
-    Task MoveNextAsync(RenewalWorkRow row) { var index = _stages.FindIndex(x => x.OptionCode == row.Stage); if (index >= 0 && index < _stages.Count - 1) row.Stage = _stages[index + 1].OptionCode; return ToastAsync($"Moved {row.PolicyNumber} to {row.Stage}."); }
+    Task LogActivityAsync(RenewalWorkRow row) => NavigateAsync($"/renewals/{row.Id}");
+    async Task QuoteAsync(RenewalWorkRow row)
+    {
+        try
+        {
+            var context = await CurrentUser.RequireAsync();
+            await Api.LaunchRenewalPlacementAsync(row.Id, new Ams.Application.Features.RenewalRetention.LaunchRenewalPlacementRequest(context.TenantId, context.UserId));
+            var detail = await Api.GetRenewalRetentionDetailAsync(row.Id);
+            if (detail?.Case.RenewalSubmissionId is not { } submissionId) throw new InvalidOperationException("No linked renewal submission was returned.");
+            Nav.NavigateTo($"/submissions/{submissionId}?tab=quotes");
+        }
+        catch (Exception ex)
+        {
+            if (_toast is not null) await _toast.ShowAsync(new ToastModel { Title = Title, Content = $"Renewal placement failed: {ex.Message}", CssClass = "enterprise-toast-danger" });
+        }
+    }
+    Task MoveNextAsync(RenewalWorkRow row) => NavigateAsync("/renewals/retention-center");
     async Task ToastAsync(string message) { if (_toast is not null) await _toast.ShowAsync(new ToastModel { Title = Title, Content = message, CssClass = "enterprise-toast-success" }); }
 
     bool IsUrgent(RenewalWorkRow row) => row.DaysToExpiry <= 30 && row.Stage is not "Renewed" and not "Lost" and not "Non-Renewed" || ModeKey == "activities" && row.ActivityType == "Task" && !row.IsCompleted && row.ActivityDate.Date < DateTime.Today;
@@ -186,41 +223,18 @@ else
     RenderFragment Kpi(string icon, string label, string value, string title, string css, string? filter) => @<button class="rnw-kpi-card @css @(_activeFilter == (filter ?? string.Empty) ? "rnw-kpi-active" : "")" title="@title" @onclick="() => SetFilter(filter)"><div class="rnw-kpi-val">@value</div><div class="rnw-kpi-lbl"><i class="bi @icon"></i> @label</div><small>@title</small></button>;
     RenderFragment DetailPanel() => @<text>@if (_selected is not null) { <aside class="rnw-detail-panel"><div class="rnw-detail-header"><span class="rnw-chip rnw-chip-stage">@_selected.Stage</span><button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => _selected = null"><i class="bi bi-x-lg"></i></button></div><h3>@_selected.AccountName</h3><p>@_selected.PolicyNumber - @_selected.Lob</p><div class="rnw-detail-grid"><div><span>Carrier</span><strong>@_selected.Carrier</strong></div><div><span>Premium</span><strong>@_selected.CurrentPremium.ToString("C0")</strong></div><div><span>Expiry</span><strong>@_selected.ExpiryDate.ToString("d")</strong></div><div><span>Days</span><strong>@DaysLabel(_selected.DaysToExpiry)</strong></div><div><span>Risk</span><strong>@_selected.RetentionRiskScore</strong></div><div><span>Producer</span><strong>@_selected.Producer</strong></div><div><span>Assigned</span><strong>@_selected.AssignedTo</strong></div><div><span>Open Tasks</span><strong>@_selected.OpenTasks</strong></div></div><div class="rnw-detail-actions"><button class="um-btn um-btn-primary" @onclick="() => Open(_selected)"><i class="bi bi-arrow-right"></i> Open</button><button class="um-btn um-btn-ghost" @onclick="() => LogActivityAsync(_selected)"><i class="bi bi-lightning"></i> Log Activity</button><button class="um-btn um-btn-ghost" @onclick="() => MoveNextAsync(_selected)"><i class="bi bi-arrow-right-circle"></i> Move Stage</button><button class="um-btn um-btn-ghost" @onclick="() => QuoteAsync(_selected)"><i class="bi bi-quote"></i> Quote</button></div></aside> }</text>;
 
-    void BuildStub()
+    RenewalWorkRow ToRow(Ams.Application.Common.Dtos.RenewalRetentionCaseDto item, Ams.Application.Common.Dtos.RenewalRetentionActivityDto? activity) => new()
     {
-        var rng = new Random(73);
-        string[] accounts = ["Sullivan Mfg. LLC", "Bridgewater Hotels", "Metro Freight Co.", "PineCrest Builders", "Omega Tech Corp.", "BlueSky Aviation", "Harbor Fresh Foods", "Summit Properties LLC"];
-        string[] lobs = ["General Liability", "Commercial Auto", "Commercial Property", "Workers Comp", "Umbrella", "Professional Liability", "Home/Dwelling", "Personal Auto"];
-        string[] carriers = ["Travelers", "Chubb", "Zurich", "AIG", "Hartford", "CNA", "Liberty Mutual"];
-        string[] producers = ["Maria Santos", "James Park", "Kevin Obi", "Sarah Kim", "Lisa Chen"];
-        string[] subjects = ["Renewal questionnaire sent", "Loss runs requested", "Carrier quote follow-up", "Coverage review meeting", "Premium change discussion", "Remarketing strategy call"];
-        for (var i = 1; i <= 80; i++)
-        {
-            var days = rng.Next(-10, 130);
-            var type = _activityTypes[rng.Next(_activityTypes.Count)].OptionCode;
-            _rows.Add(new RenewalWorkRow
-            {
-                AccountName = accounts[rng.Next(accounts.Length)],
-                PolicyNumber = $"POL-2025-{rng.Next(10000, 99999)}",
-                Lob = lobs[rng.Next(lobs.Length)],
-                Carrier = carriers[rng.Next(carriers.Length)],
-                ExpiryDate = DateTime.Today.AddDays(days),
-                DaysToExpiry = days,
-                Stage = _stages[rng.Next(_stages.Count)].OptionCode,
-                RetentionRiskScore = rng.Next(5, 98),
-                CurrentPremium = rng.Next(2500, 115000),
-                ProjectedPremium = rng.Next(2) == 0 ? null : rng.Next(3000, 125000),
-                LossRatio = rng.Next(0, 115),
-                Producer = producers[rng.Next(producers.Length)],
-                AssignedTo = producers[rng.Next(producers.Length)],
-                OpenTasks = rng.Next(0, 8),
-                ActivityType = type,
-                ActivitySubject = subjects[rng.Next(subjects.Length)],
-                ActivityDate = DateTime.Today.AddDays(-rng.Next(0, 30)).AddHours(rng.Next(8, 17)),
-                IsCompleted = rng.Next(3) == 0
-            });
-        }
-    }
+        Id = item.RetentionCaseId, AccountName = item.AccountName, PolicyNumber = item.PolicyNumber,
+        Lob = item.LineOfBusiness, Carrier = item.Carrier, ExpiryDate = item.ExpirationDate,
+        DaysToExpiry = item.DaysToExpiration,
+        Stage = _stages.FirstOrDefault(x => x.OptionCode == item.Stage || x.DisplayName == item.Stage)?.OptionCode ?? item.Stage,
+        RetentionRiskScore = item.RiskScore, CurrentPremium = item.CurrentPremium, ProjectedPremium = item.ProposedPremium,
+        Producer = item.Producer, AssignedTo = item.AssignedToName ?? string.Empty,
+        ActivityType = activity?.ActivityType ?? string.Empty, ActivitySubject = activity?.Subject ?? string.Empty,
+        ActivityDate = activity?.ActivityDateUtc ?? item.LastTouchDateUtc ?? item.ExpirationDate,
+        IsCompleted = activity?.Outcome == "Completed"
+    };
 
     sealed record Group<T>(string Label, List<T> Items);
     sealed class RenewalWorkRow

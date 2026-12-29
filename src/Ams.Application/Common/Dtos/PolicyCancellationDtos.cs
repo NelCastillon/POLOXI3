@@ -5,6 +5,7 @@ public sealed class PolicyCancellationDto
     public Guid CancellationId { get; set; }
     public Guid TenantId { get; set; }
     public Guid? PolicyId { get; set; }
+    public Guid? PolicyTransactionId { get; set; }
     public Guid? AccountId { get; set; }
     public string CancellationNumber { get; set; } = string.Empty;
     public string PolicyNumber { get; set; } = string.Empty;

@@ -14,6 +14,13 @@ public sealed class AcknowledgementService : IAcknowledgementService
         _repository = repository;
     }
 
+    public Task<Guid> AcknowledgeAsync(Guid tenantId, Guid policyDocumentId, Guid userId, string? ipAddress, CancellationToken ct = default)
+    {
+        if (tenantId == Guid.Empty || policyDocumentId == Guid.Empty || userId == Guid.Empty)
+            throw new InvalidOperationException("Tenant, policy document, and authenticated user are required for acknowledgment.");
+        return _repository.AcknowledgeAsync(tenantId, policyDocumentId, userId, ipAddress, ct);
+    }
+
     public Task<IReadOnlyList<PendingAcknowledgementDto>> GetPendingAsync(Guid? tenantId, Guid? policyId, string? searchTerm, CancellationToken ct = default)
         => _repository.GetPendingAsync(tenantId, policyId, searchTerm, ct);
 

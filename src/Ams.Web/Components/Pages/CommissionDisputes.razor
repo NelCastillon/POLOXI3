@@ -4,6 +4,7 @@
 @inject CurrentUserContext CurrentUser
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
+@inject ConfirmationDialogService Confirmations
 
 <PageTitle>Commission Exceptions &amp; Disputes - AMS</PageTitle>
 
@@ -164,6 +165,7 @@ else
     private readonly List<string> _exTypes = ["Missing Payment","Rate Mismatch","Split Error","Clawback Dispute","Override Error","House Account Dispute","Calculation Error","Other"];
 
     private List<ExRow> _rows = [];
+    private List<CommissionDisputeDto> _sourceRows = [];
 
     private IEnumerable<ExRow> FilteredRows => _rows.Where(r =>
         (string.IsNullOrEmpty(_searchTerm)   || r.Producer.Contains(_searchTerm, StringComparison.OrdinalIgnoreCase) || r.Description.Contains(_searchTerm, StringComparison.OrdinalIgnoreCase)) &&
@@ -188,7 +190,8 @@ else
         try
         {
             var result = await Api.SearchCommissionDisputesAsync(_tenantId, _searchTerm);
-            _rows = result?.Items.Select(ToRow).ToList() ?? [];
+            _sourceRows = result?.Items.ToList() ?? [];
+            _rows = _sourceRows.Select(ToRow).ToList();
         }
         catch (Exception ex)
         {
@@ -217,16 +220,19 @@ else
         }
     }
 
-    async Task Review(ExRow r)  { await UpdAsync(r, "In Review"); await _toast.ShowAsync(new ToastModel { Content = "Marked In Review.", CssClass = "enterprise-toast-info" }); }
-    async Task Resolve(ExRow r) { await UpdAsync(r, "Resolved", DateTime.Today); await _toast.ShowAsync(new ToastModel { Content = "Exception resolved.", CssClass = "enterprise-toast-success" }); }
-    async Task Deny(ExRow r)    { await UpdAsync(r, "Denied", DateTime.Today); await _toast.ShowAsync(new ToastModel { Content = "Exception denied.", CssClass = "enterprise-toast-warning" }); }
+    Task Review(ExRow r) => UpdAsync(r, "In Review");
+    async Task Resolve(ExRow r) { if (await Confirmations.ConfirmAsync("Resolve dispute", "Confirm this reviewed dispute is resolved?", "Resolve")) await UpdAsync(r, "Resolved", DateTime.UtcNow); }
+    async Task Deny(ExRow r) { if (await Confirmations.ConfirmAsync("Deny dispute", "Confirm denial of this dispute?", "Deny")) await UpdAsync(r, "Denied", DateTime.UtcNow); }
 
     async Task UpdAsync(ExRow r, string s, DateTime? d = null)
     {
         try
         {
-            await Api.UpdateCommissionDisputeAsync(r.Id, new UpdateCommissionDisputeRequest { TenantId = _tenantId, DisputeId = r.Id, DisputeDate = DateOnly.FromDateTime(r.RaisedDate), DisputeReason = $"{r.Type} - {r.Description}", DisputedAmount = r.DisputedAmount, Resolution = r.Reference, StatusCode = s, ResolvedDateUtc = d });
+            var source = _sourceRows.Single(x => x.DisputeId == r.Id);
+            if (source.StatusCode is "Resolved" or "Denied") throw new InvalidOperationException("This dispute is already finalized.");
+            await Api.UpdateCommissionDisputeAsync(r.Id, new UpdateCommissionDisputeRequest { TenantId = _tenantId, DisputeId = r.Id, PayeeId = source.PayeeId, TransactionId = source.TransactionId, DisputeDate = source.DisputeDate, DisputeReason = source.DisputeReason, DisputedAmount = source.DisputedAmount, Resolution = source.Resolution, StatusCode = s, ResolvedDateUtc = d, ResolvedByUserId = d.HasValue ? _tenantAdminUserId : null, ModifiedByUserId = _tenantAdminUserId });
             await LoadAsync();
+            await _toast.ShowAsync(new ToastModel { Content = $"Dispute marked {s}.", CssClass = "enterprise-toast-success" });
         }
         catch (Exception ex)
         {

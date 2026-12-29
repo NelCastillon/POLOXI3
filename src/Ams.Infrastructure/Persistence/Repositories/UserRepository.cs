@@ -76,6 +76,8 @@ ORDER BY title.CategoryCode,title.SortOrder,title.JobTitleName;
         var id = Guid.NewGuid();
         const string sql = @"IF @DepartmentId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.Department WHERE DepartmentId=@DepartmentId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0)
 THROW 51062,N'The selected department is not active for this tenant.',1;
+IF @BranchId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.Branch WHERE BranchId=@BranchId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0)
+THROW 51062,N'The selected branch is not active for this tenant.',1;
 IF @JobTitleId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM IAM.JobTitle WHERE JobTitleId=@JobTitleId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0)
 THROW 51060,N'The selected job title is not active for this tenant.',1;
 IF @JobTitleId IS NOT NULL AND @DepartmentId IS NULL THROW 51063,N'A department is required when a job title is selected.',1;
@@ -83,10 +85,11 @@ IF @JobTitleId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.DepartmentJobTitl
 THROW 51064,N'The selected job title is not eligible for this department.',1;
 DECLARE @DepartmentName NVARCHAR(255)=(SELECT DepartmentName FROM Agency.Department WHERE DepartmentId=@DepartmentId AND TenantId=@TenantId);
 DECLARE @JobTitleName NVARCHAR(150)=(SELECT JobTitleName FROM IAM.JobTitle WHERE JobTitleId=@JobTitleId AND TenantId=@TenantId);
-INSERT INTO IAM.[User] (UserId,TenantId,BranchId,UserName,Email,FullName,DisplayName,PhoneNumber,UserTypeCode,StatusCode,TimeZoneCode,LocaleCode,DepartmentId,Department,JobTitleId,JobTitle,MfaEnabled,IsLockedOut,FailedLoginAttempts,CreatedByUserId,CreatedDateUtc,IsDeleted)
-VALUES (@UserId,@TenantId,@BranchId,@UserName,@Email,@FullName,@DisplayName,@PhoneNumber,@UserTypeCode,'Active',@TimeZoneCode,@LocaleCode,@DepartmentId,@DepartmentName,@JobTitleId,@JobTitleName,0,0,0,@CreatedByUserId,GETUTCDATE(),0);";
+INSERT INTO IAM.[User] (UserId,TenantId,BranchId,UserName,Email,FirstName,LastName,FullName,DisplayName,PhoneNumber,UserTypeCode,StatusCode,IsActive,TimeZoneCode,LocaleCode,DepartmentId,Department,JobTitleId,JobTitle,MfaEnabled,IsLockedOut,FailedLoginAttempts,CreatedByUserId,CreatedDateUtc,IsDeleted)
+VALUES (@UserId,@TenantId,@BranchId,@UserName,@Email,@FirstName,@LastName,@FullName,@DisplayName,@PhoneNumber,@UserTypeCode,'Active',1,@TimeZoneCode,@LocaleCode,@DepartmentId,@DepartmentName,@JobTitleId,@JobTitleName,@MfaRequired,0,0,@CreatedByUserId,GETUTCDATE(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = id, request.TenantId, request.BranchId, request.UserName, request.Email, request.FullName, request.DisplayName, request.PhoneNumber, request.UserTypeCode, request.TimeZoneCode, request.LocaleCode, request.DepartmentId, request.JobTitleId, request.CreatedByUserId }, cancellationToken: cancellationToken));
+        var names = request.FullName.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = id, request.TenantId, request.BranchId, request.UserName, request.Email, request.FullName, FirstName = names.FirstOrDefault() ?? "", LastName = names.Length > 1 ? names[1] : "", request.DisplayName, request.PhoneNumber, request.UserTypeCode, request.TimeZoneCode, request.LocaleCode, request.DepartmentId, request.JobTitleId, request.MfaRequired, request.CreatedByUserId }, cancellationToken: cancellationToken));
         return id;
     }
 
@@ -95,6 +98,8 @@ VALUES (@UserId,@TenantId,@BranchId,@UserName,@Email,@FullName,@DisplayName,@Pho
         const string sql = """
 DECLARE @TenantId UNIQUEIDENTIFIER=(SELECT TenantId FROM IAM.[User] WHERE UserId=@UserId AND IsDeleted=0);
 IF @TenantId IS NULL THROW 51061,N'User not found.',1;
+IF @UpdateBranch=1 AND @BranchId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.Branch WHERE BranchId=@BranchId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0)
+    THROW 51062,N'The selected branch is not active for this tenant.',1;
 IF @DepartmentId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.Department WHERE DepartmentId=@DepartmentId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0)
     THROW 51062,N'The selected department is not active for this tenant.',1;
 IF @JobTitleId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM IAM.JobTitle WHERE JobTitleId=@JobTitleId AND TenantId=@TenantId AND IsActive=1 AND IsDeleted=0)
@@ -104,29 +109,30 @@ IF @JobTitleId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Agency.DepartmentJobTitl
     THROW 51064,N'The selected job title is not eligible for this department.',1;
 DECLARE @DepartmentName NVARCHAR(255)=(SELECT DepartmentName FROM Agency.Department WHERE DepartmentId=@DepartmentId AND TenantId=@TenantId);
 DECLARE @JobTitleName NVARCHAR(150)=(SELECT JobTitleName FROM IAM.JobTitle WHERE JobTitleId=@JobTitleId AND TenantId=@TenantId);
-UPDATE IAM.[User] SET FullName=@FullName,DisplayName=@DisplayName,PhoneNumber=@PhoneNumber,DepartmentId=@DepartmentId,Department=@DepartmentName,JobTitleId=@JobTitleId,JobTitle=@JobTitleName,TimeZoneCode=@TimeZoneCode,LocaleCode=@LocaleCode,ModifiedByUserId=@ModifiedByUserId,ModifiedDateUtc=GETUTCDATE() WHERE UserId=@UserId AND IsDeleted=0;
+UPDATE IAM.[User] SET FullName=@FullName,FirstName=@FirstName,LastName=@LastName,DisplayName=@DisplayName,PhoneNumber=@PhoneNumber,DepartmentId=@DepartmentId,Department=@DepartmentName,JobTitleId=@JobTitleId,JobTitle=@JobTitleName,TimeZoneCode=@TimeZoneCode,LocaleCode=@LocaleCode,BranchId=CASE WHEN @UpdateBranch=1 THEN @BranchId ELSE BranchId END,MfaEnabled=COALESCE(@MfaRequired,MfaEnabled),ModifiedByUserId=@ModifiedByUserId,ModifiedDateUtc=GETUTCDATE() WHERE UserId=@UserId AND IsDeleted=0;
 """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { request.UserId, request.FullName, request.DisplayName, request.PhoneNumber, request.DepartmentId, request.JobTitleId, request.TimeZoneCode, request.LocaleCode, request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        var names = request.FullName.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { request.UserId, request.FullName, FirstName = names.FirstOrDefault() ?? "", LastName = names.Length > 1 ? names[1] : "", request.DisplayName, request.PhoneNumber, request.DepartmentId, request.JobTitleId, request.TimeZoneCode, request.LocaleCode, request.BranchId, request.UpdateBranch, request.MfaRequired, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     public async Task SetActiveAsync(Guid userId, bool isActive, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
     {
-        const string sql = "UPDATE IAM.[User] SET StatusCode = @StatusCode, ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
+        const string sql = "UPDATE IAM.[User] SET IsActive = @IsActive, StatusCode = CASE WHEN @IsActive = 0 THEN 'Inactive' WHEN IsLocked = 1 OR IsLockedOut = 1 THEN 'Locked' ELSE 'Active' END, ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = userId, StatusCode = isActive ? "Active" : "Inactive", ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = userId, IsActive = isActive, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     public async Task LockAsync(Guid userId, DateTime? lockoutEnd, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
     {
-        const string sql = "UPDATE IAM.[User] SET IsLockedOut = 1, LockoutEndDateUtc = @LockoutEnd, StatusCode = 'Locked', ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
+        const string sql = "UPDATE IAM.[User] SET IsLocked = 1, IsLockedOut = 1, LockoutEndDateUtc = @LockoutEnd, StatusCode = 'Locked', ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = userId, LockoutEnd = lockoutEnd, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     public async Task UnlockAsync(Guid userId, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
     {
-        const string sql = "UPDATE IAM.[User] SET IsLockedOut = 0, LockoutEndDateUtc = NULL, FailedLoginAttempts = 0, StatusCode = 'Active', ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
+        const string sql = "UPDATE IAM.[User] SET IsLocked = 0, IsLockedOut = 0, LockoutEndDateUtc = NULL, FailedLoginAttempts = 0, StatusCode = CASE WHEN IsActive = 1 THEN 'Active' ELSE 'Inactive' END, ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = userId, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
     }
@@ -140,7 +146,7 @@ UPDATE IAM.[User] SET FullName=@FullName,DisplayName=@DisplayName,PhoneNumber=@P
 
     public async Task AssignBranchAsync(Guid userId, Guid? branchId, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
     {
-        const string sql = "UPDATE IAM.[User] SET BranchId = @BranchId, ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
+        const string sql = "IF @BranchId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Agency.Branch b JOIN IAM.[User] u ON u.TenantId = b.TenantId WHERE u.UserId = @UserId AND u.IsDeleted = 0 AND b.BranchId = @BranchId AND b.IsDeleted = 0) THROW 50001, 'Branch must belong to the user tenant.', 1; UPDATE IAM.[User] SET BranchId = @BranchId, ModifiedByUserId = @ModifiedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserId = @UserId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { UserId = userId, BranchId = branchId, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
     }

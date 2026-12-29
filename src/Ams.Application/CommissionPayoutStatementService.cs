@@ -15,6 +15,9 @@ public sealed class CommissionPayoutStatementService : ICommissionPayoutStatemen
     public Task<CommissionPayoutStatementDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => _repository.GetByIdAsync(id, cancellationToken);
 
+    public Task<IReadOnlyList<CommissionStatementItemDto>> GetItemsAsync(Guid tenantId, Guid statementId, CancellationToken cancellationToken = default)
+        => _repository.GetItemsAsync(tenantId, statementId, cancellationToken);
+
     public Task<PagedResult<CommissionPayoutStatementDto>> SearchAsync(Guid tenantId, string? searchTerm, string? statusCode = null, Guid? payeeId = null, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
         => _repository.SearchAsync(tenantId, searchTerm, statusCode, payeeId, pageNumber, pageSize, cancellationToken);
 
@@ -30,5 +33,8 @@ public sealed class CommissionPayoutStatementService : ICommissionPayoutStatemen
         => _repository.UpdateAsync(id, request, cancellationToken);
 
     public Task<IReadOnlyList<Guid>> GenerateAsync(GenerateCommissionPayoutStatementsRequest request, CancellationToken cancellationToken = default)
-        => _repository.GenerateAsync(request, cancellationToken);
+    {
+        System.ComponentModel.DataAnnotations.Validator.ValidateObject(request, new(request), validateAllProperties: true);
+        return _repository.GenerateAsync(request, cancellationToken);
+    }
 }

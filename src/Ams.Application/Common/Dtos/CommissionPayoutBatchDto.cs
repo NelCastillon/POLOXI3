@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class CommissionPayoutBatchDto
@@ -11,6 +14,8 @@ public sealed class CommissionPayoutBatchDto
     public int PayoutCount { get; set; }
     public string StatusCode { get; set; } = string.Empty;
     public Guid? ProcessedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ProcessedDateUtc { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

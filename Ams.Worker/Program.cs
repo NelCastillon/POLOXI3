@@ -70,6 +70,7 @@ builder.Services.AddHostedService<NotificationDeliveryWorkerService>();
 builder.Services.AddHostedService<QuoteRequestFollowUpWorkerService>();
 builder.Services.AddHostedService<ApiRatingConnectorWorkerService>();
 builder.Services.AddHostedService<CertificateRenewalWorkerService>();
+builder.Services.AddHostedService<CertificateDeliveryWorkerService>();
 builder.Services.AddHostedService<LeadDncScreeningWorker>();
 builder.Services.AddHostedService<PolicyRenewalInitiationWorkerService>();
 builder.Services.AddHostedService<PolicyGenerationWorkerService>();

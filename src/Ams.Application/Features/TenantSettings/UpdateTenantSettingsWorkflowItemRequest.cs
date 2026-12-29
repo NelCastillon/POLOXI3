@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
 
 namespace Ams.Application.Features.TenantSettings;
 
@@ -25,6 +27,7 @@ public sealed class UpdateTenantSettingsWorkflowItemRequest
     [Required, MaxLength(200)]
     public string OwnerName { get; init; } = string.Empty;
 
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? DueDateUtc { get; init; }
 
     [Required, MaxLength(40)]

@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class AccessReviewCampaignDto
@@ -21,6 +24,8 @@ public sealed class AccessReviewCampaignDto
     public int     EscalateCount      { get; set; }
     public Guid    CreatedByUserId    { get; set; }
     public string? CreatedByFullName  { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime  CreatedDateUtc   { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ModifiedDateUtc  { get; set; }
 }

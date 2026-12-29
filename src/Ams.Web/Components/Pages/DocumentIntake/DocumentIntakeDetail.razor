@@ -212,23 +212,29 @@
             }
         </section>
 
-        <section class="intake-panel di-section-panel">
+        <section class="intake-panel di-section-panel di-field-review" aria-labelledby="di-reviewed-fields">
             <div class="di-section-heading">
-                <span><i class="bi bi-ui-checks-grid"></i></span>
+                <span><i class="bi bi-ui-checks-grid" aria-hidden="true"></i></span>
                 <div>
                     <h2 class="h5" id="di-reviewed-fields" tabindex="-1">Extracted and normalized values</h2>
                     <p>Compare OCR extraction, knowledge normalization, and reviewer-approved values.</p>
                 </div>
+                <small class="di-field-count">@_detail.DraftFields.Count fields</small>
             </div>
             @if (_detail.DraftFields.Count == 0)
             {
                 <div class="di-empty-state"><i class="bi bi-text-paragraph" aria-hidden="true"></i><div><strong>Extracted values will appear here</strong><p>After processing, compare source values, normalized data, and reviewer decisions in one place.</p></div></div>
             }
+            <div class="di-field-list">
             @foreach (var field in _detail.DraftFields)
             {
-                <article class="di-field-card">
-                    <header>
-                        <div class="di-field-identity"><strong>@field.FieldPath</strong><div class="di-field-meta"><span>@field.EntityTypeCode.Replace('_', ' ')</span><span>Source page @(field.SourcePageNumber?.ToString() ?? "—")</span><span>Confidence @FormatConfidence(field.Confidence)</span></div></div>
+                <article class="di-field-card @(field.ReviewStatusCode is DocumentIntakeReviewStatuses.Approved or DocumentIntakeReviewStatuses.Corrected ? "di-field-card--reviewed" : "")" aria-label="@field.FieldPath">
+                        <div class="di-field-identity"><strong>@field.FieldPath</strong><div class="di-field-meta"><span class="di-field-entity">@field.EntityTypeCode.Replace('_', ' ')</span><span><i class="bi bi-file-earmark-text" aria-hidden="true"></i> Source page @(field.SourcePageNumber?.ToString() ?? "—")</span><span>Confidence @FormatConfidence(field.Confidence)</span></div></div>
+                    <dl class="di-field-values">
+                        <div class="di-field-value"><dt>Original extraction</dt><dd>@(field.ExtractedValue ?? "—")</dd></div>
+                        <div class="di-field-value"><dt>Knowledge normalized</dt><dd>@(field.NormalizedValue ?? "—")</dd></div>
+                        <div class="di-field-value di-field-value--reviewed"><dt><i class="bi bi-person-check" aria-hidden="true"></i> Reviewed value</dt><dd>@(field.ReviewedValue ?? "—")</dd></div>
+                    </dl>
                         <div class="di-field-card-actions">
                             <AppStatusBadge Status="@field.ReviewStatusCode" />
                             @if (field.ReviewStatusCode == DocumentIntakeReviewStatuses.Pending)
@@ -248,14 +254,9 @@
                                 </AuthorizeView>
                             }
                         </div>
-                    </header>
-                    <dl class="di-field-values">
-                        <div class="di-field-value"><dt>Original extraction</dt><dd>@(field.ExtractedValue ?? "—")</dd></div>
-                        <div class="di-field-value"><dt>Knowledge normalized</dt><dd>@(field.NormalizedValue ?? "—")</dd></div>
-                        <div class="di-field-value di-field-value--reviewed"><dt>Reviewed value</dt><dd>@(field.ReviewedValue ?? "—")</dd></div>
-                    </dl>
                 </article>
             }
+            </div>
         </section>
 
         <section class="intake-panel di-section-panel">
@@ -431,7 +432,7 @@
                     }
                     @if (_selectedIssue?.ResolvedDateUtc is DateTime resolvedAt)
                     {
-                        <small>Last resolved @resolvedAt.ToLocalTime().ToString("g")</small>
+                        <small>Last resolved @Temporal.Format(resolvedAt, "g")</small>
                     }
                     @if (_issueError is not null)
                     {
@@ -600,7 +601,7 @@
     };
     private string WorkflowLabel => _detail?.Session.StatusCode?.Replace('_', ' ') ?? "AWAITING STATUS";
     private string RefreshLabel => _processingPollWarning is not null || _error is not null ? "LIVE UPDATE INTERRUPTED · use Refresh status" :
-        _lastStatusRefresh.HasValue ? $"{(ShouldRefreshStatus ? "AUTO-REFRESH · every 3 seconds" : "SNAPSHOT")} · Last synced {_lastStatusRefresh.Value.ToLocalTime():HH:mm:ss}" : "Waiting for persisted status";
+        _lastStatusRefresh.HasValue ? $"{(ShouldRefreshStatus ? "AUTO-REFRESH · every 3 seconds" : "SNAPSHOT")} · Last synced {Temporal.Format(_lastStatusRefresh.Value.UtcDateTime, "HH:mm:ss")}" : "Waiting for persisted status";
     private string CurrentProcessingStage => string.Join(" · ", _detail?.WorkItems.Where(x => x.StatusCode == DocumentIntakeWorkStatuses.Processing).Select(x => x.WorkTypeCode.Replace('_', ' ')).Distinct() ?? []) is { Length: > 0 } stages ? $"Running: {stages}" :
         _detail?.WorkItems.Any(x => x.StatusCode == DocumentIntakeWorkStatuses.RetryScheduled) == true ? "Retry scheduled — waiting for the next worker attempt" : "Waiting for the next scheduled stage";
     private bool IsProcessingActive => _detail?.Session.StatusCode is DocumentIntakeStatuses.Queued or DocumentIntakeStatuses.Processing;

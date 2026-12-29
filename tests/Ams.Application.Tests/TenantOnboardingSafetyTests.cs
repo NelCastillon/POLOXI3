@@ -75,6 +75,21 @@ public sealed class TenantOnboardingSafetyTests
         TenantCode = "TEST", TenantName = "Validation only", PlanCode = "TEST", RegionCode = "TEST", IsolationMode = "Shared"
     };
 
+    [Fact]
+    public void ReviewDialogIsolatesTwoColumnLayoutFromSharedFormGrid()
+    {
+        var page = Read("src/Ams.Web/Components/Pages/Platform/Tenants/TenantOnboardingReview.razor");
+        var css = Read("src/Ams.Web/Components/Pages/Platform/Tenants/TenantOnboardingReview.razor.css");
+        Assert.Contains("<div class=\"um-form-grid\"><div class=\"um-field--full or-review-grid\">", page);
+        Assert.DoesNotContain("class=\"um-form-grid or-review-grid\"", page);
+        Assert.DoesNotContain("<label class=\"or-approval", page);
+        Assert.Contains("<label for=\"review-approval\">", page);
+        Assert.Contains("@bind-Value=\"_review.Approve\"", page);
+        Assert.Contains("or-approval-copy", css);
+        Assert.Contains("grid-template-columns: minmax(0, .85fr) minmax(0, 1.35fr)", css);
+        Assert.DoesNotContain("!important", css);
+    }
+
     private static string Read(string file)
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));

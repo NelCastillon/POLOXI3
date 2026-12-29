@@ -1,0 +1,504 @@
+@page "/billing/settlements"
+@page "/billing/agency-bill"
+@attribute [Authorize]
+@using System.Globalization
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+@inject ConfirmationDialogService Confirmations
+
+<PageTitle>Billing Settlements - AgencyBinder</PageTitle>
+<EnterpriseToast @ref="_toast" />
+
+<div class="settlement-page">
+    <AppPageHeader Title="Billing settlements" Subtitle="Agency premium receivables, trust cash, and statement controls — separate from carrier-collected direct bill." Icon="bi-bank2">
+        <Actions>
+            <button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise"></i> Refresh</button>
+            @if (_canManage)
+            {
+                <button type="button" class="um-btn um-btn-primary" disabled="@_busy" @onclick="SynchronizeAsync"><i class="bi bi-arrow-repeat"></i> Sync invoices</button>
+            }
+        </Actions>
+    </AppPageHeader>
+
+    <section class="settlement-paths" aria-label="Billing responsibilities">
+        <article class="settlement-path"><i class="bi bi-building-check"></i><div><strong>Agency bill</strong><p>Collect insured premium, allocate recorded payments, and reconcile agency receivables below.</p></div></article>
+        <article class="settlement-path"><i class="bi bi-shield-check"></i><div><strong>Direct bill</strong><p>The carrier collects premium. Reconcile agency commission against carrier statements, not premium cash.</p><a href="/commissions/reconciliation">Open carrier commission reconciliation <i class="bi bi-arrow-right"></i></a></div></article>
+        <article class="settlement-path"><i class="bi bi-diagram-3"></i><div><strong>Connected finance</strong><p>Keep source records and approvals in their established workspaces.</p><div class="settlement-links"><a href="/billing/payments">Payments</a><a href="/finance/ap-invoices">Carrier payables</a><a href="/premium-finance">Premium finance</a><a href="/billing/endorsement-credits">Endorsement credits</a></div></div></article>
+    </section>
+
+    <section class="pc-kpi-strip" aria-label="Receivable filters">
+        <button type="button" class="pc-kpi-card @Active("all")" title="Show all agency-bill receivables" @onclick='() => SetFilter("all")'><i class="bi bi-receipt"></i><strong>@Receivables.Count</strong><span>All receivables</span></button>
+        <button type="button" class="pc-kpi-card @Active("open")" title="Show receivables with an open balance" @onclick='() => SetFilter("open")'><i class="bi bi-wallet2"></i><strong>@Receivables.Count(x => x.BalanceAmount > 0)</strong><span>Open balances</span></button>
+        <button type="button" class="pc-kpi-card @Active("past-due")" title="Show open receivables past their due date" @onclick='() => SetFilter("past-due")'><i class="bi bi-exclamation-triangle"></i><strong>@Receivables.Count(x => x.BalanceAmount > 0 && x.DueDate < Today)</strong><span>Past due</span></button>
+        <button type="button" class="pc-kpi-card @Active("paid")" title="Show receivables with no remaining balance" @onclick='() => SetFilter("paid")'><i class="bi bi-check2-circle"></i><strong>@Receivables.Count(x => x.BalanceAmount == 0)</strong><span>Settled</span></button>
+    </section>
+
+    <section class="settlement-filter enterprise-grid-card" aria-label="Search receivables">
+        <div class="settlement-search"><i class="bi bi-search"></i><input type="search" class="form-control" placeholder="Search receivable number, status, currency, policy or account ID…" aria-label="Search receivables" @bind="_search" @bind:event="oninput" /></div>
+        <select class="form-select" aria-label="Filter by currency" @bind="_currency"><option value="">All currencies</option>@foreach (var code in Receivables.Select(x => x.CurrencyCode).Distinct().Order()) { <option value="@(code)">@(code)</option> }</select>
+        <button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters">Reset</button>
+    </section>
+    @if (_loadError is not null)
+    {
+        <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div>
+    }
+    @if (_busy && _workspace is null)
+    {
+        <div class="sr-empty-state" role="status">Loading billing settlement records…</div>
+    }
+    else if (_workspace is not null)
+    {
+        <section class="settlement-balances" aria-label="Open balances by currency">
+            @foreach (var group in Receivables.GroupBy(x => x.CurrencyCode).OrderBy(x => x.Key))
+            {
+                <div><span>@group.Key open receivables</span><strong>@Amount(group.Sum(x => x.BalanceAmount), group.Key)</strong><small>@group.Count() source invoice(s)</small></div>
+            }
+        </section>
+        <div class="settlement-workspace">
+            <section class="enterprise-grid-card">
+                <div class="sr-grid-toolbar"><div><strong>Agency premium receivables</strong><span class="sr-filter-note">@Filtered.Count() matching · select a row for settlement detail</span></div></div>
+                <div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Receivable</th><th>Due</th><th class="settlement-number">Original</th><th class="settlement-number">Allocated</th><th class="settlement-number">Balance</th><th>Status</th></tr></thead><tbody>
+                    @foreach (var row in Filtered)
+                    {
+                        <tr class="settlement-row @(_selected?.AgencyBillReceivableId == row.AgencyBillReceivableId ? "settlement-row--active" : "")" tabindex="0" @onclick="() => _selected = row" @onkeydown="args => SelectByKey(args, row)">
+                            <td><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => _selected = row" @onclick:stopPropagation="true">@row.ReceivableNumber</button><small>@row.CurrencyCode · @row.DelinquencyStageCode</small></td><td>@row.DueDate.ToString("MMM d, yyyy")</td><td class="settlement-number">@Amount(row.OriginalAmount, row.CurrencyCode)</td><td class="settlement-number">@Amount(row.AllocatedAmount, row.CurrencyCode)</td><td class="settlement-number"><strong>@Amount(row.BalanceAmount, row.CurrencyCode)</strong></td><td>@row.StatusCode</td>
+                        </tr>
+                    }
+                    @if (!Filtered.Any()) { <tr><td colspan="6"><div class="sr-empty-state">No receivables match these filters. Synchronization imports eligible agency-bill invoices only.</div></td></tr> }
+                </tbody></table></div>
+            </section>
+            <aside class="enterprise-grid-card settlement-detail">
+                @if (_selected is { } selected)
+                {
+                    <div class="sr-grid-toolbar"><div><strong>@selected.ReceivableNumber</strong><span class="sr-filter-note">@selected.StatusCode · @selected.CurrencyCode</span></div></div>
+                    <div class="settlement-detail-body">
+                        <div class="settlement-detail-total"><span>Remaining balance</span><strong>@Amount(selected.BalanceAmount, selected.CurrencyCode)</strong></div>
+                        <div class="settlement-links">@if (selected.PolicyId is { } policyId) { <a href="@($"/policies/{policyId}")">View policy</a> }<a href="@($"/accounts/{selected.AccountId}")">View account</a></div>
+                        @if (_canManage)
+                        {
+                            <div class="settlement-actions"><button type="button" class="um-btn um-btn-primary" disabled="@(_busy || selected.BalanceAmount <= 0 || !AvailablePayments.Any())" @onclick='() => OpenDialog("allocate")'>Allocate cash</button><button type="button" class="um-btn um-btn-ghost" disabled="@(_busy || selected.AllocatedAmount != 0 || selected.AdjustedAmount != 0)" @onclick='() => OpenDialog("schedule")'>Installment schedule</button><button type="button" class="um-btn um-btn-ghost" disabled="@(_busy || selected.BalanceAmount <= 0 || selected.DueDate >= Today)" @onclick='() => OpenDialog("notice")'>Prepare notice</button><button type="button" class="um-btn um-btn-ghost" disabled="@(_busy || selected.BalanceAmount <= 0 || selected.DueDate >= Today || selected.PolicyId is null)" @onclick='() => OpenDialog("referral")'>Nonpayment referral</button><button type="button" class="um-btn um-btn-ghost" disabled="@(_busy || selected.BalanceAmount <= 0)" @onclick='() => OpenDialog("agreement")'>Finance agreement</button></div>
+                        }
+                        <h3>Installments</h3>
+                        @foreach (var installment in _workspace.Installments.Where(x => x.AgencyBillReceivableId == selected.AgencyBillReceivableId))
+                        {
+                            <div class="settlement-item"><div><strong>#@installment.InstallmentNumber · @installment.DueDate.ToString("MMM d, yyyy")</strong><small>@installment.StatusCode</small></div><strong>@Amount(installment.BalanceAmount, selected.CurrencyCode)</strong></div>
+                        }
+                        <h3>Allocation history</h3>
+                        @foreach (var allocation in _workspace.Allocations.Where(x => x.AgencyBillReceivableId == selected.AgencyBillReceivableId))
+                        {
+                            <div class="settlement-item"><div><strong>@Amount(allocation.AllocationAmount, selected.CurrencyCode) · @allocation.StatusCode</strong><small>@allocation.AllocationDateUtc.ToString("u")</small><small>@allocation.Notes</small></div>
+                                @if (_canManage && allocation.StatusCode == "Applied" && !_workspace.Allocations.Any(x => x.ReversalOfAllocationId == allocation.AgencyBillPaymentAllocationId))
+                                { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => OpenReversal(allocation)">Reverse</button> }
+                            </div>
+                        }
+                        <h3>Trust ledger</h3>
+                        @foreach (var transaction in _workspace.TrustTransactions.Where(x => x.AgencyBillReceivableId == selected.AgencyBillReceivableId))
+                        { <div class="settlement-item"><span>@transaction.TransactionDate · @transaction.TransactionTypeCode</span><strong>@transaction.DirectionCode @Amount(transaction.Amount, selected.CurrencyCode)</strong></div> }
+                        <p class="settlement-note">Allocations post balanced journals. Closed periods and inconsistent source balances are rejected by the server. Historical invoice settlements are not fabricated as new trust receipts.</p>
+                    </div>
+                }
+                else { <div class="sr-empty-state"><i class="bi bi-cursor"></i><strong>Select a receivable</strong><span>Inspect installments, cash allocations, and trust history.</span></div> }
+            </aside>
+        </div>
+
+        <section class="enterprise-grid-card">
+            <div class="sr-grid-toolbar"><div><strong>Agency statement reconciliation</strong><span class="sr-filter-note">One currency and one source category per statement. Ledger amounts are calculated by the server.</span></div>@if (_canManage) { <button type="button" class="um-btn um-btn-primary um-btn-sm" disabled="@_busy" @onclick='() => OpenDialog("reconciliation")'><i class="bi bi-plus-lg"></i> New reconciliation</button> }</div>
+            <div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Statement</th><th>Date</th><th>Statement amount</th><th>Ledger amount</th><th>Variance</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+                @foreach (var reconciliation in _workspace.Reconciliations)
+                {
+                    <tr tabindex="0" class="settlement-row" @onclick="() => _selectedReconciliation = reconciliation" @onkeydown="args => SelectReconciliationByKey(args, reconciliation)"><td>@reconciliation.StatementReference<small>@reconciliation.ReconciliationNumber</small></td><td>@reconciliation.StatementDate</td><td>@reconciliation.StatementAmount.ToString("N2")</td><td>@reconciliation.SubledgerAmount.ToString("N2")</td><td>@reconciliation.VarianceAmount.ToString("N2")</td><td>@reconciliation.StatusCode</td><td>
+                        @if (_canManage && reconciliation.StatusCode != "Completed")
+                        { <div class="settlement-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => OpenLine(reconciliation)" @onclick:stopPropagation="true">Add line</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => CompleteAsync(reconciliation)" @onclick:stopPropagation="true">Complete</button></div> }
+                    </td></tr>
+                }
+                @if (_workspace.Reconciliations.Count == 0) { <tr><td colspan="7"><div class="sr-empty-state">No agency statements have been recorded.</div></td></tr> }
+            </tbody></table></div>
+            @if (_selectedReconciliation is { } detail)
+            {
+                <div class="settlement-detail-body"><h3>@detail.StatementReference — line detail</h3><p class="settlement-note">Correct statement inputs with supporting notes. Refreshing a line recalculates the source balance; it never changes the ledger or waives a variance. Configured tolerance: @ConfiguredTolerance?.ToString("N2").</p><div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Reference</th><th>Statement</th><th>Ledger</th><th>Variance</th><th>Result</th><th>Actions</th></tr></thead><tbody>
+                    @foreach (var line in _workspace.ReconciliationLines.Where(x => x.AgencyBillReconciliationId == detail.AgencyBillReconciliationId))
+                    { <tr><td>@line.StatementLineReference<small>@Receivables.FirstOrDefault(x => x.AgencyBillReceivableId == line.AgencyBillReceivableId)?.ReceivableNumber</small></td><td>@line.StatementAmount.ToString("N2")</td><td>@line.SubledgerAmount.ToString("N2")</td><td>@line.VarianceAmount.ToString("N2")</td><td>@line.MatchStatusCode<small>@line.ExceptionReason</small></td><td>@if (_canManage && detail.StatusCode != "Completed") { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => OpenCorrection(line)" @onclick:stopPropagation="true">Correct / refresh</button> }</td></tr> }
+                </tbody></table></div></div>
+            }
+        </section>
+
+        <section class="enterprise-grid-card">
+            <div class="sr-grid-toolbar"><div><strong>Collections and nonpayment review</strong><span class="sr-filter-note">@_workspace.LateNotices.Count prepared/history notices · @_workspace.Referrals.Count referral(s). Preparation is not delivery; referral approval is not policy cancellation.</span></div><div class="settlement-actions">@if (_canManage) { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="RunDelinquencyAsync">Evaluate delinquency</button> }<a class="um-btn um-btn-ghost um-btn-sm" href="/billing/collections">Open collections</a></div></div>
+            <div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Notice</th><th>Receivable</th><th>Prepared date</th><th>Delivery method</th><th>Recipient</th><th>Amount due</th><th>Status</th></tr></thead><tbody>
+                @foreach (var notice in _workspace.LateNotices)
+                { <tr><td>@notice.NoticeLevelCode</td><td>@Receivables.FirstOrDefault(x => x.AgencyBillReceivableId == notice.AgencyBillReceivableId)?.ReceivableNumber</td><td>@notice.NoticeDateUtc.ToString("u")</td><td>@notice.DeliveryMethodCode</td><td>@notice.RecipientAddress</td><td class="settlement-number">@notice.AmountDue.ToString("N2")</td><td>@notice.StatusCode<small>@notice.DeliveryReference</small></td></tr> }
+                @if (_workspace.LateNotices.Count == 0) { <tr><td colspan="7"><div class="sr-empty-state">Select a past-due receivable to prepare a notice.</div></td></tr> }
+            </tbody></table></div>
+            <div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Referral</th><th>Receivable</th><th>Status</th><th>Requested effective date</th><th>Review notes</th><th>Actions</th></tr></thead><tbody>
+                @foreach (var referral in _workspace.Referrals)
+                { <tr><td>@referral.ReferralNumber</td><td>@Receivables.FirstOrDefault(x => x.AgencyBillReceivableId == referral.AgencyBillReceivableId)?.ReceivableNumber</td><td>@referral.StatusCode</td><td>@referral.RequestedEffectiveDate</td><td>@referral.ReviewNotes</td><td>@if (_canManage && referral.StatusCode == "PendingReview") { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => OpenReview(referral)" @onclick:stopPropagation="true">Review</button> }</td></tr> }
+                @if (_workspace.Referrals.Count == 0) { <tr><td colspan="6"><div class="sr-empty-state">No nonpayment referrals recorded.</div></td></tr> }
+            </tbody></table></div>
+        </section>
+
+        <section class="enterprise-grid-card">
+            <div class="sr-grid-toolbar"><div><strong>Premium finance funding controls</strong><span class="sr-filter-note">Funding evidence is not a payment. Record and allocate verified cash separately.</span></div><div class="settlement-actions">@if (_canManage) { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick='() => OpenDialog("company")'>Add finance company</button> }<a href="/premium-finance" class="um-btn um-btn-ghost um-btn-sm">Premium finance workbench</a></div></div>
+            <div class="sr-table-scroll"><table class="sr-table"><thead><tr><th>Agreement</th><th>Receivable</th><th>Finance company</th><th>Financed</th><th>Down payment</th><th>Funding status</th><th>Funding date</th><th>Actions</th></tr></thead><tbody>
+                @foreach (var agreement in _workspace.FinanceAgreements)
+                { <tr><td>@agreement.AgreementNumber</td><td>@Receivables.FirstOrDefault(x => x.AgencyBillReceivableId == agreement.AgencyBillReceivableId)?.ReceivableNumber</td><td>@_workspace.FinanceCompanies.FirstOrDefault(x => x.FinanceCompanyId == agreement.FinanceCompanyId)?.CompanyName</td><td class="settlement-number">@agreement.FinancedAmount.ToString("N2")</td><td class="settlement-number">@agreement.DownPaymentAmount.ToString("N2")</td><td>@agreement.FundingStatusCode</td><td>@agreement.FundedDate</td><td>@if (_canManage && agreement.StatusCode == "Active" && agreement.FundingStatusCode == "Pending") { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => OpenFunding(agreement)" @onclick:stopPropagation="true">Record funding</button> }</td></tr> }
+                @if (_workspace.FinanceAgreements.Count == 0) { <tr><td colspan="8"><div class="sr-empty-state">Select an open receivable to record its finance agreement.</div></td></tr> }
+            </tbody></table></div>
+            <div class="settlement-detail-body"><h3>Finance companies</h3>@foreach (var company in _workspace.FinanceCompanies) { <div class="settlement-item"><div><strong>@company.CompanyName</strong><small>@company.CompanyCode · @(company.IsActive ? "Active" : "Inactive") · @company.EmailAddress</small></div>@if (_canManage) { <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => OpenCompany(company)">Edit</button> }</div> }</div>
+        </section>
+    }
+</div>
+
+@if (_dialog is not null && _editContext is not null)
+{
+    <div class="settlement-modal-overlay">
+        <section class="um-modal settlement-modal" role="dialog" aria-modal="true" aria-labelledby="settlement-dialog-title">
+            <div class="um-modal-header"><i class="bi bi-journal-check"></i><span id="settlement-dialog-title">@DialogTitle</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close dialog" disabled="@_busy" @onclick="CloseDialog"><i class="bi bi-x-lg"></i></button></div>
+            <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync">
+                <DataAnnotationsValidator />
+                <div class="um-modal-body">
+                    @if (_formError is not null) { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_formError</div> }
+                    <div class="um-form-grid">
+                        @if (_dialog == "allocate")
+                        {
+                            <div><label class="form-label" for="settlement-payment">Recorded payment</label><InputSelect id="settlement-payment" class="form-select" @bind-Value="_allocation.PaymentId"><option value="">Select available cash</option>@foreach (var payment in AvailablePayments) { <option value="@payment.PaymentId">@payment.PaymentNumber · @Amount(payment.AvailableAmount, payment.CurrencyCode)</option> }</InputSelect></div>
+                            <div><label class="form-label" for="settlement-installment">Installment</label><InputSelect id="settlement-installment" class="form-select" @bind-Value="_allocation.InstallmentId"><option value="">Select installment</option>@foreach (var installment in SelectedInstallments) { <option value="@installment.AgencyBillInstallmentId">#@installment.InstallmentNumber · @installment.DueDate · @installment.BalanceAmount.ToString("N2")</option> }</InputSelect></div>
+                            <div><label class="form-label" for="settlement-amount">Allocation amount</label><InputNumber id="settlement-amount" class="form-control" @bind-Value="_allocation.Amount" step="0.01" /><ValidationMessage For="() => _allocation.Amount" class="text-danger" /></div>
+                            <div><label class="form-label" for="settlement-notes">Notes</label><InputTextArea id="settlement-notes" class="form-control" @bind-Value="_allocation.Notes" maxlength="1000" /><ValidationMessage For="() => _allocation.Notes" class="text-danger" /></div>
+                            <p class="settlement-note">Only applied payments for this insured account and currency are offered. The same posting key is retained after a failed attempt.</p>
+                        }
+                        else if (_dialog == "schedule")
+                        {
+                            <div><label class="form-label">Installment count</label><InputNumber class="form-control" @bind-Value="_schedule.Count" /><ValidationMessage For="() => _schedule.Count" class="text-danger" /></div>
+                            <div><label class="form-label">First due date</label><InputDate class="form-control" @bind-Value="_schedule.FirstDueDate" /></div>
+                            <div><label class="form-label">Frequency</label><InputSelect class="form-select" @bind-Value="_schedule.FrequencyMonths"><option value="">Select configured frequency</option>@foreach (var option in _workspace!.Options.Where(x => x.OptionGroupCode == "InstallmentFrequency" && x.NumericValue.HasValue)) { <option value="@((int)option.NumericValue!.Value)">@option.DisplayName</option> }</InputSelect><ValidationMessage For="() => _schedule.FrequencyMonths" class="text-danger" /></div>
+                            <div><label class="form-label">Grace days</label><InputNumber class="form-control" @bind-Value="_schedule.GraceDays" /><ValidationMessage For="() => _schedule.GraceDays" class="text-danger" /></div>
+                            <p class="settlement-note">Only an untouched initial schedule can be replaced. Existing allocation and adjustment history is preserved.</p>
+                        }
+                        else if (_dialog == "reverse")
+                        {
+                            <p>Reverse the selected allocation with an equal and opposite posting. The original remains in history.</p>
+                            <div><label class="form-label">Reversal reason</label><InputTextArea class="form-control" @bind-Value="_reversal.Reason" maxlength="1000" /><ValidationMessage For="() => _reversal.Reason" class="text-danger" /></div>
+                        }
+                        else if (_dialog == "reconciliation")
+                        {
+                            <div><label class="form-label">Statement reference</label><InputText class="form-control" @bind-Value="_reconciliation.Reference" maxlength="100" /><ValidationMessage For="() => _reconciliation.Reference" class="text-danger" /></div>
+                            <div><label class="form-label">Statement date</label><InputDate class="form-control" @bind-Value="_reconciliation.StatementDate" /></div>
+                            <div><label class="form-label">Period start</label><InputDate class="form-control" @bind-Value="_reconciliation.FromDate" /></div>
+                            <div><label class="form-label">Period end</label><InputDate class="form-control" @bind-Value="_reconciliation.ThroughDate" /></div>
+                            <div><label class="form-label">Statement total</label><InputNumber class="form-control" @bind-Value="_reconciliation.Amount" step="0.01" /><ValidationMessage For="() => _reconciliation.Amount" class="text-danger" /></div>
+                        }
+                        else if (_dialog == "line")
+                        {
+                            <div><label class="form-label">Receivable balance source (leave empty for cash allocation)</label><InputSelect class="form-select" @bind-Value="_line.ReceivableId"><option value="">Select source</option>@foreach (var row in Receivables) { <option value="@row.AgencyBillReceivableId">@row.ReceivableNumber · @Amount(row.BalanceAmount, row.CurrencyCode)</option> }</InputSelect></div>
+                            <div><label class="form-label">Cash allocation source</label><InputSelect class="form-select" @bind-Value="_line.AllocationId"><option value="">Select source</option>@foreach (var row in _workspace!.Allocations) { <option value="@row.AgencyBillPaymentAllocationId">@Receivables.FirstOrDefault(x => x.AgencyBillReceivableId == row.AgencyBillReceivableId)?.ReceivableNumber · @row.AllocationAmount.ToString("N2") · @row.StatusCode · @row.AllocationDateUtc.ToString("u")</option> }</InputSelect></div>
+                            <div><label class="form-label">Statement line reference</label><InputText class="form-control" @bind-Value="_line.Reference" maxlength="100" /><ValidationMessage For="() => _line.Reference" class="text-danger" /></div>
+                            <div><label class="form-label">Statement line amount</label><InputNumber class="form-control" @bind-Value="_line.Amount" step="0.01" /><ValidationMessage For="() => _line.Amount" class="text-danger" /></div>
+                            <div><label class="form-label">Exception explanation</label><InputTextArea class="form-control" @bind-Value="_line.ExceptionReason" maxlength="1000" /><ValidationMessage For="() => _line.ExceptionReason" class="text-danger" /></div>
+                        }
+                        else if (_dialog == "correction")
+                        {
+                            <p class="settlement-note">The source cannot be changed. Save the same statement amount to refresh the current ledger comparison. True ledger discrepancies must be corrected in their originating workflow.</p>
+                            <div><label class="form-label" for="correction-amount">Verified statement line amount</label><InputNumber id="correction-amount" class="form-control" @bind-Value="_correction.Amount" step="0.01" /><ValidationMessage For="() => _correction.Amount" class="text-danger" /></div>
+                            <div><label class="form-label" for="correction-reason">Correction / refresh evidence</label><InputTextArea id="correction-reason" class="form-control" @bind-Value="_correction.Reason" maxlength="1000" /><ValidationMessage For="() => _correction.Reason" class="text-danger" /></div>
+                        }
+                        else if (_dialog == "notice")
+                        {
+                            <div><label class="form-label" for="notice-level">Notice level</label><InputSelect id="notice-level" class="form-select" @bind-Value="_notice.Level"><option value="">Select configured notice level</option>@foreach (var option in Options("DelinquencyStage").Where(x => x.NumericValue > 0)) { <option value="@option.OptionCode">@option.DisplayName</option> }</InputSelect></div>
+                            <div><label class="form-label" for="notice-method">Delivery method</label><InputSelect id="notice-method" class="form-select" @bind-Value="_notice.Method"><option value="">Select configured delivery method</option>@foreach (var option in Options("NoticeDeliveryMethod")) { <option value="@option.OptionCode">@option.DisplayName</option> }</InputSelect></div>
+                            <div><label class="form-label" for="notice-recipient">Recipient email</label><InputText id="notice-recipient" type="email" class="form-control" @bind-Value="_notice.Recipient" maxlength="254" /><ValidationMessage For="() => _notice.Recipient" class="text-danger" /></div>
+                            <div><label class="form-label" for="notice-installment">Past-due installment (optional)</label><InputSelect id="notice-installment" class="form-select" @bind-Value="_notice.InstallmentId"><option value="">Entire receivable</option>@foreach (var installment in SelectedInstallments.Where(x => x.DueDate < Today)) { <option value="@installment.AgencyBillInstallmentId">#@installment.InstallmentNumber · @installment.DueDate</option> }</InputSelect></div>
+                            <p class="settlement-note">This prepares a notice only. It does not send email or publish to a portal. Review the recipient and use the configured delivery workflow.</p>
+                        }
+                        else if (_dialog == "referral")
+                        {
+                            <div><label class="form-label" for="referral-date">Requested review effective date</label><InputDate id="referral-date" class="form-control" @bind-Value="_referral.EffectiveDate" /></div>
+                            <div><label class="form-label" for="referral-notes">Referral notes</label><InputTextArea id="referral-notes" class="form-control" @bind-Value="_referral.Notes" maxlength="2000" /><ValidationMessage For="() => _referral.Notes" class="text-danger" /></div>
+                            <p class="settlement-note">Creates a human-reviewed referral, not a cancellation. Carrier notice requirements and the authorized policy cancellation workflow still apply.</p>
+                        }
+                        else if (_dialog == "review")
+                        {
+                            <div><label class="form-label" for="review-decision">Review decision</label><InputSelect id="review-decision" class="form-select" @bind-Value="_review.Decision"><option value="">Select configured decision</option>@foreach (var option in Options("ReferralDecision")) { <option value="@option.OptionCode">@option.DisplayName</option> }</InputSelect></div>
+                            <div><label class="form-label" for="review-notes">Decision evidence / notes</label><InputTextArea id="review-notes" class="form-control" @bind-Value="_review.Notes" maxlength="2000" /><ValidationMessage For="() => _review.Notes" class="text-danger" /></div>
+                            <p class="settlement-note">Approval authorizes further review only. It does not cancel coverage or confirm carrier action.</p>
+                        }
+                        else if (_dialog == "agreement")
+                        {
+                            <div><label class="form-label" for="agreement-company">Finance company</label><InputSelect id="agreement-company" class="form-select" @bind-Value="_agreement.CompanyId"><option value="">Select active finance company</option>@foreach (var company in _workspace!.FinanceCompanies.Where(x => x.IsActive)) { <option value="@company.FinanceCompanyId">@company.CompanyName</option> }</InputSelect></div>
+                            <div><label class="form-label" for="agreement-number">Agreement number</label><InputText id="agreement-number" class="form-control" @bind-Value="_agreement.Number" maxlength="100" /><ValidationMessage For="() => _agreement.Number" class="text-danger" /></div>
+                            <div><label class="form-label" for="agreement-financed">Financed amount</label><InputNumber id="agreement-financed" class="form-control" @bind-Value="_agreement.Financed" step="0.01" /><ValidationMessage For="() => _agreement.Financed" class="text-danger" /></div>
+                            <div><label class="form-label" for="agreement-down">Down payment amount</label><InputNumber id="agreement-down" class="form-control" @bind-Value="_agreement.DownPayment" step="0.01" /><ValidationMessage For="() => _agreement.DownPayment" class="text-danger" /></div>
+                            <div><label class="form-label" for="agreement-expected">Expected funding date</label><InputDate id="agreement-expected" class="form-control" @bind-Value="_agreement.ExpectedDate" /></div>
+                            <div><label class="form-label" for="agreement-protection">Cancellation protection date</label><InputDate id="agreement-protection" class="form-control" @bind-Value="_agreement.ProtectionDate" /></div>
+                            <p class="settlement-note">Use verified agreement figures. A financed amount cannot exceed the open obligation. Neither financing nor down payment metadata posts cash.</p>
+                        }
+                        else if (_dialog == "funding")
+                        {
+                            <div><label class="form-label" for="funding-status">Funding status</label><InputSelect id="funding-status" class="form-select" @bind-Value="_funding.Status"><option value="">Select configured status</option>@foreach (var option in Options("FinanceFundingStatus")) { <option value="@option.OptionCode">@option.DisplayName</option> }</InputSelect></div>
+                            <div><label class="form-label" for="funding-date">Confirmed funding date</label><InputDate id="funding-date" class="form-control" @bind-Value="_funding.Date" /></div>
+                            <div><label class="form-label" for="funding-notes">Funding evidence / notes</label><InputTextArea id="funding-notes" class="form-control" @bind-Value="_funding.Notes" maxlength="1000" /><ValidationMessage For="() => _funding.Notes" class="text-danger" /></div>
+                            <p class="settlement-note">Confirm funding only from authoritative evidence. This action does not create a payment or reduce the receivable.</p>
+                        }
+                        else if (_dialog == "company")
+                        {
+                            <div><label class="form-label" for="company-code">Company code</label><InputText id="company-code" class="form-control" @bind-Value="_company.Code" maxlength="50" /><ValidationMessage For="() => _company.Code" class="text-danger" /></div>
+                            <div><label class="form-label" for="company-name">Company name</label><InputText id="company-name" class="form-control" @bind-Value="_company.Name" maxlength="200" /><ValidationMessage For="() => _company.Name" class="text-danger" /></div>
+                            <div><label class="form-label" for="company-contact">Contact name</label><InputText id="company-contact" class="form-control" @bind-Value="_company.Contact" maxlength="160" /><ValidationMessage For="() => _company.Contact" class="text-danger" /></div>
+                            <div><label class="form-label" for="company-email">Email</label><InputText id="company-email" type="email" class="form-control" @bind-Value="_company.Email" maxlength="254" /><ValidationMessage For="() => _company.Email" class="text-danger" /></div>
+                            <div><label class="form-label" for="company-phone">Phone</label><InputText id="company-phone" type="tel" class="form-control" @bind-Value="_company.Phone" maxlength="50" /><ValidationMessage For="() => _company.Phone" class="text-danger" /></div>
+                            <div><label class="form-label" for="company-remittance">Remittance instructions</label><InputTextArea id="company-remittance" class="form-control" @bind-Value="_company.Remittance" maxlength="1000" /><ValidationMessage For="() => _company.Remittance" class="text-danger" /></div>
+                            <div class="form-check"><InputCheckbox id="company-active" class="form-check-input" @bind-Value="_company.Active" /><label class="form-check-label" for="company-active">Active for new agreements</label></div>
+                        }
+                    </div>
+                </div>
+                <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="CloseDialog">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_busy">@(_busy ? "Processing…" : "Save")</button></div>
+            </EditForm>
+        </section>
+    </div>
+}
+
+@code {
+    private AgencyBillWorkspaceDto? _workspace;
+    private AgencyBillReceivableDto? _selected;
+    private AgencyBillReconciliationDto? _selectedReconciliation;
+    private EnterpriseToast? _toast;
+    private Guid _tenantId;
+    private bool _canManage, _busy;
+    private string? _loadError, _formError, _dialog;
+    private string _search = "", _currency = "", _activeFilter = "all";
+    private EditContext? _editContext;
+    private AllocationForm _allocation = new();
+    private ScheduleForm _schedule = new();
+    private ReversalForm _reversal = new();
+    private ReconciliationForm _reconciliation = new();
+    private LineForm _line = new();
+    private CorrectionForm _correction = new();
+    private NoticeForm _notice = new();
+    private ReferralForm _referral = new();
+    private ReviewForm _review = new();
+    private AgreementForm _agreement = new();
+    private FundingForm _funding = new();
+    private CompanyForm _company = new();
+    private Guid _lineId, _referralId, _agreementId;
+    private Guid? _companyId;
+    private bool _companyWasActive;
+    private Guid _allocationKey, _reversalId, _reconciliationId;
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
+    private IReadOnlyList<AgencyBillReceivableDto> Receivables => _workspace?.Receivables ?? [];
+    private IEnumerable<AgencyBillReceivableDto> Filtered => Receivables.Where(x =>
+        (_currency.Length == 0 || x.CurrencyCode == _currency) &&
+        (_search.Length == 0 || $"{x.ReceivableNumber} {x.StatusCode} {x.CurrencyCode} {x.PolicyId} {x.AccountId}".Contains(_search, StringComparison.OrdinalIgnoreCase)) &&
+        (_activeFilter switch { "open" => x.BalanceAmount > 0, "past-due" => x.BalanceAmount > 0 && x.DueDate < Today, "paid" => x.BalanceAmount == 0, _ => true }));
+    private IEnumerable<AgencyBillAvailablePaymentDto> AvailablePayments => _workspace?.AvailablePayments.Where(x => x.AccountId == _selected?.AccountId && x.CurrencyCode == _selected?.CurrencyCode) ?? [];
+    private IEnumerable<AgencyBillInstallmentDto> SelectedInstallments => _workspace?.Installments.Where(x => x.AgencyBillReceivableId == _selected?.AgencyBillReceivableId && x.BalanceAmount > 0) ?? [];
+    private IEnumerable<AgencyBillOptionDto> Options(string group) => _workspace?.Options.Where(x => x.OptionGroupCode == group) ?? [];
+    private decimal? ConfiguredTolerance => Options("Reconciliation").FirstOrDefault(x => x.OptionCode == "VarianceTolerance")?.NumericValue;
+    private string DialogTitle => _dialog switch { "allocate" => "Allocate recorded premium cash", "schedule" => "Create installment schedule", "reverse" => "Reverse payment allocation", "line" => "Reconcile statement line", "correction" => "Correct / refresh statement line", "notice" => "Prepare late notice", "referral" => "Create nonpayment referral", "review" => "Review nonpayment referral", "agreement" => "Record finance agreement", "funding" => "Record funding evidence", "company" => _companyId.HasValue ? "Edit finance company" : "Add finance company", _ => "Create agency statement reconciliation" };
+    private static string Amount(decimal amount, string currency) => $"{currency} {amount.ToString("N2", CultureInfo.CurrentCulture)}";
+    private string Active(string filter) => _activeFilter == filter ? "pc-kpi-card--active" : "";
+    private void SetFilter(string filter) => _activeFilter = filter;
+    private void ResetFilters() { _activeFilter = "all"; _search = ""; _currency = ""; }
+    private void SelectByKey(KeyboardEventArgs args, AgencyBillReceivableDto row) { if (args.Key is "Enter" or " ") _selected = row; }
+    private void SelectReconciliationByKey(KeyboardEventArgs args, AgencyBillReconciliationDto row) { if (args.Key is "Enter" or " ") _selectedReconciliation = row; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { var user = await CurrentUser.RequireAsync(); _tenantId = user.TenantId; _canManage = user.HasPermission("BILLING_MANAGE"); if (_tenantId != Guid.Empty) await LoadAsync(); }
+        catch (Exception ex) { _loadError = $"Billing session could not be loaded: {ex.Message}"; }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loadError = null;
+        try
+        {
+            _workspace = await Api.GetAgencyBillWorkspaceAsync(_tenantId);
+            _selected = Receivables.FirstOrDefault(x => x.AgencyBillReceivableId == _selected?.AgencyBillReceivableId);
+            _selectedReconciliation = _workspace.Reconciliations.FirstOrDefault(x => x.AgencyBillReconciliationId == _selectedReconciliation?.AgencyBillReconciliationId);
+        }
+        catch (Exception ex) { _loadError = $"Billing records could not be loaded: {ex.Message}"; }
+    }
+
+    private void OpenDialog(string dialog)
+    {
+        if (_busy || !_canManage || _workspace is null) return;
+        _dialog = dialog; _formError = null;
+        switch (dialog)
+        {
+            case "allocate": _allocation = new(); _allocationKey = Guid.NewGuid(); _editContext = new(_allocation); break;
+            case "schedule": _schedule = new() { FirstDueDate = _selected?.DueDate ?? Today, FrequencyMonths = ConfiguredDays("InstallmentFrequency", null), GraceDays = ConfiguredDays("PaymentTerms", "GraceDays") }; _editContext = new(_schedule); break;
+            case "reverse": _reversal = new(); _editContext = new(_reversal); break;
+            case "line": _line = new(); _editContext = new(_line); break;
+            case "correction": _correction = new(); _editContext = new(_correction); break;
+            case "notice": _notice = new() { Method = Options("NoticeDeliveryMethod").FirstOrDefault(x => x.IsDefault)?.OptionCode ?? "", Level = Options("DelinquencyStage").FirstOrDefault(x => x.OptionCode == _selected?.DelinquencyStageCode && x.NumericValue > 0)?.OptionCode ?? "" }; _editContext = new(_notice); break;
+            case "referral": _referral = new(); _editContext = new(_referral); break;
+            case "review": _review = new(); _editContext = new(_review); break;
+            case "agreement": _agreement = new(); _editContext = new(_agreement); break;
+            case "funding": _funding = new() { Status = Options("FinanceFundingStatus").FirstOrDefault(x => x.IsDefault)?.OptionCode ?? "" }; _editContext = new(_funding); break;
+            case "company": _companyId = null; _companyWasActive = false; _company = new(); _editContext = new(_company); break;
+            default: _reconciliation = new() { StatementDate = Today }; _editContext = new(_reconciliation); break;
+        }
+    }
+    private void OpenReversal(AgencyBillPaymentAllocationDto allocation) { _reversalId = allocation.AgencyBillPaymentAllocationId; OpenDialog("reverse"); }
+    private void OpenLine(AgencyBillReconciliationDto reconciliation) { _selectedReconciliation = reconciliation; _reconciliationId = reconciliation.AgencyBillReconciliationId; OpenDialog("line"); }
+    private int? ConfiguredDays(string group, string? code)
+    {
+        var value = Options(group).FirstOrDefault(x => code is null ? x.IsDefault : x.OptionCode == code)?.NumericValue;
+        return value is { } number && number == decimal.Truncate(number) && number >= 0 && number <= int.MaxValue ? (int)number : null;
+    }
+    private void OpenCorrection(AgencyBillReconciliationLineDto line) { OpenDialog("correction"); _lineId = line.AgencyBillReconciliationLineId; _correction.Amount = line.StatementAmount; }
+    private void OpenReview(NonPaymentCancellationReferralDto referral) { OpenDialog("review"); _referralId = referral.NonPaymentCancellationReferralId; }
+    private void OpenFunding(FinanceAgreementDto agreement) { OpenDialog("funding"); _agreementId = agreement.FinanceAgreementId; }
+    private void OpenCompany(FinanceCompanyDto company)
+    {
+        OpenDialog("company"); _companyId = company.FinanceCompanyId; _companyWasActive = company.IsActive;
+        _company = new() { Code = company.CompanyCode, Name = company.CompanyName, Contact = company.ContactName, Email = company.EmailAddress, Phone = company.PhoneNumber, Remittance = company.RemittanceInstructions, Active = company.IsActive }; _editContext = new(_company);
+    }
+    private void CloseDialog() { if (!_busy) { _dialog = null; _editContext = null; _formError = null; } }
+
+    private async Task SaveAsync()
+    {
+        if (_busy || !_canManage) return;
+        _busy = true; _formError = null;
+        try
+        {
+            if (_dialog == "reverse" && !await Confirmations.ConfirmAsync("Reverse cash allocation", "Post an equal and opposite journal and reopen the related invoice balance?", "Reverse allocation")) return;
+            if (_dialog == "schedule" && _workspace!.Installments.Any(x => x.AgencyBillReceivableId == _selected?.AgencyBillReceivableId) && !await Confirmations.ConfirmAsync("Replace initial installment", "Replace the untouched initial installment with this schedule? Payment history cannot be replaced.", "Replace schedule")) return;
+            if (_dialog == "review" && !await Confirmations.ConfirmAsync("Confirm referral decision", $"Record the decision '{_review.Decision}'? This does not cancel coverage.", "Record decision")) return;
+            if (_dialog == "funding" && !await Confirmations.ConfirmAsync("Confirm funding evidence", $"Record funding state '{_funding.Status}'? No cash payment will be posted.", "Record funding")) return;
+            if (_dialog == "company" && _companyWasActive && !_company.Active && !await Confirmations.ConfirmAsync("Deactivate finance company", "Prevent new agreements with this company? Existing agreements and cash history remain unchanged.", "Deactivate")) return;
+            switch (_dialog)
+            {
+                case "allocate": await Api.AllocateAgencyBillPaymentAsync(new(_tenantId, _allocation.PaymentId!.Value, _selected!.AgencyBillReceivableId, _allocation.InstallmentId, _allocation.Amount, _allocation.Notes, null, _allocationKey)); break;
+                case "schedule": await Api.CreateAgencyBillScheduleAsync(new(_tenantId, _selected!.AgencyBillReceivableId, _schedule.Count, _schedule.FirstDueDate, _schedule.FrequencyMonths!.Value, _schedule.GraceDays!.Value, null)); break;
+                case "reverse": await Api.ReverseAgencyBillAllocationAsync(new(_tenantId, _reversalId, _reversal.Reason, null)); break;
+                case "reconciliation": await Api.CreateAgencyBillReconciliationAsync(new(_tenantId, _reconciliation.Reference, _reconciliation.StatementDate, _reconciliation.FromDate, _reconciliation.ThroughDate, _reconciliation.Amount, null)); break;
+                case "line": await Api.AddAgencyBillReconciliationLineAsync(new(_tenantId, _reconciliationId, _line.ReceivableId, _line.AllocationId, _line.Reference, _line.Amount, 0, _line.ExceptionReason, null)); break;
+                case "correction": await Api.UpdateAgencyBillReconciliationLineAsync(new(_tenantId, _lineId, _correction.Amount, _correction.Reason, null)); break;
+                case "notice": await Api.CreateAgencyBillLateNoticeAsync(new(_tenantId, _selected!.AgencyBillReceivableId, _notice.InstallmentId, _notice.Level, _notice.Method, _notice.Recipient, null)); break;
+                case "referral": await Api.CreateAgencyBillReferralAsync(new(_tenantId, _selected!.AgencyBillReceivableId, _referral.EffectiveDate, _referral.Notes, null)); break;
+                case "review": await Api.ReviewAgencyBillReferralAsync(new(_tenantId, _referralId, _review.Decision, _review.Notes, null)); break;
+                case "agreement": await Api.CreateAgencyBillFinanceAgreementAsync(new(_tenantId, _selected!.AgencyBillReceivableId, _agreement.CompanyId!.Value, _agreement.Number, _agreement.Financed, _agreement.DownPayment, _agreement.ExpectedDate, _agreement.ProtectionDate, null)); break;
+                case "funding": await Api.UpdateAgencyBillFundingAsync(new(_tenantId, _agreementId, _funding.Status, _funding.Date, _funding.Notes, null)); break;
+                case "company": await Api.UpsertAgencyBillFinanceCompanyAsync(new(_tenantId, _companyId, _company.Code, _company.Name, _company.Contact, _company.Email, _company.Phone, _company.Remittance, _company.Active, null)); break;
+                default: throw new InvalidOperationException("No billing operation was selected.");
+            }
+            _dialog = null; _editContext = null;
+            if (_toast is not null) await _toast.ShowAsync(new() { Content = "Billing operation saved.", CssClass = "enterprise-toast-success" });
+            await LoadAsync();
+        }
+        catch (Exception ex) { _formError = $"Save failed: {ex.Message}"; if (_toast is not null) await _toast.ShowAsync(new() { Content = _formError, CssClass = "enterprise-toast-danger" }); }
+        finally { _busy = false; }
+    }
+
+    private async Task SynchronizeAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try { var result = await Api.SynchronizeAgencyBillAsync(new(_tenantId, null, null, null)); if (_toast is not null) await _toast.ShowAsync(new() { Content = $"Synchronized {result.ReceivablesCreated} receivable(s) and {result.InstallmentsCreated} installment(s). No historical cash postings created.", CssClass = "enterprise-toast-success" }); await LoadAsync(); }
+        catch (Exception ex) { if (_toast is not null) await _toast.ShowAsync(new() { Content = $"Synchronization failed: {ex.Message}", CssClass = "enterprise-toast-danger" }); }
+        finally { _busy = false; }
+    }
+
+    private async Task RunDelinquencyAsync()
+    {
+        if (_busy || !_canManage) return;
+        _busy = true;
+        try
+        {
+            if (!await Confirmations.ConfirmAsync("Evaluate delinquency", "Apply configured thresholds as of today, prepare missing notices, and create eligible human-review referrals? No delivery or policy cancellation will occur.", "Evaluate")) return;
+            var result = await Api.RunAgencyBillDelinquencyAsync(new(_tenantId, Today, null));
+            if (_toast is not null) await _toast.ShowAsync(new() { Content = $"Evaluated {result.ReceivablesEvaluated} receivable(s), prepared {result.NoticesCreated} notice(s), and created {result.ReferralsCreated} referral(s).", CssClass = "enterprise-toast-success" });
+            await LoadAsync();
+        }
+        catch (Exception ex) { if (_toast is not null) await _toast.ShowAsync(new() { Content = $"Delinquency evaluation failed: {ex.Message}", CssClass = "enterprise-toast-danger" }); }
+        finally { _busy = false; }
+    }
+
+    private async Task CompleteAsync(AgencyBillReconciliationDto reconciliation)
+    {
+        if (_busy || !await Confirmations.ConfirmAsync("Complete reconciliation", "Confirm the statement is fully represented and all differences are resolved? Completed statements cannot be changed.", "Complete")) return;
+        _busy = true;
+        try { var tolerance = ConfiguredTolerance ?? throw new InvalidOperationException("Configure a reconciliation variance tolerance first."); await Api.CompleteAgencyBillReconciliationAsync(new(_tenantId, reconciliation.AgencyBillReconciliationId, tolerance, null)); if (_toast is not null) await _toast.ShowAsync(new() { Content = "Reconciliation completed.", CssClass = "enterprise-toast-success" }); await LoadAsync(); }
+        catch (Exception ex) { if (_toast is not null) await _toast.ShowAsync(new() { Content = $"Reconciliation failed: {ex.Message}", CssClass = "enterprise-toast-danger" }); }
+        finally { _busy = false; }
+    }
+
+    private sealed class AllocationForm
+    {
+        [Required] public Guid? PaymentId { get; set; }
+        [Required] public Guid? InstallmentId { get; set; }
+        [Range(typeof(decimal), "0.01", "9999999999999999")] public decimal Amount { get; set; }
+        [StringLength(1000)] public string? Notes { get; set; }
+    }
+    private sealed class ScheduleForm
+    {
+        [Range(1, 120)] public int Count { get; set; } = 1;
+        [Required] public DateOnly FirstDueDate { get; set; }
+        [Required, Range(1, 24)] public int? FrequencyMonths { get; set; }
+        [Required, Range(0, 90)] public int? GraceDays { get; set; }
+    }
+    private sealed class ReversalForm { [Required, StringLength(1000)] public string Reason { get; set; } = ""; }
+    private sealed class ReconciliationForm
+    {
+        [Required, StringLength(100)] public string Reference { get; set; } = "";
+        [Required] public DateOnly StatementDate { get; set; }
+        public DateOnly? FromDate { get; set; }
+        public DateOnly? ThroughDate { get; set; }
+        [Range(typeof(decimal), "0", "9999999999999999")] public decimal Amount { get; set; }
+    }
+    private sealed class LineForm
+    {
+        public Guid? ReceivableId { get; set; }
+        public Guid? AllocationId { get; set; }
+        [StringLength(100)] public string? Reference { get; set; }
+        [Range(typeof(decimal), "-9999999999999999", "9999999999999999")] public decimal Amount { get; set; }
+        [StringLength(1000)] public string? ExceptionReason { get; set; }
+    }
+    private sealed class CorrectionForm
+    {
+        [Range(typeof(decimal), "-9999999999999999", "9999999999999999")] public decimal Amount { get; set; }
+        [Required, StringLength(1000)] public string Reason { get; set; } = "";
+    }
+    private sealed class NoticeForm
+    {
+        [Required, StringLength(40)] public string Level { get; set; } = "";
+        [Required, StringLength(40)] public string Method { get; set; } = "";
+        [EmailAddress, StringLength(254)] public string? Recipient { get; set; }
+        public Guid? InstallmentId { get; set; }
+    }
+    private sealed class ReferralForm
+    {
+        public DateOnly? EffectiveDate { get; set; }
+        [StringLength(2000)] public string? Notes { get; set; }
+    }
+    private sealed class ReviewForm
+    {
+        [Required, StringLength(50)] public string Decision { get; set; } = "";
+        [Required, StringLength(2000)] public string Notes { get; set; } = "";
+    }
+    private sealed class AgreementForm
+    {
+        [Required] public Guid? CompanyId { get; set; }
+        [Required, StringLength(100)] public string Number { get; set; } = "";
+        [Range(typeof(decimal), "0.01", "9999999999999999")] public decimal Financed { get; set; }
+        [Range(typeof(decimal), "0", "9999999999999999")] public decimal DownPayment { get; set; }
+        public DateOnly? ExpectedDate { get; set; }
+        public DateOnly? ProtectionDate { get; set; }
+    }
+    private sealed class FundingForm
+    {
+        [Required, StringLength(50)] public string Status { get; set; } = "";
+        public DateOnly? Date { get; set; }
+        [StringLength(1000)] public string? Notes { get; set; }
+    }
+    private sealed class CompanyForm
+    {
+        [Required, StringLength(50)] public string Code { get; set; } = "";
+        [Required, StringLength(200)] public string Name { get; set; } = "";
+        [StringLength(160)] public string? Contact { get; set; }
+        [EmailAddress, StringLength(254)] public string? Email { get; set; }
+        [Phone, StringLength(50)] public string? Phone { get; set; }
+        [StringLength(1000)] public string? Remittance { get; set; }
+        public bool Active { get; set; } = true;
+    }
+}

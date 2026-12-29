@@ -75,7 +75,7 @@ public sealed class StripePaymentProcessorGateway : IPaymentProcessorGateway
         if (!string.IsNullOrWhiteSpace(request.Reason)) form["metadata[reason]"] = request.Reason!;
         var result = await PostStripeAsync(http, "refunds", form, cancellationToken);
         return result.IsSuccess
-            ? PaymentProcessorGatewayResult.Success(PaymentProcessorOperationStatus.Refunded.ToString(), result.Id, result.Status)
+            ? PaymentProcessorGatewayResult.Success(result.Status == "succeeded" ? PaymentProcessorOperationStatus.Refunded.ToString() : PaymentProcessorOperationStatus.RequiresAction.ToString(), result.Id, result.Status)
             : PaymentProcessorGatewayResult.Failure(result.ErrorCode ?? "stripe_error", result.ErrorMessage ?? "Stripe refund failed.", result.Status);
     }
 
@@ -86,7 +86,7 @@ public sealed class StripePaymentProcessorGateway : IPaymentProcessorGateway
         using var http = CreateStripeClient(secret);
         var result = await PostStripeAsync(http, $"payment_intents/{Uri.EscapeDataString(providerOperationId!)}/cancel", new Dictionary<string, string>(), cancellationToken);
         return result.IsSuccess
-            ? PaymentProcessorGatewayResult.Success(PaymentProcessorOperationStatus.Voided.ToString(), result.Id, result.Status)
+            ? PaymentProcessorGatewayResult.Success(result.Status == "canceled" ? PaymentProcessorOperationStatus.Voided.ToString() : PaymentProcessorOperationStatus.RequiresAction.ToString(), result.Id, result.Status)
             : PaymentProcessorGatewayResult.Failure(result.ErrorCode ?? "stripe_error", result.ErrorMessage ?? "Stripe void failed.", result.Status);
     }
 
@@ -116,6 +116,30 @@ public sealed class StripePaymentProcessorGateway : IPaymentProcessorGateway
         var http = new HttpClient { BaseAddress = new Uri("https://api.stripe.com/v1/") };
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
         return http;
+    }
+
+    public async Task<PaymentProcessorGatewayResult> ReconcileAsync(PaymentProcessorGatewayContext context, string operationType, string providerOperationId, decimal? expectedAmount, string currencyCode, CancellationToken cancellationToken = default)
+    {
+        var refund = operationType == nameof(PaymentProcessorOperationType.Refund);
+        if (!(refund ? providerOperationId.StartsWith("re_", StringComparison.Ordinal) : providerOperationId.StartsWith("pi_", StringComparison.Ordinal))) throw new InvalidOperationException("Unexpected Stripe operation identity.");
+        using var http = CreateStripeClient(RequiredSecret(context, PaymentCredentialSecretKind.ApiSecret, PaymentCredentialSecretKind.ApiKey));
+        using var response = await http.GetAsync($"{(refund ? "refunds" : "payment_intents")}/{Uri.EscapeDataString(providerOperationId)}", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        var root = document.RootElement;
+        if (Read(root, "id") != providerOperationId || !string.Equals(Read(root, "currency"), currencyCode, StringComparison.OrdinalIgnoreCase) || ReadLong(root, "amount") != ToMinorUnits(expectedAmount ?? 0))
+            throw new InvalidOperationException("Provider operation amount, currency or identity does not match the reserved reversal.");
+        var status = Read(root, "status");
+        var noReversal = refund && status is "failed" or "canceled";
+        var completed = refund ? status == "succeeded" : status == "canceled";
+        return new PaymentProcessorGatewayResult
+        {
+            IsSuccess = true, ProviderOperationId = providerOperationId, ProviderStatus = status,
+            StatusCode = noReversal ? PaymentProcessorOperationStatus.Failed.ToString() : completed ? (refund ? PaymentProcessorOperationStatus.Refunded.ToString() : PaymentProcessorOperationStatus.Voided.ToString()) : PaymentProcessorOperationStatus.RequiresAction.ToString(),
+            FailureCode = noReversal ? "provider_confirmed_no_reversal" : null,
+            FailureMessage = noReversal ? "Provider confirms this refund failed or was canceled; reserved capacity may be reused." : null,
+            CompletedDateUtc = completed || noReversal ? DateTime.UtcNow : null
+        };
     }
 
     private static async Task<StripeApiResult> PostStripeAsync(HttpClient http, string path, Dictionary<string, string> form, CancellationToken cancellationToken)

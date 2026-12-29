@@ -1,6 +1,7 @@
 @page "/admin/system/settings"
 @namespace Ams.Web.Components.Pages
 @inject BreadcrumbService Breadcrumbs
+@inject ApiClient Api
 
 <PageTitle>System Settings - AMS</PageTitle>
 
@@ -75,7 +76,7 @@
 
     private List<SettingGroup> _settingGroups = [];
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         Breadcrumbs.SetCrumbs(new("Home","/"), new("Administration","/admin"), new("System Settings",""));
         _settingGroups =
@@ -85,7 +86,7 @@
                 new Setting("Platform Name","Display name shown in the browser title and UI header","text","AMS Enterprise","",[]),
                 new Setting("Support Email","Help desk email shown to end-users","text","","support@youragency.com",[]),
                 new Setting("Max Session Idle (min)","Users are signed out after this many minutes of inactivity","number","","",[]) { NumValue=30, Min=5, Max=480 },
-                new Setting("Default Time Zone","System-wide default time zone","select","","", ["UTC","America/Denver","America/Chicago","America/New_York","America/Los_Angeles"]) { StringValue="America/Denver" },
+                new Setting("Default Time Zone","System-wide default time zone","select","","", []),
                 new Setting("Default Date Format","How dates are displayed","select","","",["MM/dd/yyyy","dd/MM/yyyy","yyyy-MM-dd"]) { StringValue="MM/dd/yyyy" },
                 new Setting("Enable Dark Mode Support","Allow users to switch to dark mode","toggle","","",[]),
             ]),
@@ -123,6 +124,20 @@
                 new Setting("Max Upload Size (MB)","Maximum file size for document uploads","number","","",[]){ NumValue=50, Min=1, Max=500 },
             ]),
         ];
+        try
+        {
+            var options = await Api.GetTimeZoneOptionsAsync();
+            var context = await Api.GetTimeContextAsync();
+            var setting = _settingGroups.SelectMany(group => group.Settings).Single(item => item.Name == "Default Time Zone");
+            setting.Options = options.ToList();
+            setting.StringValue = context.TenantTimeZoneId ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(setting.StringValue) && !setting.Options.Contains(setting.StringValue))
+                setting.Options.Add(setting.StringValue);
+        }
+        catch (Exception ex)
+        {
+            if (_toast is not null) await _toast.ShowAsync(new ToastModel { Content = $"Timezone settings failed: {ex.Message}", CssClass = "enterprise-toast-danger" });
+        }
     }
 
     private async Task SaveAll()

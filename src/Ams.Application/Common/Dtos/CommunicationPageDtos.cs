@@ -41,6 +41,18 @@ public sealed class CommunicationCampaignBuilderDataDto
     public List<MarketingLandingPageDto> LandingPages { get; set; } = [];
 }
 
+public sealed class CommunicationCampaignReadinessDto
+{
+    public Guid CampaignId { get; set; }
+    public bool ProviderConfigured { get; set; }
+    public bool AudienceDefinitionFound { get; set; }
+    public int QueuedNotifications { get; set; }
+    public int SentNotifications { get; set; }
+    public int FailedNotifications { get; set; }
+    public List<string> Blockers { get; set; } = [];
+    public bool CanDispatch => Blockers.Count == 0;
+}
+
 public sealed class CommunicationAppointmentDto
 {
     public Guid AppointmentId { get; set; }

@@ -10,8 +10,8 @@ public interface ITenantDomainService
     Task<PagedResult<TenantDomainDto>> SearchByTenantAsync(Guid tenantId, string? searchTerm = null, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
     Task<PagedResult<TenantDomainDto>> SearchAllAsync(string? searchTerm = null, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
     Task<Guid> CreateAsync(CreateTenantDomainRequest request, CancellationToken cancellationToken = default);
-    Task UpdateRedirectAsync(Guid id, string? redirectTarget, string? notes = null, CancellationToken cancellationToken = default);
-    Task SetPrimaryAsync(Guid tenantId, Guid domainId, CancellationToken cancellationToken = default);
-    Task VerifyAsync(Guid id, CancellationToken cancellationToken = default);
-    Task DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+    Task UpdateRedirectAsync(Guid id, string? redirectTarget, string? notes = null, CancellationToken cancellationToken = default, Guid? actorUserId = null);
+    Task SetPrimaryAsync(Guid tenantId, Guid domainId, CancellationToken cancellationToken = default, Guid? actorUserId = null);
+    Task VerifyAsync(Guid id, CancellationToken cancellationToken = default, Guid? actorUserId = null);
+    Task DeleteAsync(Guid id, CancellationToken cancellationToken = default, Guid? actorUserId = null);
 }

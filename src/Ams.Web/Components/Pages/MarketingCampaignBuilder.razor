@@ -169,7 +169,7 @@
                 <div class="ecb-form-grid">
                     <div class="ecb-field"><label>Send Mode *</label><InputSelect class="ecb-input" @bind-Value="_form.SendMode">@foreach (var item in _sendModes) { <option value="@item">@item</option> }</InputSelect></div>
                     <div class="ecb-field"><label>Scheduled Date *</label><InputDate class="ecb-input" @bind-Value="_form.ScheduledDateUtc" /></div>
-                    <div class="ecb-field"><label>Timezone *</label><InputSelect class="ecb-input" @bind-Value="_form.Timezone">@foreach (var item in _timezones) { <option value="@item">@item</option> }</InputSelect></div>
+                    <div class="ecb-field"><label>Timezone *</label><InputSelect class="ecb-input" @bind-Value="_form.Timezone"><option value="">Select timezone...</option>@if (!string.IsNullOrWhiteSpace(_form.Timezone) && !_timezones.Contains(_form.Timezone)) { <option value="@_form.Timezone">@_form.Timezone (current setting)</option> }@foreach (var item in _timezones) { <option value="@item">@item</option> }</InputSelect></div>
                     <div class="ecb-field"><label>Follow-up Delay *</label><InputNumber class="ecb-input" @bind-Value="_form.FollowUpDays" /></div>
                     <div class="ecb-check-grid ecb-full">
                         <label><InputCheckbox @bind-Value="_form.SendFollowUp" /> Send follow-up to non-openers</label>
@@ -242,7 +242,7 @@
     private static readonly string[] _goals = ["Cross-Sell", "Win-Back", "Referral", "Renewal", "Upsell", "Brand Awareness", "Review Request"];
     private static readonly string[] _statuses = ["Draft", "Scheduled", "Active", "Paused"];
     private static readonly string[] _sendModes = ["Immediate", "Scheduled", "Triggered"];
-    private static readonly string[] _timezones = ["Eastern", "Central", "Mountain", "Pacific"];
+    private IReadOnlyList<string> _timezones = [];
     private static readonly string[] _templates = ["Insurance Benefit Card", "Plain Text", "Modern Promo", "Newsletter", "Win-Back Offer", "Referral Ask"];
 
     private string PageTitleText => CampaignId.HasValue && !IsDuplicateMode ? "Edit Campaign Builder" : IsDuplicateMode ? "Duplicate Campaign Builder" : "New Campaign Builder";
@@ -266,6 +266,7 @@
         _loadError = null;
         try
         {
+            _timezones = await Api.GetTimeZoneOptionsAsync();
             var loadId = CampaignId ?? SourceCampaignId;
             CommunicationCampaignBuilderDataDto? data;
             if (loadId.HasValue)
@@ -326,7 +327,7 @@
             LandingPageUrl = campaign.LandingPageUrl,
             SendMode = string.IsNullOrWhiteSpace(campaign.SendMode) ? "Scheduled" : campaign.SendMode,
             ScheduledDateUtc = campaign.ScheduledDateUtc ?? (campaign.StartDate == default ? DateTime.Today.AddDays(7) : campaign.StartDate),
-            Timezone = string.IsNullOrWhiteSpace(campaign.Timezone) ? "Eastern" : campaign.Timezone,
+            Timezone = campaign.Timezone ?? string.Empty,
             FollowUpDays = campaign.FollowUpDays <= 0 ? 7 : campaign.FollowUpDays,
             SendFollowUp = campaign.SendFollowUp,
             SuppressRecentContacts = campaign.SuppressRecentContacts,
@@ -401,8 +402,8 @@
 
     private async Task LaunchAsync()
     {
-        var status = _form.SendMode == "Scheduled" ? "Scheduled" : "Active";
-        await SaveCampaignAsync(status, true);
+        ShowToast("Delivery integration required", "No messages were sent. Save a draft; automatic dispatch requires a verified provider and eligible recipients.", "warning");
+        await Task.CompletedTask;
     }
 
     private async Task SaveCampaignAsync(string status, bool navigateAfterSave)
@@ -524,7 +525,7 @@
         [StringLength(500)] public string? LandingPageUrl { get; set; }
         [Required, StringLength(50)] public string SendMode { get; set; } = "Scheduled";
         [Required] public DateTime ScheduledDateUtc { get; set; } = DateTime.Today.AddDays(7);
-        [Required, StringLength(80)] public string Timezone { get; set; } = "Eastern";
+        [Required, StringLength(80)] public string Timezone { get; set; } = string.Empty;
         [Range(1, 90)] public int FollowUpDays { get; set; } = 7;
         public bool SendFollowUp { get; set; } = true;
         public bool SuppressRecentContacts { get; set; } = true;

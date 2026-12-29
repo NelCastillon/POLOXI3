@@ -1,6 +1,8 @@
 using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Features.RenewalRetention;
+using Ams.Application.Common.Time;
+using System.Text.Json;
 using Dapper;
 
 namespace Ams.Infrastructure.Persistence.Repositories;
@@ -12,8 +14,13 @@ public sealed class RenewalRetentionRepository : IRenewalRetentionRepository
         RiskDrivers, NextBestAction, NextActionDueDate, LastTouchDateUtc, AssignedToUserId, AssignedToName, IsEscalated, IsAtRisk, IsSaved";
 
     private readonly ISqlConnectionFactory _connectionFactory;
+    private readonly TimeProvider _timeProvider;
 
-    public RenewalRetentionRepository(ISqlConnectionFactory connectionFactory) => _connectionFactory = connectionFactory;
+    public RenewalRetentionRepository(ISqlConnectionFactory connectionFactory, TimeProvider? timeProvider = null)
+    {
+        _connectionFactory = connectionFactory;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
 
     public async Task<RenewalRetentionCenterDto> GetCenterAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
@@ -52,13 +59,17 @@ ORDER BY OptionGroupCode, SortOrder, DisplayName;";
 
     public async Task<RenewalInitiationResultDto> InitiateEligibleAsync(InitiateEligibleRenewalsRequest request, CancellationToken cancellationToken = default)
     {
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var tenants = await cn.QueryAsync<BusinessTimeZone>(new CommandDefinition("SELECT t.TenantId,t.TimeZoneId FROM Core.Tenant t JOIN Renewal.AutomationSetting s ON s.TenantId=t.TenantId AND s.IsEnabled=1 AND s.IsDeleted=0 WHERE t.IsDeleted=0 AND (@TenantId IS NULL OR t.TenantId=@TenantId);", new { request.TenantId }, cancellationToken: cancellationToken));
+        var businessDates = tenants.Select(t => new { t.TenantId, Today = EnterpriseTime.BusinessDate(now, t.TimeZoneId) }).ToArray();
         const string sql = @"
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
 DECLARE @Eligible INT = 0;
 DECLARE @Created INT = 0;
-DECLARE @Now DATETIME2 = SYSUTCDATETIME();
+DECLARE @Now DATETIME2 = @NowUtc;
 DECLARE @Candidates TABLE
 (
     TenantId UNIQUEIDENTIFIER, PolicyId UNIQUEIDENTIFIER, PolicyTermId UNIQUEIDENTIFIER, AccountId UNIQUEIDENTIFIER,
@@ -76,16 +87,17 @@ FROM Policy.PolicyTerm pt
 INNER JOIN Submissions.BoundPolicy bp ON bp.PolicyId = pt.PolicyId AND bp.TenantId = pt.TenantId AND bp.IsDeleted = 0
 INNER JOIN Renewal.AutomationSetting setting ON setting.TenantId = pt.TenantId AND setting.IsEnabled = 1 AND setting.IsDeleted = 0
 INNER JOIN Client.Account a ON a.AccountId = bp.AccountId AND a.TenantId = bp.TenantId AND a.IsDeleted = 0
-LEFT JOIN Submissions.Submission s ON s.SubmissionId = bp.SubmissionId AND s.IsDeleted = 0
+INNER JOIN OPENJSON(@BusinessDatesJson) WITH(TenantId UNIQUEIDENTIFIER,Today DATE) business ON business.TenantId=pt.TenantId
+LEFT JOIN Submissions.Submission s ON s.TenantId=bp.TenantId AND s.SubmissionId = bp.SubmissionId AND s.IsDeleted = 0
 LEFT JOIN Core.Carrier c ON c.CarrierId = bp.CarrierId AND c.IsDeleted = 0
-OUTER APPLY (SELECT TOP 1 LineOfBusinessCode, LineOfBusinessName FROM Policy.PolicyLine WHERE PolicyId=bp.PolicyId AND IsDeleted=0 ORDER BY SortOrder) pl
-OUTER APPLY (SELECT TOP 1 ProducerId, ProducerName FROM Policy.PolicyAssignment WHERE PolicyId=bp.PolicyId AND IsDeleted=0 ORDER BY CreatedDateUtc DESC) pa
-LEFT JOIN IAM.[User] u ON u.UserId = pa.ProducerId AND u.IsDeleted = 0
+OUTER APPLY (SELECT TOP 1 LineOfBusinessCode, LineOfBusinessName FROM Policy.PolicyLine WHERE TenantId=bp.TenantId AND PolicyId=bp.PolicyId AND IsDeleted=0 ORDER BY SortOrder) pl
+OUTER APPLY (SELECT TOP 1 ProducerId, ProducerName FROM Policy.PolicyAssignment WHERE TenantId=bp.TenantId AND PolicyId=bp.PolicyId AND IsDeleted=0 ORDER BY CreatedDateUtc DESC) pa
+LEFT JOIN IAM.[User] u ON u.TenantId=bp.TenantId AND u.UserId = pa.ProducerId AND u.IsDeleted = 0
 WHERE pt.IsDeleted = 0
   AND (@TenantId IS NULL OR pt.TenantId = @TenantId)
-  AND pt.ExpirationDate >= CONVERT(date, @Now)
-  AND pt.ExpirationDate <= DATEADD(day, setting.InitiationLeadDays, CONVERT(date, @Now))
-  AND NOT EXISTS (SELECT 1 FROM Policy.PolicyTerm newer WHERE newer.PolicyId=pt.PolicyId AND newer.TermNumber>pt.TermNumber AND newer.IsDeleted=0)
+  AND pt.ExpirationDate >= business.Today
+  AND pt.ExpirationDate <= DATEADD(day, setting.InitiationLeadDays, business.Today)
+  AND NOT EXISTS (SELECT 1 FROM Policy.PolicyTerm newer WHERE newer.TenantId=pt.TenantId AND newer.PolicyId=pt.PolicyId AND newer.TermNumber>pt.TermNumber AND newer.IsDeleted=0)
   AND NOT EXISTS (SELECT 1 FROM Renewal.RetentionCase existing WHERE existing.TenantId=pt.TenantId AND existing.SourcePolicyTermId=pt.PolicyTermId AND existing.IsDeleted=0)
 ORDER BY pt.ExpirationDate;
 
@@ -98,17 +110,23 @@ INSERT INTO Renewal.RetentionCase
      CreatedDateUtc, CreatedByUserId, IsDeleted)
 SELECT NEWID(), c.TenantId, c.PolicyId, c.PolicyTermId, c.AccountId, c.AccountName, c.PolicyNumber, c.LineOfBusiness, c.CarrierName,
        c.AssignedToName, N'Unassigned', c.ExpirationDate, c.CurrentPremium, 75, 25, c.StageCode, c.PriorityCode, N'NotStarted', N'Neutral',
-       N'Review renewal exposure and confirm incumbent or remarketing strategy.', DATEADD(day, 7, CONVERT(date, @Now)), c.AssignedToUserId, c.AssignedToName,
+       N'Review renewal exposure and confirm incumbent or remarketing strategy.', DATEADD(day, 7, business.Today), c.AssignedToUserId, c.AssignedToName,
        0, 0, 0, @InitiationSourceCode, @Now, @Now, @InitiatedByUserId, 0
 FROM @Candidates c
+JOIN OPENJSON(@BusinessDatesJson) WITH(TenantId UNIQUEIDENTIFIER,Today DATE) business ON business.TenantId=c.TenantId
 WHERE NOT EXISTS (SELECT 1 FROM Renewal.RetentionCase existing WITH (UPDLOCK, HOLDLOCK) WHERE existing.TenantId=c.TenantId AND existing.SourcePolicyTermId=c.PolicyTermId AND existing.IsDeleted=0);
 
 SET @Created = @@ROWCOUNT;
 COMMIT TRANSACTION;
 SELECT @Eligible AS EligiblePolicyTerms, @Created AS CreatedCases;";
 
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleAsync<RenewalInitiationResultDto>(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
+        return await cn.QuerySingleAsync<RenewalInitiationResultDto>(new CommandDefinition(sql, new { request.TenantId, request.MaxCases, request.InitiationSourceCode, request.InitiatedByUserId, NowUtc = now, BusinessDatesJson = JsonSerializer.Serialize(businessDates) }, cancellationToken: cancellationToken));
+    }
+
+    private sealed class BusinessTimeZone
+    {
+        public Guid TenantId { get; set; }
+        public string? TimeZoneId { get; set; }
     }
 
     public async Task LaunchPlacementAsync(Guid retentionCaseId, LaunchRenewalPlacementRequest request, CancellationToken cancellationToken = default)
@@ -137,6 +155,12 @@ FROM Renewal.RetentionCase WITH (UPDLOCK, HOLDLOCK)
 WHERE RetentionCaseId = @RetentionCaseId AND TenantId = @TenantId AND IsDeleted = 0;
 
 IF @AccountId IS NULL THROW 53001, 'Renewal retention case was not found or has no account.', 1;
+IF NOT EXISTS (SELECT 1 FROM Client.Account WITH (UPDLOCK,HOLDLOCK) WHERE AccountId=@AccountId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 53003, 'Renewal account is not active in this tenant.', 1;
+IF @OpportunityId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM CRM.Opportunity WHERE OpportunityId=@OpportunityId AND AccountId=@AccountId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 53004, 'Linked renewal opportunity does not match the account and tenant.', 1;
+IF @SubmissionId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Submissions.Submission WHERE SubmissionId=@SubmissionId AND AccountId=@AccountId AND OpportunityId=@OpportunityId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 53005, 'Linked renewal submission does not match the opportunity, account and tenant.', 1;
 
 IF @OpportunityId IS NULL
 BEGIN
@@ -178,8 +202,8 @@ BEGIN
         (@SubmissionId,@TenantId,@AccountId,@OpportunityId,@SubmissionNumber,@LineOfBusiness,N'Draft',N'Normal',@AssignedToUserId,@ExpirationDate,DATEADD(year,1,@ExpirationDate),@CurrentPremium,0,0,SYSUTCDATETIME(),@LaunchedByUserId,0);
 
     INSERT INTO CRM.OpportunitySubmission
-        (SubmissionId,TenantId,OpportunityId,SubmissionNumber,LineOfBusiness,Status,TargetPremium,Priority,AssignedToUserId,EffectiveDate,ExpirationDate,CreatedDateUtc,CreatedByUserId,IsDeleted)
-    SELECT @SubmissionId,@TenantId,@OpportunityId,@SubmissionNumber,@LineOfBusiness,N'Draft',@CurrentPremium,N'Normal',@AssignedToUserId,@ExpirationDate,DATEADD(year,1,@ExpirationDate),SYSUTCDATETIME(),@LaunchedByUserId,0
+        (SubmissionId,TenantId,OpportunityId,SubmissionNumber,LineOfBusiness,Status,TargetPremium,CreatedDateUtc,CreatedByUserId,IsDeleted)
+    SELECT @SubmissionId,@TenantId,@OpportunityId,@SubmissionNumber,@LineOfBusiness,N'Draft',@CurrentPremium,SYSUTCDATETIME(),@LaunchedByUserId,0
     WHERE NOT EXISTS(SELECT 1 FROM CRM.OpportunitySubmission WHERE SubmissionId=@SubmissionId AND IsDeleted=0);
 END;
 
@@ -231,6 +255,14 @@ ORDER BY CreatedDateUtc DESC;";
     public async Task<Guid> CreateCaseAsync(CreateRenewalRetentionCaseRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+IF @PolicyId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Submissions.BoundPolicy WHERE PolicyId=@PolicyId AND TenantId=@TenantId AND IsDeleted=0 AND (@AccountId IS NULL OR AccountId=@AccountId))
+    THROW 53006, 'Renewal policy must match the tenant and supplied account.', 1;
+IF @AccountId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Client.Account WHERE AccountId=@AccountId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 53007, 'Renewal account must be active in this tenant.', 1;
+IF EXISTS (SELECT 1 FROM (VALUES (N'Stage',@Stage),(N'Priority',@Priority),(N'OutreachStatus',@OutreachStatus),(N'Sentiment',@Sentiment)) requested(GroupCode,ValueCode)
+    WHERE NOT EXISTS (SELECT 1 FROM Renewal.WorkflowOption configured WHERE configured.TenantId=@TenantId AND configured.OptionGroupCode=requested.GroupCode AND (configured.OptionCode=requested.ValueCode OR configured.DisplayName=requested.ValueCode) AND configured.IsActive=1 AND configured.IsDeleted=0))
+    THROW 53011, 'Renewal stage, priority, outreach and sentiment must be active tenant configuration values.', 1;
+IF @Stage IN (N'Renewed',N'Saved') THROW 53008, 'A new renewal case cannot claim completed renewal.', 1;
 INSERT INTO Renewal.RetentionCase
 (RetentionCaseId, TenantId, PolicyId, AccountId, AccountName, PolicyNumber, LineOfBusiness, Carrier, Producer, Csr, ExpirationDate,
  CurrentPremium, ProposedPremium, RetentionProbability, RiskScore, Stage, Priority, OutreachStatus, Sentiment, RiskDrivers,
@@ -277,6 +309,24 @@ VALUES
     public async Task UpdateStageAsync(Guid retentionCaseId, UpdateRenewalRetentionStageRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM Renewal.RetentionCase WITH (UPDLOCK,HOLDLOCK) WHERE RetentionCaseId=@RetentionCaseId AND IsDeleted=0)
+    THROW 53009, 'Renewal case was not found.', 1;
+IF EXISTS (SELECT 1 FROM (VALUES (N'Stage',@Stage),(N'OutreachStatus',@OutreachStatus),(N'Sentiment',@Sentiment)) requested(GroupCode,ValueCode)
+    WHERE NOT EXISTS (SELECT 1 FROM Renewal.WorkflowOption configured JOIN Renewal.RetentionCase rc ON rc.TenantId=configured.TenantId
+        WHERE rc.RetentionCaseId=@RetentionCaseId AND configured.OptionGroupCode=requested.GroupCode AND (configured.OptionCode=requested.ValueCode OR configured.DisplayName=requested.ValueCode) AND configured.IsActive=1 AND configured.IsDeleted=0))
+    THROW 53012, 'Renewal stage, outreach and sentiment must be active tenant configuration values.', 1;
+IF (@IsSaved=1 OR @Stage IN (N'Saved',N'Renewed')) AND NOT EXISTS
+(
+    SELECT 1 FROM Renewal.RetentionCase rc
+    JOIN Submissions.BoundPolicy result ON result.PolicyId=rc.ResultPolicyId AND result.TenantId=rc.TenantId AND result.IsDeleted=0
+    JOIN Policy.PolicyTerm term ON term.PolicyTermId=rc.ResultPolicyTermId AND term.PolicyId=result.PolicyId AND term.TenantId=rc.TenantId AND term.IsDeleted=0
+    WHERE rc.RetentionCaseId=@RetentionCaseId AND rc.IsDeleted=0 AND result.AccountId=rc.AccountId
+      AND term.EffectiveDate>=rc.ExpirationDate
+      AND (rc.PolicyId IS NULL OR result.PolicyId<>rc.PolicyId OR rc.SourcePolicyTermId IS NOT NULL AND term.PolicyTermId<>rc.SourcePolicyTermId)
+)
+    THROW 53010, 'Renewal completion requires a linked next policy and term for the same tenant and account.', 1;
 UPDATE Renewal.RetentionCase
 SET Stage = @Stage,
     OutreachStatus = @OutreachStatus,
@@ -289,7 +339,8 @@ SET Stage = @Stage,
     LastTouchDateUtc = SYSUTCDATETIME(),
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE RetentionCaseId = @RetentionCaseId AND IsDeleted = 0;";
+WHERE RetentionCaseId = @RetentionCaseId AND IsDeleted = 0;
+COMMIT TRANSACTION;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
@@ -310,6 +361,9 @@ WHERE RetentionCaseId = @RetentionCaseId AND IsDeleted = 0;";
     {
         const string sql = @"
 DECLARE @TenantId UNIQUEIDENTIFIER = (SELECT TenantId FROM Renewal.RetentionCase WHERE RetentionCaseId = @RetentionCaseId AND IsDeleted = 0);
+IF @TenantId IS NULL THROW 53013, 'Active renewal case was not found.', 1;
+IF NOT EXISTS (SELECT 1 FROM Renewal.WorkflowOption WHERE TenantId=@TenantId AND OptionGroupCode=N'ActivityType' AND (OptionCode=@ActivityType OR DisplayName=@ActivityType) AND IsActive=1 AND IsDeleted=0)
+    THROW 53014, 'Renewal activity type must be active tenant configuration.', 1;
 INSERT INTO Renewal.RetentionActivity
 (RetentionActivityId, TenantId, RetentionCaseId, ActivityType, Subject, Outcome, Notes, ActivityDateUtc, CreatedByName, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES
@@ -383,9 +437,7 @@ SET Status = @Status,
 WHERE RetentionOfferId = @RetentionOfferId AND IsDeleted = 0;
 
 UPDATE rc
-SET IsSaved = CASE WHEN @Status = N'Accepted' THEN 1 ELSE rc.IsSaved END,
-    Stage = CASE WHEN @Status = N'Accepted' THEN N'Saved' ELSE rc.Stage END,
-    ModifiedDateUtc = SYSUTCDATETIME(),
+SET ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
 FROM Renewal.RetentionCase rc
 INNER JOIN Renewal.RetentionOffer ro ON ro.RetentionCaseId = rc.RetentionCaseId

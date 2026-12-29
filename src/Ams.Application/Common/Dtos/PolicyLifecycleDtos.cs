@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class PolicyLifecycleOptionDto
@@ -79,10 +82,10 @@ public sealed class PolicyTransactionDto
     public string TransactionStatusCode { get; set; } = string.Empty;
     public DateTime EffectiveDate { get; set; }
     public DateTime? ExpirationDate { get; set; }
-    public DateTime? RequestedDateUtc { get; set; }
-    public DateTime? ApprovedDateUtc { get; set; }
-    public DateTime? IssuedDateUtc { get; set; }
-    public DateTime? ProcessedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? RequestedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? ApprovedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? IssuedDateUtc { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))] public DateTime? ProcessedDateUtc { get; set; }
     public decimal? PriorWrittenPremium { get; set; }
     public decimal? PremiumChange { get; set; }
     public decimal? NewWrittenPremium { get; set; }
@@ -201,6 +204,7 @@ public sealed class PolicyServicingWorkspaceDto
     public PolicyLifecyclePolicySummaryDto Policy { get; set; } = new();
     public IReadOnlyList<PolicyLifecycleOptionDto> Options { get; set; } = [];
     public IReadOnlyList<PolicyTransactionDto> Transactions { get; set; } = [];
+    public IReadOnlyList<PolicyTermHistoryDto> TermHistory { get; set; } = [];
     public IReadOnlyList<PolicyVersionDto> Versions { get; set; } = [];
     public IReadOnlyList<PolicyStatusHistoryDto> StatusHistory { get; set; } = [];
     public IReadOnlyList<PolicyServicingActivityDto> Activities { get; set; } = [];
@@ -208,6 +212,33 @@ public sealed class PolicyServicingWorkspaceDto
     public IReadOnlyList<PolicyServicingTaskDto> Tasks { get; set; } = [];
     public IReadOnlyList<PolicyServicingComplianceDocumentDto> ComplianceDocuments { get; set; } = [];
     public IReadOnlyList<PolicyServicingTimelineEntryDto> Timeline { get; set; } = [];
+    public IReadOnlyList<PolicyServicingVehicleDto> Vehicles { get; set; } = [];
+    public IReadOnlyList<PolicyServicingDriverDto> Drivers { get; set; } = [];
+}
+
+public sealed class PolicyServicingVehicleDto
+{
+    public Guid PolicyVehicleId { get; set; }
+    public Guid TenantId { get; set; }
+    public Guid PolicyId { get; set; }
+    public string? Vin { get; set; }
+    public int? ModelYear { get; set; }
+    public string? Make { get; set; }
+    public string? Model { get; set; }
+    public string? UsageCode { get; set; }
+    public string? GaragingAddress { get; set; }
+}
+
+public sealed class PolicyServicingDriverDto
+{
+    public Guid PolicyDriverId { get; set; }
+    public Guid TenantId { get; set; }
+    public Guid PolicyId { get; set; }
+    public string? DriverName { get; set; }
+    public string? LicenseNumber { get; set; }
+    public string? LicenseState { get; set; }
+    public DateTime? BirthDate { get; set; }
+    public bool IsExcluded { get; set; }
 }
 
 public sealed class PolicyServicingActivityDto

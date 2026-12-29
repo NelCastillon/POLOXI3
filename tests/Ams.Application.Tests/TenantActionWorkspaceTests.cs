@@ -104,4 +104,55 @@ public sealed class TenantActionWorkspaceTests
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
         return File.ReadAllText(Path.Combine(root, path));
     }
+
+    [Fact]
+    public void TenantAuditDisplaysDatabaseResolvedUserNamesWithoutActorIds()
+    {
+        var page = Read("src/Ams.Web/Components/Pages/Platform/Tenants/TenantDetail.razor");
+        Assert.Contains("<th>User name</th>", page);
+        Assert.Contains("entry.PerformedByName", page);
+        Assert.Contains("User unavailable", page);
+        Assert.DoesNotContain("<th>Actor ID</th>", page);
+        Assert.DoesNotContain("entry.PerformedByUserId?.ToString()", page);
+        var sql = Read("src/Ams.Infrastructure/Persistence/Repositories/AuditRepository.cs");
+        Assert.Contains("u.UserId = Audit.AuditLog.PerformedByUserId", sql);
+        Assert.Contains("u.TenantId = Audit.AuditLog.TenantId", sql);
+        Assert.Contains("LTRIM(RTRIM(u.FullName))", sql);
+        Assert.Contains("AS PerformedByName", sql);
+        Assert.Contains("hasSoftDelete: false", sql);
+    }
+
+    [Fact]
+    public void TenantDetailHasMatchingPremiumScopedStyles()
+    {
+        var page = Read("src/Ams.Web/Components/Pages/Platform/Tenants/TenantDetail.razor");
+        var css = Read("src/Ams.Web/Components/Pages/Platform/Tenants/TenantDetail.razor.css");
+        foreach (var selector in new[] { ".td-kpis", ".td-kpi", ".td-tabs", ".td-facts", ".td-overview", ".td-dossier", ".td-readiness", ".td-table-scroll" })
+            Assert.Contains(selector, css);
+        Assert.Contains("td-hero-emblem", page);
+        Assert.Contains("td-dossier", page);
+        Assert.Contains("td-readiness", page);
+        Assert.Contains("TabIcon(tab.Key)", page);
+        Assert.Contains("SelectTabAsync(\"users\")", page);
+        Assert.Contains("GetPlatformTenantUsersAsync", page);
+        Assert.DoesNotContain("<AppDetailTabs", page);
+        Assert.DoesNotContain(":root", css);
+        Assert.DoesNotContain("!important", css);
+        Assert.DoesNotContain(".e-grid", css);
+        Assert.Contains("@media (max-width: 750px)", css);
+    }
+
+    [Fact]
+    public void TenantDomainSqlDoesNotReferenceUnsupportedNotesColumn()
+    {
+        var sql = Read("src/Ams.Infrastructure/Persistence/Repositories/TenantDomainRepository.cs");
+        Assert.DoesNotContain("CreatedByUserId, Notes", sql);
+        Assert.DoesNotContain("d.Notes", sql);
+        Assert.DoesNotContain("RedirectTarget, Notes", sql);
+        Assert.DoesNotContain("Notes           =", sql);
+        Assert.Contains("Domain notes are not supported by the database schema.", sql);
+        var page = Read("src/Ams.Web/Components/Pages/Platform/Tenants/TenantDomains.razor");
+        Assert.DoesNotContain("@bind-Value=\"_addForm.Notes\"", page);
+        Assert.DoesNotContain("@bind-Value=\"_redirectNotes\"", page);
+    }
 }

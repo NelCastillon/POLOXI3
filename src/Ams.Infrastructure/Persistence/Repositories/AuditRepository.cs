@@ -29,10 +29,18 @@ public sealed class AuditRepository : IAuditRepository
     {
         var sql = RepositorySql.BuildPagedSearchSql(
             "Audit.AuditLog",
-            "AuditLogId, TenantId, EntityName, EntityId, EventTypeCode, ActionName, PerformedByUserId, PerformedDateUtc",
+            """
+            AuditLogId, TenantId, EntityName, EntityId, EventTypeCode, ActionName, PerformedByUserId, PerformedDateUtc,
+            (SELECT COALESCE(NULLIF(LTRIM(RTRIM(u.FullName)), ''),
+                             NULLIF(LTRIM(RTRIM(u.DisplayName)), ''),
+                             NULLIF(LTRIM(RTRIM(u.UserName)), ''))
+             FROM IAM.[User] u
+             WHERE u.UserId = Audit.AuditLog.PerformedByUserId
+               AND u.TenantId = Audit.AuditLog.TenantId) AS PerformedByName
+            """,
             "EntityName LIKE '%' + @SearchTerm + '%' OR ActionName LIKE '%' + @SearchTerm + '%'",
-            "PerformedDateUtc DESC",
-            false);
+            "PerformedDateUtc DESC, AuditLogId DESC",
+            hasSoftDelete: false);
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(

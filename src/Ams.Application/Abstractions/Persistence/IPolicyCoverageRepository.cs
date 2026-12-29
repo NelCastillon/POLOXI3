@@ -10,6 +10,7 @@ public interface IPolicyCoverageRepository
     Task<PolicyCoverageDetailDto?> GetByCodeAsync(Guid tenantId, Guid policyId, string coverageCode, CancellationToken cancellationToken = default);
     Task<PolicyCoverageDetailDto?> GetByIdAsync(Guid tenantId, Guid coverageDetailId, CancellationToken cancellationToken = default);
     Task<Guid> CreateAsync(CreatePolicyCoverageDetailRequest request, CancellationToken cancellationToken = default);
+    Task<Guid> SaveAsync(SavePolicyCoverageRequest request, CancellationToken cancellationToken = default);
     Task UpdateAsync(Guid coverageDetailId, UpdatePolicyCoverageDetailRequest request, CancellationToken cancellationToken = default);
     Task DeleteAsync(Guid coverageDetailId, DeletePolicyCoverageDetailRequest request, CancellationToken cancellationToken = default);
     Task<Guid> CreateFieldAsync(CreatePolicyCoverageFieldRequest request, CancellationToken cancellationToken = default);

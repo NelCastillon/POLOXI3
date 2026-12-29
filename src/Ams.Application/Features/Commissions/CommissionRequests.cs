@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
 using Ams.Application.Features.Finance;
 
 namespace Ams.Application.Features.Commissions;
@@ -78,6 +80,7 @@ public class CreateCommissionClawbackRequest
     [Required, StringLength(100)] public string ReasonCode { get; set; } = "Policy Cancellation";
     [StringLength(1000)] public string? Notes { get; set; }
     public Guid? ApprovedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ApprovedDateUtc { get; set; }
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Pending";
     public Guid? CreatedByUserId { get; set; }
@@ -99,6 +102,7 @@ public class CreateCommissionPayoutBatchRequest
     [Range(0, 1000000)] public int PayoutCount { get; set; }
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Draft";
     public Guid? ProcessedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ProcessedDateUtc { get; set; }
     public Guid? CreatedByUserId { get; set; }
 }
@@ -119,6 +123,7 @@ public class CreateCommissionDisputeRequest
     [Range(0.01, 100000000)] public decimal DisputedAmount { get; set; }
     [StringLength(1000)] public string? Resolution { get; set; }
     public Guid? ResolvedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ResolvedDateUtc { get; set; }
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Open";
     public Guid? CreatedByUserId { get; set; }
@@ -154,7 +159,7 @@ public class CreateCommissionTransactionRequest
     [RequiredGuid(ErrorMessage = "Payee is required.")] public Guid PayeeId { get; set; }
     [RequiredGuid(ErrorMessage = "Commission Plan is required.")] public Guid CommissionPlanId { get; set; }
     [Required, StringLength(100)] public string SourceEntityName { get; set; } = "Policy";
-    [Required] public Guid SourceEntityId { get; set; }
+    [RequiredGuid(ErrorMessage = "Select a persisted source record.")] public Guid SourceEntityId { get; set; }
     [Required] public DateOnly TransactionDate { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow);
     [Range(0.01, 100000000)] public decimal GrossAmount { get; set; }
     [Range(0, 100)] public decimal CommissionRate { get; set; }
@@ -199,6 +204,7 @@ public class CreateCommissionPayoutRequest
     [Required] public DateOnly PayoutDate { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow);
     [Range(0.01, 100000000)] public decimal TotalAmount { get; set; }
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Draft";
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ProcessedDateUtc { get; set; }
     [StringLength(1000)] public string? Notes { get; set; }
     public Guid? CreatedByUserId { get; set; }
@@ -221,6 +227,7 @@ public class CreateCommissionPayoutStatementRequest
     [Range(0, 100000000)] public decimal NetPayout { get; set; }
     [Required, StringLength(3)] public string CurrencyCode { get; set; } = "USD";
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Draft";
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? IssuedDateUtc { get; set; }
     public Guid? CreatedByUserId { get; set; }
 }
@@ -231,9 +238,10 @@ public sealed class UpdateCommissionPayoutStatementRequest : CreateCommissionPay
     public Guid? ModifiedByUserId { get; set; }
 }
 
-public class GenerateCommissionPayoutStatementsRequest
+public class GenerateCommissionPayoutStatementsRequest : IValidatableObject
 {
     [Required] public Guid TenantId { get; set; }
+    [Required, StringLength(3, MinimumLength = 3)] public string CurrencyCode { get; set; } = string.Empty;
     [Required] public DateOnly PayPeriodStart { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow.Date.AddDays(-14));
     [Required] public DateOnly PayPeriodEnd { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow.Date);
     public Guid? PayeeId { get; set; }
@@ -241,6 +249,18 @@ public class GenerateCommissionPayoutStatementsRequest
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Draft";
     public bool IssueImmediately { get; set; }
     public Guid? CreatedByUserId { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (TenantId == Guid.Empty)
+            yield return new ValidationResult("A tenant is required.", [nameof(TenantId)]);
+        if (PayPeriodStart == default || PayPeriodEnd == default || PayPeriodStart > PayPeriodEnd)
+            yield return new ValidationResult("Select a valid pay period.", [nameof(PayPeriodStart), nameof(PayPeriodEnd)]);
+        if (ClawbackPercent != 0)
+            yield return new ValidationResult("Clawbacks must come from approved records, not a percentage.", [nameof(ClawbackPercent)]);
+        if (IssueImmediately || StatusCode != "Draft")
+            yield return new ValidationResult("Generate a draft statement and review its source items before issuing.", [nameof(IssueImmediately), nameof(StatusCode)]);
+    }
 }
 
 public class CreateCommissionExceptionRequest
@@ -260,8 +280,10 @@ public class CreateCommissionExceptionRequest
     [Required, StringLength(50)] public string StatusCode { get; set; } = "Open";
     [StringLength(1000)] public string? ResolutionNotes { get; set; }
     public Guid? AssignedToUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? DueDateUtc { get; set; }
     public Guid? ResolvedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ResolvedDateUtc { get; set; }
     public Guid? CreatedByUserId { get; set; }
 }

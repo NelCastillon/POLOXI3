@@ -173,9 +173,12 @@ SET PayeeId = @PayeeId,
     CommissionAmount = @CommissionAmount,
     StatusCode = @StatusCode,
     PayoutId = @PayoutId
-WHERE TransactionId = @Id AND IsDeleted = 0;";
+WHERE TransactionId = @Id AND TenantId = @TenantId AND IsDeleted = 0
+  AND StatusCode NOT IN(N'Paid',N'Reversed')
+  AND NOT EXISTS(SELECT 1 FROM Commission.CommissionPayoutStatementItem i WHERE i.TenantId=@TenantId AND i.TransactionId=@Id AND i.IsDeleted=0);
+IF @@ROWCOUNT<>1 THROW 51000,N'The transaction is missing, finalized, or assigned to a statement and cannot be edited.',1;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.PayeeId, request.CommissionPlanId, request.SourceEntityName, request.SourceEntityId, request.TransactionDate, request.GrossAmount, request.CommissionRate, CommissionAmount = amount, request.StatusCode, request.PayoutId }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.PayeeId, request.CommissionPlanId, request.SourceEntityName, request.SourceEntityId, request.TransactionDate, request.GrossAmount, request.CommissionRate, CommissionAmount = amount, request.StatusCode, request.PayoutId }, cancellationToken: cancellationToken));
     }
 
     private async Task EnsureSchemaAndSeedAsync(Guid? tenantId, CancellationToken cancellationToken)

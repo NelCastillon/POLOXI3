@@ -25,10 +25,24 @@ public sealed class IntelligencePermissionRequirement(string permission):IAuthor
     public string Permission{get;}=permission;
 }
 
-public sealed class IntelligencePermissionAuthorizationHandler:AuthorizationHandler<IntelligencePermissionRequirement>
+public sealed class IntelligencePermissionAuthorizationHandler
+    : AuthorizationHandler<IntelligencePermissionRequirement>
 {
     protected override Task HandleRequirementAsync(AuthorizationHandlerContext context,IntelligencePermissionRequirement requirement)
     {
-        if(context.User.Identity?.IsAuthenticated==true&&(context.User.HasClaim("permission",requirement.Permission)||context.User.HasClaim("permission","NAV_ALL")||context.User.IsInRole("SYSTEM_ADMIN")||context.User.IsInRole("TENANT_ADMIN")))context.Succeed(requirement);return Task.CompletedTask;
+        if (context.User.Identity?.IsAuthenticated == true
+            && (AuthenticatedRequestContext.HasIntelligenceAdministratorRole(context.User)
+                || HasPermission(context.User, requirement.Permission)))
+        {
+            context.Succeed(requirement);
+        }
+
+        return Task.CompletedTask;
     }
+
+    internal static bool HasPermission(System.Security.Claims.ClaimsPrincipal user, string permission)
+        => user.Identities.Where(identity => identity.IsAuthenticated)
+            .SelectMany(identity => identity.FindAll("permission"))
+            .Any(claim => string.Equals(claim.Value, permission, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(claim.Value, "NAV_ALL", StringComparison.OrdinalIgnoreCase));
 }

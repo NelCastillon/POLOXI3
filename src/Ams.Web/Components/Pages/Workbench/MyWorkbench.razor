@@ -138,7 +138,7 @@
                         @foreach (var item in FilteredSchedule)
                         {
                             <article class="mwb-schedule-item @(SelectedScheduleId == item.EventId ? "mwb-schedule-selected" : string.Empty)" @onclick="@(() => SelectSchedule(item))">
-                                <div class="mwb-schedule-time"><strong>@item.StartDateTime.ToLocalTime().ToString("h:mm tt", CultureInfo.CurrentCulture)</strong><span>@ScheduleDuration(item)</span></div>
+                                <div class="mwb-schedule-time"><strong>@item.StartDateTime.InZone(Temporal.Zone).ToString("h:mm tt", CultureInfo.CurrentCulture)</strong><span>@ScheduleDuration(item)</span></div>
                                 <span class="mwb-schedule-dot @TypeTone(item.EventTypeCode)"></span>
                                 <div class="mwb-schedule-body"><strong>@item.Title</strong><span>@(string.IsNullOrWhiteSpace(item.AccountName) ? item.Location : item.AccountName)</span></div>
                                 <span class="mwb-chip @TypeTone(item.EventTypeCode)">@DisplayCode(item.EventTypeCode)</span>
@@ -212,8 +212,8 @@
             }
             else if (_selectedSchedule is not null)
             {
-                <div class="mwb-detail-head"><div><span class="mwb-detail-eyebrow"><i class="bi bi-calendar-event" aria-hidden="true"></i> Schedule</span><h2>@_selectedSchedule.Title</h2><p>@_selectedSchedule.StartDateTime.ToLocalTime().ToString("MMM d, h:mm tt", CultureInfo.CurrentCulture)</p></div><span class="mwb-chip @TypeTone(_selectedSchedule.EventTypeCode)">@DisplayCode(_selectedSchedule.EventTypeCode)</span></div>
-                <div class="mwb-detail-body"><div class="mwb-detail-summary"><div><span>Starts</span><strong>@_selectedSchedule.StartDateTime.ToLocalTime().ToString("h:mm tt", CultureInfo.CurrentCulture)</strong></div><div><span>Ends</span><strong>@(_selectedSchedule.EndDateTime?.ToLocalTime().ToString("h:mm tt", CultureInfo.CurrentCulture) ?? "Open")</strong></div><div><span>Account</span><strong>@(_selectedSchedule.AccountName ?? "-")</strong></div><div><span>Location</span><strong>@(_selectedSchedule.Location ?? "-")</strong></div></div><div class="mwb-detail-actions"><button class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/workbench/calendar")'><i class="bi bi-calendar-week" aria-hidden="true"></i> Open Calendar</button></div></div>
+                <div class="mwb-detail-head"><div><span class="mwb-detail-eyebrow"><i class="bi bi-calendar-event" aria-hidden="true"></i> Schedule</span><h2>@_selectedSchedule.Title</h2><p>@_selectedSchedule.StartDateTime.InZone(Temporal.Zone).ToString("MMM d, h:mm tt", CultureInfo.CurrentCulture)</p></div><span class="mwb-chip @TypeTone(_selectedSchedule.EventTypeCode)">@DisplayCode(_selectedSchedule.EventTypeCode)</span></div>
+                <div class="mwb-detail-body"><div class="mwb-detail-summary"><div><span>Starts</span><strong>@_selectedSchedule.StartDateTime.InZone(Temporal.Zone).ToString("h:mm tt", CultureInfo.CurrentCulture)</strong></div><div><span>Ends</span><strong>@(_selectedSchedule.EndDateTime?.InZone(Temporal.Zone).ToString("h:mm tt", CultureInfo.CurrentCulture) ?? "Open")</strong></div><div><span>Account</span><strong>@(_selectedSchedule.AccountName ?? "-")</strong></div><div><span>Location</span><strong>@(_selectedSchedule.Location ?? "-")</strong></div></div><div class="mwb-detail-actions"><button class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/workbench/calendar")'><i class="bi bi-calendar-week" aria-hidden="true"></i> Open Calendar</button></div></div>
             }
             else if (_selectedNotification is not null)
             {
@@ -438,7 +438,7 @@
     private static string PriorityClass(string? value) => $"mwb-priority mwb-priority-{(string.IsNullOrWhiteSpace(value) ? "normal" : value.ToLowerInvariant())}";
     private static string DueLabel(MyWorkbenchTaskDto task) => task.DueDate?.ToString("MMM d", CultureInfo.CurrentCulture) ?? "No due date";
     private static string TaskMeta(MyWorkbenchTaskDto task) => $"{DisplayCode(task.TaskTypeCode)} - {DueLabel(task)} - {DisplayCode(task.StatusCode)}";
-    private static string ScheduleDuration(MyWorkbenchScheduleEventDto item) => item.EndDateTime is null ? "Open" : $"{item.EndDateTime.Value.ToLocalTime():h:mm tt}";
+    private string ScheduleDuration(MyWorkbenchScheduleEventDto item) => item.EndDateTime is null ? "Open" : Temporal.Format(item.EndDateTime.Value, "h:mm tt");
     private static string TypeTone(string? type) => $"mwb-tone-{(string.IsNullOrWhiteSpace(type) ? "default" : type.ToLowerInvariant().Replace(" ", "-"))}";
     private static string SeverityTone(string? severity) => $"mwb-tone-{(string.IsNullOrWhiteSpace(severity) ? "info" : severity.ToLowerInvariant())}";
     private static string ActivityIcon(string? type) => (type ?? string.Empty).ToLowerInvariant() switch { var t when t.Contains("call") => "bi-telephone-fill", var t when t.Contains("email") => "bi-envelope-fill", var t when t.Contains("meeting") => "bi-calendar-event-fill", var t when t.Contains("task") => "bi-check2-square", _ => "bi-sticky-fill" };
@@ -446,7 +446,7 @@
 
     private static string FormatAge(DateTime dt)
     {
-        var diff = DateTime.UtcNow - (dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt);
+        var diff = DateTime.UtcNow - EnterpriseTime.FromStoredUtc(dt);
         if (diff.TotalMinutes < 1) return "just now";
         if (diff.TotalMinutes < 60) return $"{(int)diff.TotalMinutes}m ago";
         if (diff.TotalHours < 24) return $"{(int)diff.TotalHours}h ago";

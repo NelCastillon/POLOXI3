@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Microsoft.AspNetCore.Authorization.Authorize(Policy = "PlatformAdmin")]
 [Route("api/tenant-domains")]
 public sealed class TenantDomainsController : ControllerBase
 {
@@ -29,6 +30,7 @@ public sealed class TenantDomainsController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateTenantDomainRequest request, CancellationToken cancellationToken)
     {
+        request.CreatedByUserId = Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User);
         var id = await _service.CreateAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id }, new { id });
     }
@@ -36,28 +38,42 @@ public sealed class TenantDomainsController : ControllerBase
     [HttpPatch("{id:guid}/redirect")]
     public async Task<IActionResult> UpdateRedirect(Guid id, [FromBody] UpdateTenantDomainRedirectRequest request, CancellationToken cancellationToken)
     {
-        await _service.UpdateRedirectAsync(id, request.RedirectTarget, request.Notes, cancellationToken);
+        await _service.UpdateRedirectAsync(id, request.RedirectTarget, request.Notes, cancellationToken, Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User));
         return NoContent();
     }
 
     [HttpPatch("{tenantId:guid}/set-primary/{domainId:guid}")]
     public async Task<IActionResult> SetPrimary(Guid tenantId, Guid domainId, CancellationToken cancellationToken)
     {
-        await _service.SetPrimaryAsync(tenantId, domainId, cancellationToken);
+        await _service.SetPrimaryAsync(tenantId, domainId, cancellationToken, Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User));
         return NoContent();
     }
 
     [HttpPatch("{id:guid}/verify")]
     public async Task<IActionResult> Verify(Guid id, CancellationToken cancellationToken)
     {
-        await _service.VerifyAsync(id, cancellationToken);
+        await _service.VerifyAsync(id, cancellationToken, Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User));
         return NoContent();
     }
 
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken)
     {
-        await _service.DeleteAsync(id, cancellationToken);
+        await _service.DeleteAsync(id, cancellationToken, Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User));
         return NoContent();
+    }
+
+    [HttpGet("{id:guid}/hosting")]
+    public async Task<IActionResult> Hosting(Guid id, [FromServices] ITenantDomainHosting hosting, CancellationToken cancellationToken)
+    {
+        var domain = await _service.GetByIdAsync(id, cancellationToken);
+        return domain is null ? NotFound() : Ok(await hosting.GetStateAsync(domain, cancellationToken));
+    }
+
+    [HttpPost("{id:guid}/hosting")]
+    public async Task<IActionResult> BindHosting(Guid id, [FromServices] ITenantDomainHosting hosting, CancellationToken cancellationToken)
+    {
+        var domain = await _service.GetByIdAsync(id, cancellationToken);
+        return domain is null ? NotFound() : Ok(await hosting.BindAsync(domain, cancellationToken));
     }
 }

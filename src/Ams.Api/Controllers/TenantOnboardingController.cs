@@ -38,6 +38,14 @@ public sealed class TenantOnboardingController(ITenantOnboardingService service)
         var actor = AuthenticatedRequestContext.GetUserId(User);
         if (actor is null || actor == Guid.Empty) return Forbid();
         await service.ReviewAsync(id, request, actor.Value, cancellationToken);
-        return Ok(new { message = request.Approve ? "Approved for provisioning. No tenant access has been granted." : "Request rejected." });
+        return Ok(new { message = request.Approve ? "Approved and linked to an inactive Provisioning tenant in the registry. Administrator setup and activation remain required." : "Request rejected." });
+    }
+
+    [HttpPost("requests/{id:guid}/registry")]
+    public async Task<IActionResult> CompleteRegistry(Guid id, CancellationToken cancellationToken)
+    {
+        var actor = AuthenticatedRequestContext.GetUserId(User);
+        if (actor is null || actor == Guid.Empty) return Forbid();
+        return Ok(new { tenantId = await service.CompleteRegistryAsync(id, actor.Value, cancellationToken) });
     }
 }

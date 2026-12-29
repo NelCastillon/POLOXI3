@@ -2,11 +2,14 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Common.Models;
 using Dapper;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/marketing")]
 public sealed class MarketingPagesController : ControllerBase
 {
@@ -17,145 +20,16 @@ public sealed class MarketingPagesController : ControllerBase
         _connectionFactory = connectionFactory;
     }
 
-    private async Task EnsureMarketingPageDataAsync(Guid tenantId, CancellationToken cancellationToken)
+    private static Task EnsureMarketingPageDataAsync(Guid tenantId, CancellationToken cancellationToken)
     {
-        const string sql = @"
-IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'Marketing') EXEC(N'CREATE SCHEMA Marketing');
-
-IF OBJECT_ID(N'Marketing.Segment', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.Segment (SegmentId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, Name NVARCHAR(200) NOT NULL, Icon NVARCHAR(80) NOT NULL, ColorCss NVARCHAR(80) NOT NULL, Description NVARCHAR(1000) NULL, ContactCount INT NOT NULL DEFAULT 0, IsDynamic BIT NOT NULL DEFAULT 1, Rules NVARCHAR(2000) NULL, UpdatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedByUserId UNIQUEIDENTIFIER NULL, ModifiedDateUtc DATETIME2 NULL, ModifiedByUserId UNIQUEIDENTIFIER NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.EmailBlast', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.EmailBlast (EmailBlastId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, CampaignId UNIQUEIDENTIFIER NULL, Name NVARCHAR(200) NOT NULL, Subject NVARCHAR(300) NOT NULL, PreviewText NVARCHAR(500) NULL, AudienceSegment NVARCHAR(200) NOT NULL, SenderName NVARCHAR(150) NOT NULL, SenderEmail NVARCHAR(254) NOT NULL, Status NVARCHAR(50) NOT NULL DEFAULT N'Draft', ScheduledDateUtc DATETIME2 NULL, SentDateUtc DATETIME2 NULL, RecipientCount INT NOT NULL DEFAULT 0, SentCount INT NOT NULL DEFAULT 0, OpenCount INT NOT NULL DEFAULT 0, ClickCount INT NOT NULL DEFAULT 0, BounceCount INT NOT NULL DEFAULT 0, UnsubscribeCount INT NOT NULL DEFAULT 0, CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedByUserId UNIQUEIDENTIFIER NULL, ModifiedDateUtc DATETIME2 NULL, ModifiedByUserId UNIQUEIDENTIFIER NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.LandingPage', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.LandingPage (LandingPageId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, CampaignId UNIQUEIDENTIFIER NULL, Name NVARCHAR(200) NOT NULL, Slug NVARCHAR(200) NOT NULL, TemplateName NVARCHAR(150) NOT NULL, Status NVARCHAR(50) NOT NULL DEFAULT N'Draft', PublishedUrl NVARCHAR(500) NULL, PrimaryCta NVARCHAR(150) NULL, ViewCount INT NOT NULL DEFAULT 0, ConversionCount INT NOT NULL DEFAULT 0, ConversionRate DECIMAL(9,2) NOT NULL DEFAULT 0, LastPublishedDateUtc DATETIME2 NULL, CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedByUserId UNIQUEIDENTIFIER NULL, ModifiedDateUtc DATETIME2 NULL, ModifiedByUserId UNIQUEIDENTIFIER NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.CrossSellOpportunity', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.CrossSellOpportunity (OpportunityId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, AccountName NVARCHAR(200) NOT NULL, AccountType NVARCHAR(80) NOT NULL, Producer NVARCHAR(150) NOT NULL, OpportunityType NVARCHAR(150) NOT NULL, Score INT NOT NULL DEFAULT 0, EstimatedPremium DECIMAL(18,2) NOT NULL DEFAULT 0, TriggerSignal NVARCHAR(500) NULL, LastContactDate DATETIME2 NOT NULL, StatusCode NVARCHAR(50) NOT NULL DEFAULT N'Open', CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), ModifiedDateUtc DATETIME2 NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.WinBackAccount', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.WinBackAccount (WinBackId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, AccountName NVARCHAR(200) NOT NULL, PolicyType NVARCHAR(150) NOT NULL, LapseDate DATETIME2 NOT NULL, DaysLapsed INT NOT NULL DEFAULT 0, LastPremium DECIMAL(18,2) NOT NULL DEFAULT 0, LapseReason NVARCHAR(200) NULL, StatusCode NVARCHAR(50) NOT NULL DEFAULT N'New', LapseWindow NVARCHAR(50) NOT NULL, CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), ModifiedDateUtc DATETIME2 NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.Referral', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.Referral (ReferralId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, ProspectName NVARCHAR(200) NOT NULL, ReferredBy NVARCHAR(200) NOT NULL, ReferralType NVARCHAR(80) NOT NULL, ReceivedDate DATETIME2 NOT NULL, StatusCode NVARCHAR(50) NOT NULL DEFAULT N'Pending', PolicyInterest NVARCHAR(200) NULL, EstimatedPremium DECIMAL(18,2) NOT NULL DEFAULT 0, Producer NVARCHAR(150) NOT NULL DEFAULT N'Unassigned', CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), ModifiedDateUtc DATETIME2 NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.Review', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.Review (ReviewId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, ClientName NVARCHAR(200) NOT NULL, Platform NVARCHAR(80) NOT NULL, Rating INT NOT NULL, ReviewDate DATETIME2 NOT NULL, Content NVARCHAR(2000) NOT NULL, Response NVARCHAR(2000) NULL, CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), ModifiedDateUtc DATETIME2 NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.ReviewRequest', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.ReviewRequest (ReviewRequestId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, ClientName NVARCHAR(200) NOT NULL, Channel NVARCHAR(80) NOT NULL, SentDate DATETIME2 NOT NULL, Platform NVARCHAR(80) NOT NULL, ReviewLeft BIT NOT NULL DEFAULT 0, NpsScore INT NOT NULL DEFAULT 0, CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), ModifiedDateUtc DATETIME2 NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF OBJECT_ID(N'Marketing.AnalyticsMetric', N'U') IS NULL
-BEGIN
-    CREATE TABLE Marketing.AnalyticsMetric (AnalyticsMetricId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, CampaignName NVARCHAR(200) NOT NULL, Channel NVARCHAR(80) NOT NULL, CampaignType NVARCHAR(80) NOT NULL, SegmentName NVARCHAR(200) NOT NULL, Goal NVARCHAR(150) NOT NULL, PeriodCode NVARCHAR(20) NOT NULL, PeriodStartDate DATETIME2 NOT NULL, PeriodEndDate DATETIME2 NOT NULL, Reached INT NOT NULL DEFAULT 0, OpenRate DECIMAL(9,2) NOT NULL DEFAULT 0, ClickRate DECIMAL(9,2) NOT NULL DEFAULT 0, Conversions INT NOT NULL DEFAULT 0, Revenue DECIMAL(18,2) NOT NULL DEFAULT 0, Spend DECIMAL(18,2) NOT NULL DEFAULT 0, UnsubscribeRate DECIMAL(9,2) NOT NULL DEFAULT 0, Status NVARCHAR(50) NOT NULL DEFAULT N'Active', UpdatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), ModifiedDateUtc DATETIME2 NULL, IsDeleted BIT NOT NULL DEFAULT 0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.Segment WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.Segment (SegmentId,TenantId,Name,Icon,ColorCss,Description,ContactCount,IsDynamic,Rules,UpdatedDateUtc,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Active Commercial Clients',N'bi-building',N'mks-ic-blue',N'All commercial accounts with Active status and at least one policy',3840,1,N'Status = Active|Type = Commercial|Policies >= 1',SYSUTCDATETIME(),0),
-    (NEWID(),@TenantId,N'Personal Lines Households',N'bi-house',N'mks-ic-purple',N'Household accounts with personal auto or homeowners policies',12400,1,N'Type = Personal|Policy: Auto OR HO',DATEADD(day,-1,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'SMB — No Workers Comp',N'bi-briefcase',N'mks-ic-amber',N'Small business accounts without an active Workers Compensation policy',1290,1,N'Type = Commercial|Employees 1-50|NO WC policy',SYSUTCDATETIME(),0),
-    (NEWID(),@TenantId,N'NPS Promoters',N'bi-star-fill',N'mks-ic-gold',N'Contacts who gave an NPS score of 9 or 10 in the last 12 months',1750,1,N'NPS >= 9|Survey < 12mo',SYSUTCDATETIME(),0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.EmailBlast WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.EmailBlast (EmailBlastId,TenantId,Name,Subject,PreviewText,AudienceSegment,SenderName,SenderEmail,Status,ScheduledDateUtc,SentDateUtc,RecipientCount,SentCount,OpenCount,ClickCount,BounceCount,UnsubscribeCount,CreatedDateUtc,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Home+Auto Bundle Push',N'Bundle your home and auto coverage',N'See if you can save by bundling today.',N'Personal Lines Households',N'AgencyBinder Team',N'marketing@agencybinder.local',N'Sent',DATEADD(day,-20,SYSUTCDATETIME()),DATEADD(day,-20,SYSUTCDATETIME()),11200,11140,3220,708,38,22,DATEADD(day,-28,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'Q2 Umbrella Cross-Sell',N'Is your liability protection enough?',N'Protect more with an umbrella policy review.',N'Active Commercial Clients',N'AgencyBinder Team',N'marketing@agencybinder.local',N'Sent',DATEADD(day,-14,SYSUTCDATETIME()),DATEADD(day,-14,SYSUTCDATETIME()),4820,4790,1504,336,16,9,DATEADD(day,-24,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'Lapsed Policy Win-Back',N'We can help you get covered again',N'Reactivate coverage with a quick review.',N'Lapsed — 60–180d',N'AgencyBinder Team',N'marketing@agencybinder.local',N'Scheduled',DATEADD(day,4,SYSUTCDATETIME()),NULL,6300,0,0,0,0,0,DATEADD(day,-8,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'Google Review Request',N'How did we do?',N'Tell others about your agency experience.',N'NPS Promoters',N'AgencyBinder Team',N'reviews@agencybinder.local',N'Paused',DATEADD(day,2,SYSUTCDATETIME()),NULL,2100,0,0,0,0,0,DATEADD(day,-12,SYSUTCDATETIME()),0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.LandingPage WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.LandingPage (LandingPageId,TenantId,Name,Slug,TemplateName,Status,PublishedUrl,PrimaryCta,ViewCount,ConversionCount,ConversionRate,LastPublishedDateUtc,CreatedDateUtc,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Home Auto Bundle Quote',N'home-auto-bundle',N'Modern Promo',N'Published',N'https://agencybinder.local/lp/home-auto-bundle',N'Get My Bundle Quote',5820,412,7.08,DATEADD(day,-21,SYSUTCDATETIME()),DATEADD(day,-28,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'Commercial Umbrella Review',N'commercial-umbrella-review',N'Insurance Benefit Card',N'Published',N'https://agencybinder.local/lp/commercial-umbrella-review',N'Schedule a Coverage Review',3040,187,6.15,DATEADD(day,-16,SYSUTCDATETIME()),DATEADD(day,-24,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'Win-Back Coverage Check',N'win-back-coverage-check',N'Win-Back Offer',N'Draft',N'',N'Reactivate Coverage',0,0,0,NULL,DATEADD(day,-8,SYSUTCDATETIME()),0),
-    (NEWID(),@TenantId,N'Review Request Thank You',N'review-thank-you',N'Plain Text',N'Archived',N'https://agencybinder.local/lp/review-thank-you',N'Leave a Review',1290,680,52.71,DATEADD(day,-5,SYSUTCDATETIME()),DATEADD(day,-12,SYSUTCDATETIME()),0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.CrossSellOpportunity WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.CrossSellOpportunity (OpportunityId,TenantId,AccountName,AccountType,Producer,OpportunityType,Score,EstimatedPremium,TriggerSignal,LastContactDate,StatusCode,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Riverside Construction LLC',N'Commercial',N'Beth Nguyen',N'Missing Umbrella',94,4200,N'Payroll > $500k, no umbrella',DATEADD(day,-12,SYSUTCDATETIME()),N'Open',0),
-    (NEWID(),@TenantId,N'Harmon Family',N'Personal',N'Jake Park',N'Home + Auto Bundle',88,1800,N'2 separate carriers, bundling discount',DATEADD(day,-25,SYSUTCDATETIME()),N'Open',0),
-    (NEWID(),@TenantId,N'Summit Roofing Inc',N'Commercial',N'Beth Nguyen',N'Workers Comp Expansion',85,6400,N'Added 4 employees, no WC update',DATEADD(day,-5,SYSUTCDATETIME()),N'Open',0),
-    (NEWID(),@TenantId,N'Tanaka Medical Group',N'Commercial',N'Sara Kim',N'Benefits Upsell',76,12000,N'Enrolled 22 employees, no dental/vision',DATEADD(day,-10,SYSUTCDATETIME()),N'Open',0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.WinBackAccount WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.WinBackAccount (WinBackId,TenantId,AccountName,PolicyType,LapseDate,DaysLapsed,LastPremium,LapseReason,StatusCode,LapseWindow,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Marsh Family',N'Personal Auto',DATEADD(day,-52,SYSUTCDATETIME()),52,1840,N'Price',N'Contacted',N'60–90',0),
-    (NEWID(),@TenantId,N'Vega Plumbing LLC',N'BOP',DATEADD(day,-69,SYSUTCDATETIME()),69,4200,N'Price',N'Interested',N'60–90',0),
-    (NEWID(),@TenantId,N'Bloom Events Co',N'General Liability',DATEADD(day,-30,SYSUTCDATETIME()),30,2800,N'Went elsewhere',N'New',N'30–60',0),
-    (NEWID(),@TenantId,N'Kelly Landscaping',N'Workers Comp',DATEADD(day,-33,SYSUTCDATETIME()),33,5600,N'Price',N'Reactivated',N'30–60',0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.Referral WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.Referral (ReferralId,TenantId,ProspectName,ReferredBy,ReferralType,ReceivedDate,StatusCode,PolicyInterest,EstimatedPremium,Producer,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'The Park Family',N'David & Lynn Chen',N'Client',DATEADD(day,-8,SYSUTCDATETIME()),N'Pending',N'Home + Auto',2400,N'Beth Nguyen',0),
-    (NEWID(),@TenantId,N'Harbor View Café',N'Sullivan Mfg',N'Client',DATEADD(day,-17,SYSUTCDATETIME()),N'Contacted',N'BOP + Liquor Liab.',3100,N'Jake Park',0),
-    (NEWID(),@TenantId,N'Reeves Construction',N'Apex Dist.',N'Partner',DATEADD(day,-22,SYSUTCDATETIME()),N'Converted',N'Workers Comp',7800,N'Sara Kim',0),
-    (NEWID(),@TenantId,N'Sato Tech LLC',N'Online Form',N'Online',DATEADD(day,-2,SYSUTCDATETIME()),N'Pending',N'Tech E&O + Cyber',6200,N'Jake Park',0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.Review WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.Review (ReviewId,TenantId,ClientName,Platform,Rating,ReviewDate,Content,Response,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Pamela Torres',N'Google',5,DATEADD(day,-5,SYSUTCDATETIME()),N'Beth and the team made switching so easy. Been a client for 3 years now!',N'Thank you, Pamela! We appreciate your trust.',0),
-    (NEWID(),@TenantId,N'Marcus Webb',N'Google',5,DATEADD(day,-9,SYSUTCDATETIME()),N'Great rates, fast claims response. Highly recommend.',N'',0),
-    (NEWID(),@TenantId,N'Sato Technologies',N'Google',4,DATEADD(day,-15,SYSUTCDATETIME()),N'Solid commercial coverage, very responsive producer.',N'',0),
-    (NEWID(),@TenantId,N'Kaitlyn Bloom',N'Facebook',5,DATEADD(day,-18,SYSUTCDATETIME()),N'Friendly staff, they explained every part of our policy clearly.',N'Thank you Kaitlyn!',0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.ReviewRequest WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.ReviewRequest (ReviewRequestId,TenantId,ClientName,Channel,SentDate,Platform,ReviewLeft,NpsScore,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Pamela Torres',N'SMS',DATEADD(day,-6,SYSUTCDATETIME()),N'Google',1,10,0),
-    (NEWID(),@TenantId,N'Marcus Webb',N'Email',DATEADD(day,-10,SYSUTCDATETIME()),N'Google',1,9,0),
-    (NEWID(),@TenantId,N'David Kim',N'Email',DATEADD(day,-7,SYSUTCDATETIME()),N'Google',0,9,0),
-    (NEWID(),@TenantId,N'Ana Delgado',N'SMS',DATEADD(day,-12,SYSUTCDATETIME()),N'Facebook',0,8,0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Marketing.AnalyticsMetric WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Marketing.AnalyticsMetric (AnalyticsMetricId,TenantId,CampaignName,Channel,CampaignType,SegmentName,Goal,PeriodCode,PeriodStartDate,PeriodEndDate,Reached,OpenRate,ClickRate,Conversions,Revenue,Spend,UnsubscribeRate,Status,UpdatedDateUtc,IsDeleted) VALUES
-    (NEWID(),@TenantId,N'Home+Auto Bundle Push',N'Email',N'Email',N'Personal Lines Households',N'Cross-Sell',N'90',DATEADD(day,-90,SYSUTCDATETIME()),SYSUTCDATETIME(),11200,28.90,6.40,412,348000,45200,0.18,N'Active',SYSUTCDATETIME(),0),
-    (NEWID(),@TenantId,N'Q2 Umbrella Cross-Sell',N'Email',N'Multi-Channel',N'Active Commercial Clients',N'Cross-Sell',N'90',DATEADD(day,-90,SYSUTCDATETIME()),SYSUTCDATETIME(),4820,31.40,7.00,187,274000,31800,0.12,N'Active',SYSUTCDATETIME(),0),
-    (NEWID(),@TenantId,N'Lapsed Policy Win-Back',N'SMS',N'SMS',N'Lapsed — 60–180d',N'Win-Back',N'90',DATEADD(day,-90,SYSUTCDATETIME()),SYSUTCDATETIME(),6300,24.10,5.20,146,196000,17800,0.24,N'Active',SYSUTCDATETIME(),0),
-    (NEWID(),@TenantId,N'Google Review Request',N'Email',N'Email',N'NPS Promoters',N'Reviews',N'90',DATEADD(day,-90,SYSUTCDATETIME()),SYSUTCDATETIME(),2100,42.30,9.70,680,92000,6800,0.05,N'Active',SYSUTCDATETIME(),0),
-    (NEWID(),@TenantId,N'Referral Partner Nurture',N'Direct Mail',N'Direct Mail',N'Partner Referrers',N'Referrals',N'90',DATEADD(day,-90,SYSUTCDATETIME()),SYSUTCDATETIME(),1750,18.60,4.20,74,158000,22100,0.07,N'Active',SYSUTCDATETIME(),0);
-END;";
-
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.CompletedTask;
     }
 
     [HttpGet("email-blasts")]
     public async Task<IActionResult> SearchEmailBlasts([FromQuery] Guid tenantId, [FromQuery] string? searchTerm, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, tenantId)) return Forbid();
         await EnsureMarketingPageDataAsync(tenantId, cancellationToken);
         const string sql = @"
 SELECT EmailBlastId, TenantId, CampaignId, Name, Subject, PreviewText, AudienceSegment, SenderName, SenderEmail,
@@ -180,6 +54,8 @@ ORDER BY COALESCE(SentDateUtc, ScheduledDateUtc, CreatedDateUtc) DESC;";
     [HttpPost("email-blasts")]
     public async Task<IActionResult> CreateEmailBlast([FromBody] MarketingEmailBlastDto request, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, request.TenantId)) return Forbid();
+        if (request.Status is "Sent" or "Active" or "Completed") return Conflict("Delivery state must come from verified dispatch results.");
         if (request.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.Subject) || string.IsNullOrWhiteSpace(request.AudienceSegment) || string.IsNullOrWhiteSpace(request.SenderName) || string.IsNullOrWhiteSpace(request.SenderEmail))
         {
             return BadRequest("Tenant, name, subject, audience, sender name, and sender email are required.");
@@ -189,15 +65,19 @@ ORDER BY COALESCE(SentDateUtc, ScheduledDateUtc, CreatedDateUtc) DESC;";
         var id = Guid.NewGuid();
         const string sql = @"
 INSERT INTO Marketing.EmailBlast (EmailBlastId,TenantId,CampaignId,Name,Subject,PreviewText,AudienceSegment,SenderName,SenderEmail,Status,ScheduledDateUtc,SentDateUtc,RecipientCount,SentCount,OpenCount,ClickCount,BounceCount,UnsubscribeCount,CreatedDateUtc,IsDeleted)
-VALUES (@Id,@TenantId,@CampaignId,@Name,@Subject,@PreviewText,@AudienceSegment,@SenderName,@SenderEmail,@Status,@ScheduledDateUtc,@SentDateUtc,@RecipientCount,@SentCount,@OpenCount,@ClickCount,@BounceCount,@UnsubscribeCount,SYSUTCDATETIME(),0);";
+SELECT @Id,@TenantId,@CampaignId,@Name,@Subject,@PreviewText,@AudienceSegment,@SenderName,@SenderEmail,@Status,@ScheduledDateUtc,NULL,0,0,0,0,0,0,SYSUTCDATETIME(),0
+WHERE @CampaignId IS NULL OR EXISTS (SELECT 1 FROM Comms.Campaign WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.CampaignId, request.Name, request.Subject, request.PreviewText, request.AudienceSegment, request.SenderName, request.SenderEmail, Status = string.IsNullOrWhiteSpace(request.Status) ? "Draft" : request.Status, request.ScheduledDateUtc, request.SentDateUtc, request.RecipientCount, request.SentCount, request.OpenCount, request.ClickCount, request.BounceCount, request.UnsubscribeCount }, cancellationToken: cancellationToken));
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.CampaignId, request.Name, request.Subject, request.PreviewText, request.AudienceSegment, request.SenderName, request.SenderEmail, Status = string.IsNullOrWhiteSpace(request.Status) ? "Draft" : request.Status, request.ScheduledDateUtc }, cancellationToken: cancellationToken));
+        if (affected == 0) return NotFound();
         return Ok(new { id });
     }
 
     [HttpPut("email-blasts/{id:guid}")]
     public async Task<IActionResult> UpdateEmailBlast(Guid id, [FromBody] MarketingEmailBlastDto request, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, request.TenantId)) return Forbid();
+        if (request.Status is "Sent" or "Active" or "Completed") return Conflict("Delivery state must come from verified dispatch results.");
         if (request.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.Subject) || string.IsNullOrWhiteSpace(request.AudienceSegment) || string.IsNullOrWhiteSpace(request.SenderName) || string.IsNullOrWhiteSpace(request.SenderEmail))
         {
             return BadRequest("Tenant, name, subject, audience, sender name, and sender email are required.");
@@ -207,34 +87,30 @@ VALUES (@Id,@TenantId,@CampaignId,@Name,@Subject,@PreviewText,@AudienceSegment,@
         const string sql = @"
 UPDATE Marketing.EmailBlast
 SET CampaignId=@CampaignId, Name=@Name, Subject=@Subject, PreviewText=@PreviewText, AudienceSegment=@AudienceSegment,
-    SenderName=@SenderName, SenderEmail=@SenderEmail, Status=@Status, ScheduledDateUtc=@ScheduledDateUtc, SentDateUtc=@SentDateUtc,
-    RecipientCount=@RecipientCount, SentCount=@SentCount, OpenCount=@OpenCount, ClickCount=@ClickCount, BounceCount=@BounceCount,
-    UnsubscribeCount=@UnsubscribeCount, ModifiedDateUtc=SYSUTCDATETIME()
-WHERE EmailBlastId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
+    SenderName=@SenderName, SenderEmail=@SenderEmail, Status=@Status, ScheduledDateUtc=@ScheduledDateUtc, ModifiedDateUtc=SYSUTCDATETIME()
+WHERE EmailBlastId=@Id AND TenantId=@TenantId AND IsDeleted=0 AND SentDateUtc IS NULL
+AND (@CampaignId IS NULL OR EXISTS (SELECT 1 FROM Comms.Campaign WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0));";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.CampaignId, request.Name, request.Subject, request.PreviewText, request.AudienceSegment, request.SenderName, request.SenderEmail, Status = string.IsNullOrWhiteSpace(request.Status) ? "Draft" : request.Status, request.ScheduledDateUtc, request.SentDateUtc, request.RecipientCount, request.SentCount, request.OpenCount, request.ClickCount, request.BounceCount, request.UnsubscribeCount }, cancellationToken: cancellationToken));
-        return NoContent();
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.CampaignId, request.Name, request.Subject, request.PreviewText, request.AudienceSegment, request.SenderName, request.SenderEmail, Status = string.IsNullOrWhiteSpace(request.Status) ? "Draft" : request.Status, request.ScheduledDateUtc }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("email-blasts/{id:guid}/send")]
     public async Task<IActionResult> SendEmailBlast(Guid id, CancellationToken cancellationToken)
     {
-        const string sql = @"
-UPDATE Marketing.EmailBlast
-SET Status = 'Sent', SentDateUtc = COALESCE(SentDateUtc, SYSUTCDATETIME()), SentCount = CASE WHEN SentCount = 0 THEN RecipientCount ELSE SentCount END, ModifiedDateUtc = SYSUTCDATETIME()
-WHERE EmailBlastId = @Id AND IsDeleted = 0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return NoContent();
+        if (AuthenticatedRequestContext.GetTenantId(User) is not { } tenantId || tenantId == Guid.Empty) return Forbid();
+        await Task.CompletedTask;
+        return Conflict("Email delivery requires verified audience membership, consent and provider dispatch. No messages were sent and no delivery metrics were changed.");
     }
 
     [HttpPost("email-blasts/{id:guid}/pause")]
     public async Task<IActionResult> PauseEmailBlast(Guid id, CancellationToken cancellationToken)
     {
-        const string sql = "UPDATE Marketing.EmailBlast SET Status = 'Paused', ModifiedDateUtc = SYSUTCDATETIME() WHERE EmailBlastId = @Id AND IsDeleted = 0;";
+        if (AuthenticatedRequestContext.GetTenantId(User) is not { } tenantId || tenantId == Guid.Empty) return Forbid();
+        const string sql = "UPDATE Marketing.EmailBlast SET Status = 'Paused', ModifiedDateUtc = SYSUTCDATETIME() WHERE EmailBlastId = @Id AND TenantId=@TenantId AND IsDeleted = 0 AND SentDateUtc IS NULL;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return NoContent();
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("email-blasts/{id:guid}/resume")]

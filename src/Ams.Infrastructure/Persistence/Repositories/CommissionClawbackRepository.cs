@@ -78,8 +78,8 @@ WHERE c.TenantId = @TenantId
         var transactionId = await ResolveTransactionIdAsync(request.TenantId, request.OriginalTransactionId, payeeId, cancellationToken);
         var commissionResultId = await ResolveCommissionResultIdAsync(request.TenantId, request.CommissionResultId, transactionId, payeeId, cancellationToken);
         const string sql = @"
-INSERT INTO Commission.CommissionClawback (ClawbackId, TenantId, PayeeId, CommissionResultId, OriginalTransactionId, ClawbackDate, Amount, ReasonCode, Notes, ApprovedByUserId, ApprovedDateUtc, StatusCode, CreatedDateUtc, CreatedByUserId, IsDeleted)
-VALUES (@Id, @TenantId, @PayeeId, @CommissionResultId, @OriginalTransactionId, @ClawbackDate, @Amount, @ReasonCode, @Notes, @ApprovedByUserId, @ApprovedDateUtc, @StatusCode, SYSUTCDATETIME(), @CreatedByUserId, 0);";
+INSERT INTO Commission.CommissionClawback (CommissionClawbackId, ClawbackId, TenantId, PayeeId, CommissionResultId, OriginalTransactionId, ClawbackDate, ClawbackAmount, Amount, ClawbackReason, ReasonCode, Notes, ApprovedByUserId, ApprovedDateUtc, StatusCode, CreatedDateUtc, CreatedByUserId, IsDeleted)
+VALUES (@Id, @Id, @TenantId, @PayeeId, @CommissionResultId, @OriginalTransactionId, @ClawbackDate, @Amount, @Amount, @ReasonCode, @ReasonCode, @Notes, @ApprovedByUserId, @ApprovedDateUtc, @StatusCode, SYSUTCDATETIME(), @CreatedByUserId, 0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, PayeeId = payeeId, CommissionResultId = commissionResultId, OriginalTransactionId = transactionId, request.ClawbackDate, request.Amount, request.ReasonCode, request.Notes, request.ApprovedByUserId, request.ApprovedDateUtc, request.StatusCode, request.CreatedByUserId }, cancellationToken: cancellationToken));
         return id;
@@ -98,7 +98,9 @@ SET PayeeId = @PayeeId,
     OriginalTransactionId = @OriginalTransactionId,
     ClawbackDate = @ClawbackDate,
     Amount = @Amount,
+    ClawbackAmount = @Amount,
     ReasonCode = @ReasonCode,
+    ClawbackReason = @ReasonCode,
     Notes = @Notes,
     ApprovedByUserId = @ApprovedByUserId,
     ApprovedDateUtc = @ApprovedDateUtc,

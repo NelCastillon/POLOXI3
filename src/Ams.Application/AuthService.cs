@@ -7,9 +7,7 @@ namespace Ams.Application;
 
 public sealed class AuthService : IAuthService
 {
-    private const int PasswordHashBytes = 32;
     private const int PasswordSaltBytes = 16;
-    private const int PasswordIterations = 210_000;
     private const int TwoFactorCodeDigits = 6;
     private const int MaxFailedAttempts = 5;
     private static readonly TimeSpan LockoutDuration = TimeSpan.FromMinutes(30);
@@ -221,7 +219,7 @@ public sealed class AuthService : IAuthService
     }
 
     private static byte[] HashPassword(string password, byte[] salt) =>
-        Rfc2898DeriveBytes.Pbkdf2(password, salt, PasswordIterations, HashAlgorithmName.SHA256, PasswordHashBytes);
+        AuthenticationPassword.Hash(password, salt);
 
     private static string GenerateTwoFactorCode()
     {
@@ -242,11 +240,7 @@ public sealed class AuthService : IAuthService
     }
 
     private static bool IsStrongPassword(string password) =>
-        password.Length >= 12 &&
-        password.Any(char.IsUpper) &&
-        password.Any(char.IsLower) &&
-        password.Any(char.IsDigit) &&
-        password.Any(ch => !char.IsLetterOrDigit(ch));
+        AuthenticationPassword.IsStrong(password);
 
     private static IReadOnlyList<string> SplitCsv(string? value) =>
         (value ?? string.Empty)

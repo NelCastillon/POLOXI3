@@ -107,10 +107,16 @@ SELECT SUM(CASE WHEN Method=N'ExactPolicyAmount' AND rn=1 THEN 1 ELSE 0 END) Exa
     {
         const string sql = """
 SET XACT_ABORT ON; BEGIN TRAN;
+IF EXISTS(SELECT 1 FROM Commission.CommissionReconciliationMatch WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND CommissionReconciliationMatchId=@MatchId AND StatusCode=N'Approved' AND IsDeleted=0) BEGIN COMMIT; RETURN; END;
+DECLARE @ExpectedId UNIQUEIDENTIFIER,@Matched DECIMAL(18,2),@Remaining DECIMAL(18,2),@Expected DECIMAL(18,2);
+SELECT @ExpectedId=m.CommissionExpectedReceivableId,@Matched=m.MatchedAmount FROM Commission.CommissionReconciliationMatch m WITH(UPDLOCK,HOLDLOCK) WHERE m.TenantId=@TenantId AND m.CommissionReconciliationMatchId=@MatchId AND m.IsDeleted=0 AND m.StatusCode=N'Proposed';
+SELECT @Expected=e.ExpectedCommissionAmount,@Remaining=e.ExpectedCommissionAmount-e.ReconciledCommissionAmount FROM Commission.CommissionExpectedReceivable e WITH(UPDLOCK,HOLDLOCK) WHERE e.TenantId=@TenantId AND e.CommissionExpectedReceivableId=@ExpectedId AND e.IsDeleted=0;
+IF @Remaining IS NULL OR @Matched=0 OR SIGN(@Matched)<>SIGN(@Remaining) OR ABS(@Matched)>ABS(@Remaining) THROW 52640,N'Match exceeds the remaining commission expectation or has the wrong sign.',1;
+IF NOT EXISTS(SELECT 1 FROM Commission.CommissionReconciliationMatch m JOIN Commission.CarrierCommissionStatementLine l ON l.TenantId=m.TenantId AND l.CarrierCommissionStatementLineId=m.CarrierCommissionStatementLineId AND l.IsDeleted=0 JOIN Commission.CarrierCommissionStatement s ON s.TenantId=l.TenantId AND s.CarrierCommissionStatementId=l.CarrierCommissionStatementId AND s.IsDeleted=0 JOIN Commission.CommissionExpectedReceivable e ON e.TenantId=m.TenantId AND e.CommissionExpectedReceivableId=m.CommissionExpectedReceivableId AND e.IsDeleted=0 WHERE m.TenantId=@TenantId AND m.CommissionReconciliationMatchId=@MatchId AND l.ValidationErrorsJson IS NULL AND l.NetAmount=m.MatchedAmount AND l.CurrencyCode=e.CurrencyCode AND REPLACE(l.BillingTypeCode,N' ',N'')=REPLACE(e.BillingTypeCode,N' ',N'') AND (s.CarrierId IS NULL OR s.CarrierId=e.CarrierId)) THROW 52641,N'Match source, carrier, currency or billing type does not agree with the receivable.',1;
 UPDATE m SET StatusCode=N'Approved',ApprovedDateUtc=SYSUTCDATETIME(),ApprovedByUserId=@UserId,Notes=@Notes,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@UserId FROM Commission.CommissionReconciliationMatch m WHERE m.TenantId=@TenantId AND m.CommissionReconciliationMatchId=@MatchId AND m.IsDeleted=0 AND m.StatusCode=N'Proposed';
 IF @@ROWCOUNT<>1 THROW 51000,N'Match was not found or is not pending approval.',1;
-UPDATE e SET ReceivedCommissionAmount=e.ReceivedCommissionAmount+m.MatchedAmount,ReconciledCommissionAmount=e.ReconciledCommissionAmount+m.MatchedAmount,StatusCode=CASE WHEN e.ReconciledCommissionAmount+m.MatchedAmount>=e.ExpectedCommissionAmount THEN N'Reconciled' ELSE N'PartiallyReconciled' END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@UserId FROM Commission.CommissionExpectedReceivable e JOIN Commission.CommissionReconciliationMatch m ON m.CommissionExpectedReceivableId=e.CommissionExpectedReceivableId WHERE m.CommissionReconciliationMatchId=@MatchId;
-UPDATE l SET MatchStatusCode=N'Reconciled' FROM Commission.CarrierCommissionStatementLine l JOIN Commission.CommissionReconciliationMatch m ON m.CarrierCommissionStatementLineId=l.CarrierCommissionStatementLineId WHERE m.CommissionReconciliationMatchId=@MatchId;
+UPDATE e SET ReceivedCommissionAmount=e.ReceivedCommissionAmount+m.MatchedAmount,ReconciledCommissionAmount=e.ReconciledCommissionAmount+m.MatchedAmount,StatusCode=CASE WHEN e.ReconciledCommissionAmount+m.MatchedAmount=e.ExpectedCommissionAmount THEN N'Reconciled' ELSE N'PartiallyReconciled' END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@UserId FROM Commission.CommissionExpectedReceivable e JOIN Commission.CommissionReconciliationMatch m ON m.TenantId=e.TenantId AND m.CommissionExpectedReceivableId=e.CommissionExpectedReceivableId WHERE m.TenantId=@TenantId AND m.CommissionReconciliationMatchId=@MatchId;
+UPDATE l SET MatchStatusCode=N'Reconciled' FROM Commission.CarrierCommissionStatementLine l JOIN Commission.CommissionReconciliationMatch m ON m.TenantId=l.TenantId AND m.CarrierCommissionStatementLineId=l.CarrierCommissionStatementLineId WHERE m.TenantId=@TenantId AND m.CommissionReconciliationMatchId=@MatchId;
 INSERT Commission.CommissionReconciliationException(CommissionReconciliationExceptionId,TenantId,CarrierCommissionStatementId,CarrierCommissionStatementLineId,CommissionExpectedReceivableId,ExceptionNumber,ExceptionTypeCode,SeverityCode,StatusCode,ExpectedAmount,ReceivedAmount,VarianceAmount,Description,CreatedDateUtc,CreatedByUserId,IsDeleted)
 SELECT NEWID(),m.TenantId,l.CarrierCommissionStatementId,m.CarrierCommissionStatementLineId,m.CommissionExpectedReceivableId,CONCAT(N'CRE-',FORMAT(SYSUTCDATETIME(),N'yyyyMMddHHmmss'),N'-',LEFT(CONVERT(NVARCHAR(36),m.CommissionReconciliationMatchId),8)),N'AmountVariance',N'Medium',N'Open',e.ExpectedCommissionAmount,m.MatchedAmount,m.VarianceAmount,N'Received commission differs from the expected receivable.',SYSUTCDATETIME(),@UserId,0
 FROM Commission.CommissionReconciliationMatch m JOIN Commission.CommissionExpectedReceivable e ON e.CommissionExpectedReceivableId=m.CommissionExpectedReceivableId JOIN Commission.CarrierCommissionStatementLine l ON l.CarrierCommissionStatementLineId=m.CarrierCommissionStatementLineId
@@ -126,15 +132,26 @@ COMMIT;
     public async Task ResolveExceptionAsync(ResolveCommissionReconciliationExceptionRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = """
-SET XACT_ABORT ON; BEGIN TRAN;
+SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN;
+DECLARE @StatementId UNIQUEIDENTIFIER,@StatementStatus NVARCHAR(50);
+SELECT @StatementId=CarrierCommissionStatementId FROM Commission.CommissionReconciliationException WHERE TenantId=@TenantId AND CommissionReconciliationExceptionId=@Id AND IsDeleted=0;
+IF @StatementId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Commission.CarrierCommissionStatement WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND CarrierCommissionStatementId=@StatementId AND IsDeleted=0) THROW 51000,N'The tenant-scoped carrier statement was not found.',1;
+IF EXISTS(SELECT 1 FROM Commission.CommissionReconciliationException WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND CommissionReconciliationExceptionId=@Id AND IsDeleted=0 AND StatusCode=N'Resolved' AND ResolutionNotes=@ResolutionNotes) BEGIN COMMIT; RETURN; END;
 UPDATE Commission.CommissionReconciliationException SET StatusCode=N'Resolved',ResolutionNotes=@ResolutionNotes,ResolvedDateUtc=SYSUTCDATETIME(),ResolvedByUserId=@UserId,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@UserId WHERE TenantId=@TenantId AND CommissionReconciliationExceptionId=@Id AND IsDeleted=0 AND StatusCode=N'Open';
 IF @@ROWCOUNT<>1 THROW 51000,N'The reconciliation exception was not found or is already resolved.',1;
+IF @StatementId IS NOT NULL
+BEGIN
+    SET @StatementStatus=CASE
+        WHEN EXISTS(SELECT 1 FROM Commission.CommissionReconciliationException WHERE TenantId=@TenantId AND CarrierCommissionStatementId=@StatementId AND IsDeleted=0 AND StatusCode=N'Open') THEN N'Exception'
+        WHEN NOT EXISTS(SELECT 1 FROM Commission.CarrierCommissionStatementLine WHERE TenantId=@TenantId AND CarrierCommissionStatementId=@StatementId AND IsDeleted=0) OR EXISTS(SELECT 1 FROM Commission.CarrierCommissionStatementLine WHERE TenantId=@TenantId AND CarrierCommissionStatementId=@StatementId AND IsDeleted=0 AND (MatchStatusCode IS NULL OR MatchStatusCode<>N'Reconciled')) THEN N'InProgress'
+        ELSE N'Reconciled' END;
+    UPDATE Commission.CarrierCommissionStatement SET ReconciliationStatusCode=@StatementStatus,ApprovedDateUtc=CASE WHEN @StatementStatus=N'Reconciled' THEN SYSUTCDATETIME() ELSE NULL END,ApprovedByUserId=CASE WHEN @StatementStatus=N'Reconciled' THEN @UserId ELSE NULL END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@UserId WHERE TenantId=@TenantId AND CarrierCommissionStatementId=@StatementId AND IsDeleted=0;
+END;
 INSERT Commission.CommissionAccountingAuditEvent(CommissionAccountingAuditEventId,TenantId,EntityTypeCode,EntityId,EventTypeCode,EventDescription,NewValueJson,ActorUserId,CreatedDateUtc) VALUES(NEWID(),@TenantId,N'ReconciliationException',@Id,N'Resolved',N'Reconciliation exception resolved.',JSON_OBJECT(N'ResolutionNotes':@ResolutionNotes),@UserId,SYSUTCDATETIME());
 COMMIT;
 """;
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var count = await cn.ExecuteAsync(new CommandDefinition(sql, new { request.TenantId, Id = request.CommissionReconciliationExceptionId, request.ResolutionNotes, UserId = request.ResolvedByUserId }, cancellationToken: cancellationToken));
-        _ = count;
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { request.TenantId, Id = request.CommissionReconciliationExceptionId, request.ResolutionNotes, UserId = request.ResolvedByUserId }, cancellationToken: cancellationToken));
     }
 
     public async Task<IReadOnlyList<Guid>> CreatePayablesAsync(CreateCommissionPayableBatchRequest request, CancellationToken cancellationToken = default)
@@ -149,7 +166,7 @@ SELECT NEWID(),m.TenantId,a.PayeeId,m.CommissionReconciliationMatchId,CONCAT(N'C
 FROM Commission.CommissionReconciliationMatch m
 JOIN Commission.CommissionExpectedReceivable e ON e.CommissionExpectedReceivableId=m.CommissionExpectedReceivableId
 JOIN Commission.CommissionReceivablePayeeAllocation a ON a.TenantId=m.TenantId AND a.CommissionExpectedReceivableId=e.CommissionExpectedReceivableId AND a.IsDeleted=0 AND a.StatusCode=N'Active' AND a.EffectiveDate<=@AccountingDate AND (a.EffectiveEndDate IS NULL OR a.EffectiveEndDate>=@AccountingDate)
-WHERE m.TenantId=@TenantId AND m.IsDeleted=0 AND m.StatusCode=N'Approved' AND e.StatementPeriodEnd<=@AccountingDate AND (@PayeeId IS NULL OR a.PayeeId=@PayeeId) AND NOT EXISTS(SELECT 1 FROM Commission.CommissionPayable x WHERE x.TenantId=m.TenantId AND x.CommissionReconciliationMatchId=m.CommissionReconciliationMatchId AND x.PayeeId=a.PayeeId AND x.IsDeleted=0);
+WHERE m.TenantId=@TenantId AND m.IsDeleted=0 AND m.StatusCode=N'Approved' AND e.TenantId=m.TenantId AND e.IsDeleted=0 AND e.CurrencyCode=@CurrencyCode AND e.StatementPeriodEnd<=@AccountingDate AND (@PayeeId IS NULL OR a.PayeeId=@PayeeId) AND NOT EXISTS(SELECT 1 FROM Commission.CommissionPayable x WHERE x.TenantId=m.TenantId AND x.CommissionReconciliationMatchId=m.CommissionReconciliationMatchId AND x.PayeeId=a.PayeeId AND x.IsDeleted=0);
 SELECT Id FROM @Created;
 """;
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);

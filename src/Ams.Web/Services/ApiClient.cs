@@ -309,6 +309,7 @@ public sealed partial class ApiClient : IDisposable
     {
         var response = await _httpClient.PutAsJsonAsync($"api/tenants/{id}", request, cancellationToken);
         response.EnsureSuccessStatusCode();
+        await NotifyTimeContextChangedAsync();
     }
 
     public async Task SuspendTenantAsync(Guid id, CancellationToken cancellationToken = default)
@@ -688,6 +689,7 @@ public sealed partial class ApiClient : IDisposable
     {
         var response = await _httpClient.PutAsJsonAsync($"api/users/{userId}", request, cancellationToken);
         response.EnsureSuccessStatusCode();
+        await NotifyTimeContextChangedAsync();
     }
 
     public async Task SetUserActiveAsync(Guid userId, bool isActive, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
@@ -968,6 +970,19 @@ public sealed partial class ApiClient : IDisposable
         return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
     }
 
+    public async Task TransitionInvoiceAsync(Guid id, Guid tenantId, bool voidInvoice, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.PostAsync($"api/invoices/{id}/{(voidInvoice ? "void" : "issue")}?tenantId={tenantId}", null, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+    }
+
+    public async Task<PaymentProcessorOperationDto?> ReconcilePaymentOperationAsync(Guid id, Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.PostAsync($"api/payment-platform/operations/{id}/reconcile?tenantId={tenantId}", null, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<PaymentProcessorOperationDto>(cancellationToken: cancellationToken);
+    }
+
     public Task<CommissionAccountingWorkspaceDto?> GetCommissionAccountingWorkspaceAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<CommissionAccountingWorkspaceDto>($"api/commission-accounting/workspace?tenantId={tenantId}", cancellationToken);
 
@@ -992,6 +1007,13 @@ public sealed partial class ApiClient : IDisposable
     {
         var response = await _httpClient.PostAsJsonAsync($"api/commission-accounting/matches/{matchId}/approve", request, cancellationToken);
         await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+    }
+
+    public async Task<Guid> ReverseJournalEntryAsync(Guid id, ReverseJournalEntryRequest request, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.PostAsJsonAsync($"api/finance/journalentries/{id}/reverse", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
     }
 
     public Task<ClientAcceptanceReadinessDto?> GetClientAcceptanceReadinessAsync(Guid proposalId, Guid? quoteId, Guid tenantId, CancellationToken cancellationToken = default)
@@ -1196,6 +1218,12 @@ public sealed partial class ApiClient : IDisposable
         }
 
         return content;
+    }
+
+    public async Task RevokeCampaignRecipientAsync(Guid campaignId, Guid tenantId, Guid recipientId)
+    {
+        var response = await _httpClient.PostAsync($"api/communications/campaigns/{campaignId}/recipients/{recipientId}/revoke?tenantId={tenantId}", null);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(await response.Content.ReadAsStringAsync());
     }
 
     public async Task DeleteLeadContactAsync(Guid contactId, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
@@ -2705,6 +2733,15 @@ public sealed partial class ApiClient : IDisposable
     public Task<CommissionPayoutStatementDto?> GetCommissionPayoutStatementAsync(Guid statementId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<CommissionPayoutStatementDto>($"api/commissions/payout-statements/{statementId}", cancellationToken);
 
+    public Task<IReadOnlyList<CommissionStatementItemDto>?> GetCommissionStatementItemsAsync(Guid tenantId, Guid statementId, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<IReadOnlyList<CommissionStatementItemDto>>($"api/commissions/payout-statements/{statementId}/items?tenantId={tenantId}", cancellationToken);
+
+    public Task<IReadOnlyList<CommissionFinanceOptionDto>?> GetCommissionFinanceOptionsAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<IReadOnlyList<CommissionFinanceOptionDto>>($"api/commissions/finance/options?tenantId={tenantId}", cancellationToken);
+
+    public Task<IReadOnlyList<CommissionFinanceLinkDto>?> GetCommissionFinanceLinksAsync(Guid tenantId, Guid ledgerId, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<IReadOnlyList<CommissionFinanceLinkDto>>($"api/commissions/finance/ledger/{ledgerId}/links?tenantId={tenantId}", cancellationToken);
+
     public async Task EnsureCommissionPayoutStatementsSeedAsync(Guid tenantId, Guid? createdByUserId = null, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PostAsync($"api/commissions/payout-statements/seed?tenantId={tenantId}&createdByUserId={createdByUserId}", null, cancellationToken);
@@ -3858,6 +3895,29 @@ public sealed partial class ApiClient : IDisposable
 
     public Task<CommunicationCampaignBuilderDataDto?> GetCommunicationCampaignBuilderWorkspaceAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<CommunicationCampaignBuilderDataDto>($"api/communications/campaigns/builder-workspace?tenantId={tenantId}", cancellationToken);
+
+    public Task<CommunicationCampaignReadinessDto?> GetCommunicationCampaignReadinessAsync(Guid campaignId, Guid tenantId, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<CommunicationCampaignReadinessDto>($"api/communications/campaigns/{campaignId}/readiness?tenantId={tenantId}", cancellationToken);
+
+    public Task<List<CampaignRecipientDto>?> GetCampaignRecipientsAsync(Guid campaignId, Guid tenantId)
+        => _httpClient.GetFromJsonAsync<List<CampaignRecipientDto>>($"api/communications/campaigns/{campaignId}/recipients?tenantId={tenantId}");
+
+    public Task<List<CampaignRecipientDto>?> GetCampaignRecipientCandidatesAsync(Guid campaignId, Guid tenantId, bool renewals, string? search)
+        => _httpClient.GetFromJsonAsync<List<CampaignRecipientDto>>($"api/communications/campaigns/{campaignId}/recipient-candidates?tenantId={tenantId}&renewals={renewals}&search={Uri.EscapeDataString(search ?? string.Empty)}");
+
+    public async Task ApproveCampaignRecipientAsync(Guid campaignId, Guid tenantId, ApproveCampaignRecipientRequest request)
+    {
+        var response = await _httpClient.PostAsJsonAsync($"api/communications/campaigns/{campaignId}/recipients?tenantId={tenantId}", request);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(await response.Content.ReadAsStringAsync());
+    }
+
+    public async Task<string> DispatchCampaignAsync(Guid campaignId, Guid tenantId)
+    {
+        var response = await _httpClient.PostAsync($"api/communications/campaigns/{campaignId}/dispatch?tenantId={tenantId}", null);
+        var content = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(content);
+        return content;
+    }
 
     public async Task<Guid> CreateCommunicationCampaignAsync(CommunicationCampaignDto request, CancellationToken cancellationToken = default)
     {
@@ -5189,6 +5249,12 @@ public sealed partial class ApiClient : IDisposable
     public Task<IReadOnlyList<PolicyAcknowledgementDto>?> GetPolicyAcknowledgementsAsync(Guid id, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<IReadOnlyList<PolicyAcknowledgementDto>>($"api/compliance/policies/{id}/acknowledgements", cancellationToken);
 
+    public async Task AcknowledgePolicyDocumentAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        using var response = await _httpClient.PostAsync($"api/compliance/policies/{id}/acknowledge", null, cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+
     public Task<IReadOnlyList<PolicyDocumentDto>?> GetPolicyVersionHistoryAsync(Guid id, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<IReadOnlyList<PolicyDocumentDto>>($"api/compliance/policies/{id}/versions", cancellationToken);
 
@@ -5753,6 +5819,7 @@ public sealed partial class ApiClient : IDisposable
     {
         var response = await _httpClient.PutAsJsonAsync($"api/agency/{tenantId}", request, cancellationToken);
         response.EnsureSuccessStatusCode();
+        await NotifyTimeContextChangedAsync();
     }
 
     // -- Agency Business Hours --------------------------------

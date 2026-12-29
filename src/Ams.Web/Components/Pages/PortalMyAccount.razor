@@ -160,7 +160,7 @@
                             <div class="pma-field"><label>Admin email</label><InputText class="pma-input" @bind-Value="_form.AdminEmail" /></div>
                             <div class="pma-field"><label>Admin phone</label><InputText type="tel" class="pma-input" placeholder="(555) 123-4567" inputmode="tel" autocomplete="tel" @bind-Value="_form.AdminPhone" /><small class="text-muted">Use enterprise phone format: (555) 123-4567 or +1 555 123 4567 x123.</small></div>
                             <div class="pma-field"><label>Admin role</label><InputText class="pma-input" @bind-Value="_form.AdminRole" /></div>
-                            <div class="pma-field"><label>Time zone</label><InputText class="pma-input" @bind-Value="_form.TimeZone" /></div>
+                            <div class="pma-field"><label>Portal default timezone</label><InputSelect class="pma-input" @bind-Value="_form.TimeZone"><option value="">Select timezone...</option>@if (!string.IsNullOrWhiteSpace(_form.TimeZone) && !_timezones.Contains(_form.TimeZone)) { <option value="@_form.TimeZone">@_form.TimeZone (current setting)</option> }@foreach (var timezone in _timezones) { <option value="@timezone">@timezone</option> }</InputSelect><small class="text-muted">Portal-only default. Personal display preferences and the tenant business timezone are managed separately.</small></div>
                             <div class="pma-field"><label>Locale</label><InputText class="pma-input" @bind-Value="_form.Locale" /></div>
                             <div class="pma-field"><label>Tenant ID</label><input class="pma-input" value="@_tenantId" readonly /></div>
                         </div>
@@ -312,12 +312,14 @@
         await LoadAsync();
     }
 
+    private IReadOnlyList<string> _timezones = [];
     private async Task LoadAsync()
     {
         _loading = true;
         _loadError = null;
         try
         {
+            _timezones = await Api.GetTimeZoneOptionsAsync();
             _account = await Api.GetPortalMyAccountAsync(_tenantId) ?? new PortalMyAccountDto { TenantId = _tenantId };
             _form = AccountFormModel.FromDto(_account);
         }
@@ -396,7 +398,7 @@
     private static string FormatRelative(DateTime utc)
     {
         if (utc == default) return "never";
-        var diff = DateTime.UtcNow - utc.ToUniversalTime();
+        var diff = DateTime.UtcNow - EnterpriseTime.FromStoredUtc(utc);
         if (diff.TotalMinutes < 60) return $"{Math.Max(1, (int)diff.TotalMinutes)}m ago";
         if (diff.TotalHours < 24) return $"{(int)diff.TotalHours}h ago";
         return $"{(int)diff.TotalDays}d ago";

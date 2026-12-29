@@ -168,9 +168,9 @@
                 <div class="pa-detail-body">
                     <div class="pa-detail-summary">
                         <div><span>Person/Audience</span><strong>@_drawerItem.PrimaryPerson</strong></div>
-                        <div><span>Lifecycle</span><strong>@_drawerItem.LifecycleText</strong></div>
-                        <div><span>Effective</span><strong>@(_drawerItem.EffectiveDateUtc?.ToLocalTime().ToString("MM/dd/yyyy") ?? "None")</strong></div>
-                        <div><span>Acknowledged</span><strong>@(_drawerItem.AcknowledgedDateUtc?.ToLocalTime().ToString("MM/dd/yyyy h:mm tt") ?? "Pending")</strong></div>
+                        <div><span>Lifecycle</span><strong>@LifecycleText(_drawerItem)</strong></div>
+                        <div><span>Effective</span><strong>@(_drawerItem.EffectiveDateUtc?.ToString("MM/dd/yyyy") ?? "None")</strong></div>
+                        <div><span>Acknowledged</span><strong>@(_drawerItem.AcknowledgedDateUtc.HasValue ? Temporal.Format(_drawerItem.AcknowledgedDateUtc.Value, "MM/dd/yyyy h:mm tt") : "Pending")</strong></div>
                     </div>
                     <section class="pa-detail-timeline">
                         <h3><i class="bi bi-card-checklist" aria-hidden="true"></i>Workflow Context</h3>
@@ -577,7 +577,7 @@
         csv.AppendLine("State,Policy Code,Policy Title,Type,Version,Person,Email,Effective,Published,Acknowledged,Channel,IP,Days Overdue");
         foreach (var row in FilteredRows)
         {
-            csv.AppendLine(string.Join(',', Csv(row.State), Csv(row.PolicyCode), Csv(row.PolicyTitle), Csv(row.PolicyTypeCode), Csv(row.Version), Csv(row.PrimaryPerson), Csv(row.UserEmail), Csv(row.EffectiveDateUtc?.ToLocalTime().ToString("MM/dd/yyyy")), Csv(row.PublishedDateUtc?.ToLocalTime().ToString("MM/dd/yyyy")), Csv(row.AcknowledgedDateUtc?.ToLocalTime().ToString("MM/dd/yyyy h:mm tt")), Csv(row.Channel), Csv(row.IpAddress), row.DaysOverdue.ToString()));
+            csv.AppendLine(string.Join(',', Csv(row.State), Csv(row.PolicyCode), Csv(row.PolicyTitle), Csv(row.PolicyTypeCode), Csv(row.Version), Csv(row.PrimaryPerson), Csv(row.UserEmail), Csv(row.EffectiveDateUtc?.ToString("MM/dd/yyyy")), Csv(row.PublishedDateUtc.HasValue ? Temporal.Format(row.PublishedDateUtc.Value, "MM/dd/yyyy") : null), Csv(row.AcknowledgedDateUtc.HasValue ? Temporal.Format(row.AcknowledgedDateUtc.Value, "MM/dd/yyyy h:mm tt") : null), Csv(row.Channel), Csv(row.IpAddress), row.DaysOverdue.ToString()));
         }
         var url = "data:text/csv;charset=utf-8," + Uri.EscapeDataString(csv.ToString());
         Nav.NavigateTo(url, forceLoad: true);
@@ -622,7 +622,7 @@
                 builder.AddContent(seq++, row.PolicyTitle);
                 builder.CloseElement();
                 builder.OpenElement(seq++, "small");
-                builder.AddContent(seq++, $"{row.PolicyTypeCode} - {row.PrimaryPerson} - {row.LifecycleText}");
+                builder.AddContent(seq++, $"{row.PolicyTypeCode} - {row.PrimaryPerson} - {LifecycleText(row)}");
                 builder.CloseElement();
                 builder.CloseElement();
             }
@@ -744,9 +744,9 @@
             builder.OpenElement(seq++, "td");
             builder.AddMarkupContent(seq++, $"<span class=\"pa-status pa-status-{CssSafe(row.State)}\">{row.State}</span>");
             builder.CloseElement();
-            builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.EffectiveDateUtc?.ToLocalTime().ToString("MM/dd/yyyy") ?? "-"); builder.CloseElement();
-            builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.PublishedDateUtc?.ToLocalTime().ToString("MM/dd/yyyy") ?? "-"); builder.CloseElement();
-            builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.AcknowledgedDateUtc?.ToLocalTime().ToString("MM/dd/yyyy h:mm tt") ?? "-"); builder.CloseElement();
+        builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.EffectiveDateUtc?.ToString("MM/dd/yyyy") ?? "-"); builder.CloseElement();
+        builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.PublishedDateUtc.HasValue ? Temporal.Format(row.PublishedDateUtc.Value, "MM/dd/yyyy") : "-"); builder.CloseElement();
+        builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.AcknowledgedDateUtc.HasValue ? Temporal.Format(row.AcknowledgedDateUtc.Value, "MM/dd/yyyy h:mm tt") : "-"); builder.CloseElement();
             builder.OpenElement(seq++, "td"); builder.AddContent(seq++, row.Channel ?? "-"); builder.CloseElement();
             builder.OpenElement(seq++, "td");
             builder.AddAttribute(seq++, "class", "pa-actions-col");
@@ -893,6 +893,9 @@
     private sealed record ShortcutDef(string Icon, string Title, string Subtitle, string Action);
     private sealed record BoardGroup(string Title, List<AckRow> Items);
     private sealed record BreakdownItem(string Label, int Count, int Percent);
+    private string LifecycleText(AckRow row) => row.IsAcknowledged
+        ? Temporal.Format(row.AcknowledgedDateUtc!.Value, "MM/dd/yyyy h:mm tt")
+        : row.LifecycleText;
 
     private sealed class AckRow
     {
@@ -916,7 +919,7 @@
         public string LifecycleText => State switch
         {
             "Overdue" => $"{DaysOverdue} day{(DaysOverdue == 1 ? string.Empty : "s")} overdue",
-            "Acknowledged" => AcknowledgedDateUtc?.ToLocalTime().ToString("MM/dd/yyyy h:mm tt") ?? "Acknowledged",
+            "Acknowledged" => "Acknowledged",
             _ => "Waiting for acknowledgement"
         };
         public string Description => State switch

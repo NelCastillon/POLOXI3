@@ -208,7 +208,7 @@
                                     <td><div class="pcl-entry-cell"><span class="pcl-entry-icon @StatusIconTone(item.StatusCode)"><i class="bi @StatusIcon(item.StatusCode)" aria-hidden="true"></i></span><span><strong>@item.TaskDescription</strong><span>@PeriodLabel(item.AccountingPeriodId)</span></span></div></td>
                                     <td>@PeriodShortLabel(item.AccountingPeriodId)</td>
                                     <td><span class="pcl-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td>
-                                    <td>@(item.CompletedDateUtc?.ToLocalTime().ToString("MMM d, yyyy") ?? "-")</td>
+                                    <td>@(item.CompletedDateUtc.HasValue ? Temporal.Format(item.CompletedDateUtc.Value, "MMM d, yyyy") : "-")</td>
                                     <td class="pcl-notes-col">@(!string.IsNullOrWhiteSpace(item.Notes) ? item.Notes : "-")</td>
                                     <td><div class="pcl-row-acts"><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Complete" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Completed")' disabled="@IsCompleted(item)"><i class="bi bi-check2" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Block" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Blocked")' disabled="@IsBlocked(item)"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i></button></div></td>
                                 </tr>
@@ -231,8 +231,8 @@
                     <div class="pcl-detail-summary">
                         <div class="pcl-meta-row"><span class="pcl-meta-lbl">Period</span><span class="pcl-meta-val">@PeriodLabel(_selected.AccountingPeriodId)</span></div>
                         <div class="pcl-meta-row"><span class="pcl-meta-lbl">Status</span><span class="pcl-meta-val">@_selected.StatusCode</span></div>
-                        <div class="pcl-meta-row"><span class="pcl-meta-lbl">Created</span><span class="pcl-meta-val">@_selected.CreatedDateUtc.ToLocalTime().ToString("MMM d, yyyy")</span></div>
-                        <div class="pcl-meta-row"><span class="pcl-meta-lbl">Completed</span><span class="pcl-meta-val">@(_selected.CompletedDateUtc?.ToLocalTime().ToString("MMM d, yyyy") ?? "Not completed")</span></div>
+                        <div class="pcl-meta-row"><span class="pcl-meta-lbl">Created</span><span class="pcl-meta-val">@Temporal.Format(_selected.CreatedDateUtc, "MMM d, yyyy")</span></div>
+                        <div class="pcl-meta-row"><span class="pcl-meta-lbl">Completed</span><span class="pcl-meta-val">@(_selected.CompletedDateUtc.HasValue ? Temporal.Format(_selected.CompletedDateUtc.Value, "MMM d, yyyy") : "Not completed")</span></div>
                     </div>
                     <div class="pcl-note-card"><span><i class="bi bi-clipboard-check" aria-hidden="true"></i> Close readiness</span><p>@TaskReadinessText(_selected)</p></div>
                     <div class="pcl-detail-actions"><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="CompleteSelected" disabled="@IsSelectedCompleted"><i class="bi bi-check2-circle" aria-hidden="true"></i> Complete</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ReopenSelected" disabled="@IsSelectedOpen"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Reopen</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="BlockSelected" disabled="@IsSelectedBlocked"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Block</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/finance/accounting-periods")'><i class="bi bi-calendar-range" aria-hidden="true"></i> Periods</button></div>
@@ -376,7 +376,7 @@
     {
         _editingId = item.PeriodCloseEntryId;
         _formError = null;
-        _form = new PeriodCloseForm { AccountingPeriodId = item.AccountingPeriodId, TaskDescription = item.TaskDescription, StatusCode = item.StatusCode, CompletedDateUtc = item.CompletedDateUtc?.ToLocalTime().Date, Notes = item.Notes };
+        _form = new PeriodCloseForm { AccountingPeriodId = item.AccountingPeriodId, TaskDescription = item.TaskDescription, StatusCode = item.StatusCode, CompletedDateUtc = Temporal.LocalValue(item.CompletedDateUtc)?.Date, Notes = item.Notes };
         _showForm = true;
     }
 
@@ -388,7 +388,8 @@
         _formError = null;
         try
         {
-            var completedDate = _form.StatusCode == "Completed" ? _form.CompletedDateUtc ?? DateTime.Today : _form.CompletedDateUtc;
+            await Temporal.InitializeAsync();
+            DateTime? completedDate = _form.CompletedDateUtc.HasValue ? Temporal.InputToUtc(_form.CompletedDateUtc.Value) : _form.StatusCode == "Completed" ? DateTime.UtcNow : null;
             if (_editingId == Guid.Empty)
             {
                 await Api.CreatePeriodCloseEntryAsync(new CreatePeriodCloseEntryRequest { TenantId = _tenantId, AccountingPeriodId = _form.AccountingPeriodId, TaskDescription = _form.TaskDescription, StatusCode = _form.StatusCode, CompletedByUserId = _form.StatusCode == "Completed" ? _tenantAdminUserId : null, CompletedDateUtc = completedDate, Notes = _form.Notes, CreatedByUserId = _tenantAdminUserId });

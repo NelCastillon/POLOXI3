@@ -2,7 +2,9 @@ using System.Text.Json;
 using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Common.Models;
+using Ams.Api.Security;
 using Dapper;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
@@ -1018,18 +1020,22 @@ WHERE PortalAdminRecordId = @Id AND TenantId = @TenantId AND Kind = N'PortalActi
     }
 
     [HttpGet("my-account")]
+    [Authorize]
     public async Task<IActionResult> GetMyAccount([FromQuery] Guid tenantId, CancellationToken ct)
     {
-        await EnsurePortalMyAccountProfileDataAsync(tenantId, ct);
+        if (User.Identity?.IsAuthenticated != true || !AuthenticatedRequestContext.HasTenantAccess(User, tenantId)) return Forbid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(ct);
         var account = await GetMyAccountDtoAsync(cn, tenantId, ct);
         return account is null ? NotFound() : Ok(account);
     }
 
     [HttpPut("my-account/profile")]
+    [Authorize(Roles = "TENANT_ADMIN,SYSTEM_ADMIN")]
     public async Task<IActionResult> UpdateMyAccountProfile([FromBody] UpdatePortalMyAccountRequest request, CancellationToken ct)
     {
-        await EnsurePortalMyAccountProfileDataAsync(request.TenantId, ct);
+        if (!CanManagePortalAccount(request.TenantId)) return Forbid();
+        var validation = await ValidatePortalTimeZoneAsync(request.TenantId, request.TimeZone, ct);
+        if (validation is not null) return validation;
         const string sql = @"
 UPDATE Portal.MyAccountProfile
 SET AgencyName = @AgencyName,
@@ -1353,9 +1359,12 @@ WHERE ChatSessionId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
     }
 
     [HttpPut("my-account")]
+    [Authorize(Roles = "TENANT_ADMIN,SYSTEM_ADMIN")]
     public async Task<IActionResult> UpdateMyAccount([FromQuery] Guid tenantId, [FromBody] PortalMyAccountDto account, CancellationToken ct)
     {
-        await EnsurePortalMyAccountProfileDataAsync(tenantId, ct);
+        if (!CanManagePortalAccount(tenantId) || (account.TenantId != Guid.Empty && account.TenantId != tenantId)) return Forbid();
+        var validation = await ValidatePortalTimeZoneAsync(tenantId, account.TimeZone, ct);
+        if (validation is not null) return validation;
         account.TenantId = tenantId;
         const string sql = @"
 UPDATE Portal.MyAccountProfile
@@ -1527,6 +1536,29 @@ END;";
             MobileStatus = request.MobilePublished ? "Published" : "Draft",
             MobileJson = mobileJson
         }, cancellationToken: ct));
+    }
+
+    private bool CanManagePortalAccount(Guid tenantId)
+        => User.Identity?.IsAuthenticated == true
+            && AuthenticatedRequestContext.HasTenantAccess(User, tenantId)
+            && (User.IsInRole("TENANT_ADMIN") || User.IsInRole("SYSTEM_ADMIN"));
+
+    private async Task<IActionResult?> ValidatePortalTimeZoneAsync(Guid tenantId, string timeZone, CancellationToken ct)
+    {
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(ct);
+        var current = await cn.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
+            "SELECT TimeZone FROM Portal.MyAccountProfile WHERE TenantId=@tenantId AND IsDeleted=0;", new { tenantId }, cancellationToken: ct));
+        if (current is null) return NotFound();
+        if (string.IsNullOrWhiteSpace(timeZone) || timeZone.Length > 120)
+            return BadRequest("A portal default timezone of at most 120 characters is required.");
+        if (string.Equals(current, timeZone, StringComparison.Ordinal)) return null;
+        var active = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT COUNT(1) FROM Master.TimeZone WHERE TimeZoneName=@timeZone AND IsActive=1;", new { timeZone }, cancellationToken: ct));
+        if (active == 0) return BadRequest("Select an active portal default timezone from the catalog.");
+        try { _ = TimeZoneInfo.FindSystemTimeZoneById(timeZone); }
+        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+        { return BadRequest($"Portal default timezone is unavailable: {ex.Message}"); }
+        return null;
     }
 
     private static async Task<PortalMyAccountDto?> GetMyAccountDtoAsync(System.Data.IDbConnection cn, Guid tenantId, CancellationToken ct)

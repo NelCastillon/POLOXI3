@@ -30,6 +30,8 @@ public sealed class CrmResourceBoundaryTests
     [InlineData("PolicyCancellations", CrmResourceKind.PolicyCancellation)]
     [InlineData("NonRenewals", CrmResourceKind.PolicyNonRenewal)]
     [InlineData("PolicyChecks", CrmResourceKind.PolicyCheck)]
+    [InlineData("Compliance", CrmResourceKind.ComplianceDocument)]
+    [InlineData("RenewalRetention", CrmResourceKind.RenewalCase)]
     public async Task ForeignRoot_IsRejectedEvenForTenantAdministrator(string controller, CrmResourceKind kind)
     {
         var id = Guid.NewGuid();
@@ -38,6 +40,87 @@ public sealed class CrmResourceBoundaryTests
         var context = Context(controller, new() { ["id"] = id }, administrator: true);
         Assert.False(await ExecuteAsync(repository, context));
         Assert.IsType<NotFoundResult>(context.Result);
+    }
+
+    [Fact]
+    public async Task ComplianceAudience_RequiresMatchingDocument()
+    {
+        var documentId = Guid.NewGuid();
+        var audienceId = Guid.NewGuid();
+        var repository = new Owners();
+        repository.Items[(CrmResourceKind.ComplianceDocument, documentId)] = new(TenantId, null);
+        repository.Items[(CrmResourceKind.ComplianceAudience, audienceId)] = new(TenantId, Guid.NewGuid());
+        var context = Context("Compliance", new() { ["id"] = documentId, ["audienceId"] = audienceId });
+        Assert.False(await ExecuteAsync(repository, context));
+    }
+
+    [Fact]
+    public async Task ComplianceSummary_UsesAuthenticatedTenantWhenOmitted()
+    {
+        var context = Context("Compliance", new() { ["tenantId"] = null });
+        Assert.True(await ExecuteAsync(new Owners(), context));
+        Assert.Equal(TenantId, context.ActionArguments["tenantId"]);
+    }
+
+    [Fact]
+    public async Task RenewalActivity_RejectsForeignCase()
+    {
+        var caseId = Guid.NewGuid();
+        var repository = new Owners();
+        repository.Items[(CrmResourceKind.RenewalCase, caseId)] = new(Guid.NewGuid(), null);
+        var context = Context("RenewalRetention", new() { ["request"] = new Ams.Application.Features.RenewalRetention.CreateRenewalRetentionActivityRequest { RetentionCaseId = caseId } });
+        Assert.False(await ExecuteAsync(repository, context));
+        Assert.IsType<NotFoundResult>(context.Result);
+    }
+
+    [Fact]
+    public async Task RenewalOfferStatus_RejectsForeignOffer()
+    {
+        var id = Guid.NewGuid();
+        var repository = new Owners();
+        repository.Items[(CrmResourceKind.RenewalOffer, id)] = new(Guid.NewGuid(), Guid.NewGuid());
+        var context = Context("RenewalRetention", new() { ["id"] = id });
+        context.HttpContext.Request.Path = $"/api/renewal-retention/offers/{id}/status";
+        Assert.False(await ExecuteAsync(repository, context));
+        Assert.IsType<NotFoundResult>(context.Result);
+    }
+
+    [Fact]
+    public async Task Acknowledge_RequiresAuthenticatedActor()
+    {
+        var controller = new ComplianceController(null!, null!)
+        {
+            ControllerContext = new() { HttpContext = new DefaultHttpContext() }
+        };
+        Assert.IsType<ForbidResult>(await controller.Acknowledge(Guid.NewGuid(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Acknowledge_RejectsForeignDocumentBeforeWriting()
+    {
+        var id = Guid.NewGuid();
+        var repository = new Owners();
+        repository.Items[(CrmResourceKind.ComplianceDocument, id)] = new(Guid.NewGuid(), null);
+        var context = Context("Compliance", new() { ["id"] = id });
+        Assert.False(await ExecuteAsync(repository, context));
+        Assert.IsType<NotFoundResult>(context.Result);
+    }
+
+    [Fact]
+    public async Task CertificateWorkflow_RejectsForeignCertificate()
+    {
+        var id = Guid.NewGuid();
+        var repository = new Owners();
+        repository.Items[(CrmResourceKind.PolicyCertificate, id)] = new(Guid.NewGuid(), null);
+        var context = Context("CertificateWorkflow", new() { ["certificateId"] = id });
+        Assert.False(await ExecuteAsync(repository, context));
+    }
+
+    [Fact]
+    public async Task CertificateWorkspace_RequiresPolicyPermission()
+    {
+        var controller = new CertificateWorkflowController(null!) { ControllerContext = new() { HttpContext = Http() } };
+        Assert.IsType<ForbidResult>(await controller.GetWorkspace(TenantId, CancellationToken.None));
     }
 
     [Fact]

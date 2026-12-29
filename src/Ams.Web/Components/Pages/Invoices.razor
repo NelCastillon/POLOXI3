@@ -27,11 +27,11 @@
         <div class="inv-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="inv-issue-title" @onclick:stopPropagation="true">
             <div class="um-confirm-dialog">
                 <div class="um-confirm-icon"><i class="bi bi-receipt-cutoff"></i></div>
-                <div class="um-confirm-title" id="inv-issue-title">Invoice workflow</div>
-                <div class="um-confirm-body">Invoice creation is available through the billing workflow center. The current API exposes invoice search/detail only, so this page keeps persisted actions aligned with the existing backend.</div>
+                <div class="um-confirm-title" id="inv-issue-title">@(_voidInvoice ? "Void invoice" : "Issue persisted draft")</div>
+                <div class="um-confirm-body">@(_voidInvoice ? "Void" : "Issue") <strong>@_selected?.InvoiceNumber</strong>? The backend validates persisted lines, balances, tenant scope and source ownership. Issuance does not send an email or create GL entries.</div>
                 <div class="um-modal-footer">
                     <button type="button" class="um-btn um-btn-ghost" @onclick="CloseIssueDialog">Close</button>
-                    <button type="button" class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/billing/accounts")'>Open Billing Accounts</button>
+                    <button type="button" class="um-btn um-btn-primary" @onclick="ExecuteInvoiceTransitionAsync" disabled="@_transitionBusy">Confirm</button>
                 </div>
             </div>
         </div>
@@ -66,7 +66,7 @@
                 <i class="bi bi-download" aria-hidden="true"></i> Export
             </button>
             <button type="button" class="um-btn um-btn-primary" @onclick="OpenIssueDialog">
-                <i class="bi bi-plus-circle" aria-hidden="true"></i> New Invoice
+                <i class="bi bi-receipt" aria-hidden="true"></i> Issue Selected Draft
             </button>
         </div>
     </section>
@@ -148,7 +148,7 @@
                 <div class="inv-toolbar-actions">
                     <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters"><i class="bi bi-eraser" aria-hidden="true"></i> Reset</button>
                     <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/billing/payments")'><i class="bi bi-cash-coin" aria-hidden="true"></i> Payments</button>
-                    <button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenIssueDialog"><i class="bi bi-plus-circle" aria-hidden="true"></i> New</button>
+                    <button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenIssueDialog"><i class="bi bi-receipt" aria-hidden="true"></i> Issue Draft</button>
                 </div>
             </div>
 
@@ -241,6 +241,8 @@
                         <span><i class="bi bi-cash-coin" aria-hidden="true"></i> Use Payments to apply collections against balances.</span>
                     </div>
                     <div class="inv-detail-actions">
+                        <button type="button" class="um-btn um-btn-ghost" @onclick="OpenIssueDialog">Issue Draft</button>
+                        <button type="button" class="um-btn um-btn-ghost" @onclick="() => { _voidInvoice = true; _showIssueDialog = true; }">Void</button>
                         <button type="button" class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/billing/payments")'><i class="bi bi-cash-coin" aria-hidden="true"></i> Record Payment</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo($"/billing/accounts/{_selected.AccountId}")'><i class="bi bi-building" aria-hidden="true"></i> Account</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick="ExportAsync"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
@@ -252,6 +254,8 @@
 </div>
 
 @code {
+    [SupplyParameterFromQuery(Name = "id")] public Guid? LinkedInvoiceId { get; set; }
+    [SupplyParameterFromQuery(Name = "searchTerm")] public string? LinkedSearchTerm { get; set; }
     Guid TenantId { get; set; }
     Guid TenantAdminUserId { get; set; }
     Guid DevTenantId { get; set; }
@@ -289,8 +293,8 @@
     [
         new("all", "Total", _items.Count.ToString("N0"), "All invoice records", "bi-receipt", "inv-ki-blue"),
         new("outstanding", "Outstanding", Fmt(_items.Where(x => x.BalanceAmount > 0).Sum(x => x.BalanceAmount)), "Open receivables", "bi-hourglass", "inv-ki-amber"),
-        new("overdue", "Overdue", _items.Count(x => x.StatusCode == 3).ToString("N0"), "Collection attention", "bi-exclamation-circle", "inv-ki-red"),
-        new("paid", "Paid", _items.Count(x => x.StatusCode == 2 || x.BalanceAmount <= 0).ToString("N0"), "Cleared invoices", "bi-check-circle", "inv-ki-green"),
+        new("overdue", "Overdue", _items.Count(IsOverdue).ToString("N0"), "Collection attention", "bi-exclamation-circle", "inv-ki-red"),
+        new("paid", "Paid", _items.Count(x => x.StatusValue == "PAID").ToString("N0"), "Cleared invoices", "bi-check-circle", "inv-ki-green"),
         new("billed", "Total Billed", Fmt(_items.Sum(x => x.TotalAmount)), "Gross billed amount", "bi-currency-dollar", "inv-ki-blue"),
         new("pastdue", "Past Due 30+", Fmt(_items.Where(IsPastDue30).Sum(x => x.BalanceAmount)), "Aged receivables", "bi-calendar-x", "inv-ki-red")
     ];
@@ -326,8 +330,9 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchInvoicesAsync(_tenantId, null);
+            var result = await Api.SearchInvoicesAsync(_tenantId, LinkedSearchTerm);
             _items = result?.Items?.ToList() ?? [];
+            _selected = _items.FirstOrDefault(x => x.InvoiceId == LinkedInvoiceId) ?? _selected;
             ApplyFilters(resetPage: true);
             EnsureSelectedStillVisible();
         }
@@ -347,6 +352,7 @@
     private void ApplyFilters(bool resetPage = false)
     {
         IEnumerable<InvoiceDto> query = _items;
+        if (LinkedInvoiceId.HasValue) query = query.Where(x => x.InvoiceId == LinkedInvoiceId);
         if (!string.IsNullOrWhiteSpace(_search))
         {
             var search = _search.Trim();
@@ -361,15 +367,15 @@
         query = _filterBalance switch
         {
             "open" => query.Where(i => i.BalanceAmount > 0),
-            "paid" => query.Where(i => i.BalanceAmount <= 0),
-            "overdue" => query.Where(i => i.StatusCode == 3),
+            "paid" => query.Where(i => i.StatusValue == "PAID"),
+            "overdue" => query.Where(IsOverdue),
             _ => query
         };
         query = _kpiFilter switch
         {
             "outstanding" => query.Where(i => i.BalanceAmount > 0),
-            "overdue" => query.Where(i => i.StatusCode == 3),
-            "paid" => query.Where(i => i.StatusCode == 2 || i.BalanceAmount <= 0),
+            "overdue" => query.Where(IsOverdue),
+            "paid" => query.Where(i => i.StatusValue == "PAID"),
             "billed" => query.Where(i => i.TotalAmount > 0),
             "pastdue" => query.Where(IsPastDue30),
             _ => query
@@ -413,8 +419,22 @@
     private void SelectInvoice(InvoiceDto item) => _selected = item;
     private void ClearSelection() => _selected = null;
     private bool IsSelected(InvoiceDto item) => _selected?.InvoiceId == item.InvoiceId;
-    private void OpenIssueDialog() => _showIssueDialog = true;
-    private void CloseIssueDialog() => _showIssueDialog = false;
+    private bool _voidInvoice;
+    private bool _transitionBusy;
+    private void OpenIssueDialog()
+    {
+        if (_selected is null) { ShowToast("Select a persisted draft invoice to issue. New obligations must originate from the billing workflow.", "warning"); return; }
+        _voidInvoice = false; _showIssueDialog = true;
+    }
+    private async Task ExecuteInvoiceTransitionAsync()
+    {
+        if (_selected is null || _transitionBusy) return;
+        _transitionBusy = true;
+        try { await Api.TransitionInvoiceAsync(_selected.InvoiceId, TenantId, _voidInvoice); _showIssueDialog = false; await LoadAsync(); ShowToast(_voidInvoice ? "Invoice voided." : "Invoice issued.", "success"); }
+        catch (Exception ex) { ShowToast($"Invoice action failed: {ex.Message}", "danger"); }
+        finally { _transitionBusy = false; }
+    }
+    private void CloseIssueDialog() { if (!_transitionBusy) _showIssueDialog = false; }
     private void HideToast() => _toastVisible = false;
 
     private async Task ExportAsync()
@@ -457,10 +477,11 @@
         _selected = _items.FirstOrDefault(i => i.InvoiceId == _selected.InvoiceId);
     }
 
-    private static bool IsPastDue30(InvoiceDto invoice) => invoice.StatusCode == 3 && invoice.BalanceAmount > 0 && invoice.CreatedDateUtc < DateTime.UtcNow.AddDays(-30);
-    private static string InvoiceStatusLabel(int code) => code switch { 1 => "Draft", 2 => "Paid", 3 => "Overdue", 4 => "Void", _ => "Open" };
+    private bool IsOverdue(InvoiceDto invoice) => invoice.StatusValue == "OVERDUE" || (invoice.BalanceAmount > 0 && invoice.StatusValue is not ("DRAFT" or "VOID") && invoice.DueDate < DateOnly.FromDateTime(DateTime.UtcNow.InZone(Temporal.Zone).DateTime));
+    private bool IsPastDue30(InvoiceDto invoice) => IsOverdue(invoice) && invoice.DueDate < DateOnly.FromDateTime(DateTime.UtcNow.InZone(Temporal.Zone).DateTime).AddDays(-30);
+    private string InvoiceStatusLabel(int code) => _items.FirstOrDefault(x => x.StatusCode == code)?.StatusName ?? "Unknown";
     private static string StatusCss(int code) => $"inv-st-{code}";
-    private static string StatusIconClass(int code) => code switch { 2 => "inv-di-green", 3 => "inv-di-red", 4 => "inv-di-gray", _ => "inv-di-blue" };
+    private string StatusIconClass(int code) => _items.FirstOrDefault(x => x.StatusCode == code)?.StatusValue switch { "PAID" => "inv-di-green", "OVERDUE" => "inv-di-red", "VOID" => "inv-di-gray", _ => "inv-di-blue" };
     private static string Fmt(decimal v) => v.ToString("C0");
     private static string Csv(string value)
     {

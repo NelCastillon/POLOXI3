@@ -11,4 +11,8 @@ public sealed class JournalEntryDto
     public decimal TotalCredit { get; set; }
     public string StatusCode { get; set; } = string.Empty;
     public DateTime CreatedDateUtc { get; set; }
+    public bool CanEdit { get; set; }
+    public bool CanPost { get; set; }
+    public bool CanReverse { get; set; }
+    public Guid? SourceEventId { get; set; }
 }

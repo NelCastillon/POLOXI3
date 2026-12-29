@@ -225,6 +225,9 @@ SET @PolicyTermId = NEWID();
 SET @LineOfBusiness = COALESCE(@LineOfBusiness, N'Package');
 SET @NamedInsured = COALESCE(@NamedInsured, N'Named Insured');
 
+IF (SELECT COUNT(1) FROM Renewal.RetentionCase WITH (UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND RenewalSubmissionId=@SubmissionId AND IsDeleted=0)>1
+    THROW 52109, 'A renewal submission cannot complete multiple active renewal cases.', 1;
+
 SELECT @RenewalRetentionCaseId = rc.RetentionCaseId,
        @SourcePolicyId = rc.PolicyId,
        @SourcePolicyTermId = rc.SourcePolicyTermId,
@@ -234,6 +237,18 @@ LEFT JOIN Submissions.BoundPolicy sourcePolicy ON sourcePolicy.PolicyId = rc.Pol
 WHERE rc.TenantId = @TenantId
   AND rc.RenewalSubmissionId = @SubmissionId
   AND rc.IsDeleted = 0;
+
+IF @RenewalRetentionCaseId IS NOT NULL AND NOT EXISTS
+(
+    SELECT 1 FROM Renewal.RetentionCase rc
+    WHERE rc.RetentionCaseId=@RenewalRetentionCaseId AND rc.TenantId=@TenantId AND rc.IsDeleted=0
+      AND rc.AccountId=@AccountId AND @EffectiveDate>=rc.ExpirationDate
+      AND rc.ResultPolicyTermId IS NULL
+      AND (rc.SourcePolicyTermId IS NULL OR EXISTS (SELECT 1 FROM Policy.PolicyTerm sourceTerm WHERE sourceTerm.PolicyTermId=rc.SourcePolicyTermId AND sourceTerm.PolicyId=rc.PolicyId AND sourceTerm.TenantId=rc.TenantId AND sourceTerm.IsDeleted=0))
+)
+    THROW 52110, 'Renewal completion requires a matching account, source term and next effective date and must not already be completed.', 1;
+IF @RenewalRetentionCaseId IS NOT NULL AND @SourcePolicyId IS NOT NULL AND @SourceCarrierId IS NULL
+    THROW 52111, 'Renewal source policy is missing or inactive.', 1;
 
 IF @RenewalRetentionCaseId IS NOT NULL AND @SourcePolicyId IS NOT NULL AND @SourceCarrierId = @CarrierId
 BEGIN

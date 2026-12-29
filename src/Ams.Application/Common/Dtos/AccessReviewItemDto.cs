@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class AccessReviewItemDto
@@ -15,6 +18,8 @@ public sealed class AccessReviewItemDto
     public string? ReviewerNotes      { get; set; }
     public Guid?   ReviewedByUserId   { get; set; }
     public string? ReviewedByFullName { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ReviewedDateUtc  { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime  CreatedDateUtc   { get; set; }
 }

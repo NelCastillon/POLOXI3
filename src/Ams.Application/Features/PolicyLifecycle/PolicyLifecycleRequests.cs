@@ -11,6 +11,7 @@ public sealed class CreatePolicyLifecycleTransactionRequest
     public Guid PolicyId { get; set; }
 
     public Guid? PolicyTermId { get; set; }
+    public Guid? CancellationId { get; set; }
     public Guid? ParentPolicyTransactionId { get; set; }
     public Guid? SupersedesPolicyTransactionId { get; set; }
 
@@ -123,6 +124,28 @@ public sealed class PolicyLifecycleDocumentLinkRequest
 
     [StringLength(1000)]
     public string? StorageUri { get; set; }
+}
+
+public sealed class UpdatePolicyLifecycleEvidenceRequest
+{
+    [Required]
+    public Guid TenantId { get; set; }
+
+    [Required]
+    public Guid PolicyId { get; set; }
+
+    [Required]
+    [StringLength(160)]
+    public string CarrierTransactionNumber { get; set; } = string.Empty;
+
+    [Required]
+    public Guid DocumentId { get; set; }
+
+    [Required]
+    [StringLength(80)]
+    public string DocumentRoleCode { get; set; } = string.Empty;
+
+    public Guid? ModifiedByUserId { get; set; }
 }
 
 public sealed class TransitionPolicyLifecycleTransactionRequest

@@ -48,6 +48,10 @@ WHERE  t.TenantId = @TenantId AND t.IsDeleted = 0;";
     public async Task UpdateAsync(Guid tenantId, UpdateAgencyProfileRequest request, CancellationToken cancellationToken = default)
     {
         const string upsertSql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS(SELECT 1 FROM Agency.Profile WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IsDeleted=0)
+    THROW 50001, 'Agency profile is missing. Complete agency onboarding before editing the profile.', 1;
 UPDATE Core.Tenant
 SET    TenantName      = @AgencyName,
        Locale          = @Locale,
@@ -57,37 +61,27 @@ WHERE  TenantId = @TenantId AND IsDeleted = 0;
 
 MERGE Agency.Profile AS target
 USING (SELECT @TenantId AS TenantId) AS src ON target.TenantId = src.TenantId
-WHEN MATCHED THEN
+WHEN MATCHED AND target.IsDeleted=0 THEN
     UPDATE SET
         LegalName       = @AgencyName,
         DBA             = @DbaName,
         LegalEntityType = @EntityType,
         FederalTaxId    = @Fein,
         LicenseNumber   = @LicenseNumber,
-        ContactFirstName = COALESCE(NULLIF(ContactFirstName, ''), 'Agency'),
-        ContactLastName  = COALESCE(NULLIF(ContactLastName, ''), 'Contact'),
         ContactPhone    = @Phone,
-        ContactEmail    = COALESCE(NULLIF(@Email, ''), ContactEmail, 'agency@example.com'),
+        ContactEmail    = @Email,
         WebsiteUrl      = @Website,
-        StreetAddress   = COALESCE(NULLIF(@AddressLine1, ''), StreetAddress, 'N/A'),
-        City            = COALESCE(NULLIF(@City, ''), City, 'N/A'),
-        State           = COALESCE(NULLIF(@StateProvince, ''), State, 'N/A'),
-        ZipCode         = COALESCE(NULLIF(@PostalCode, ''), ZipCode, 'N/A'),
-        Country         = COALESCE(NULLIF(@CountryCode, ''), Country, 'United States'),
+        StreetAddress   = @AddressLine1,
+        City            = @City,
+        State           = @StateProvince,
+        ZipCode         = @PostalCode,
+        Country         = @CountryCode,
         EoCarrier       = @EoCarrier,
         EoPolicyNumber  = @EoPolicyNumber,
         EoCoverageAmount = @EoCoverageLimit,
         EoExpiryDate    = @EoExpiryDate,
-        ModifiedDateUtc = GETUTCDATE()
-WHEN NOT MATCHED THEN
-    INSERT (TenantId, LegalName, DBA, LegalEntityType, FederalTaxId, LicenseNumber,
-            ContactFirstName, ContactLastName, ContactEmail, ContactPhone,
-            StreetAddress, City, State, ZipCode, Country, WebsiteUrl,
-            EoCarrier, EoPolicyNumber, EoCoverageAmount, EoExpiryDate, CreatedDateUtc)
-    VALUES (@TenantId, @AgencyName, @DbaName, @EntityType, @Fein, @LicenseNumber,
-            'Agency', 'Contact', COALESCE(NULLIF(@Email, ''), 'agency@example.com'), COALESCE(NULLIF(@Phone, ''), 'N/A'),
-            COALESCE(NULLIF(@AddressLine1, ''), 'N/A'), COALESCE(NULLIF(@City, ''), 'N/A'), COALESCE(NULLIF(@StateProvince, ''), 'N/A'), COALESCE(NULLIF(@PostalCode, ''), 'N/A'), COALESCE(NULLIF(@CountryCode, ''), 'United States'), @Website,
-            @EoCarrier, @EoPolicyNumber, @EoCoverageLimit, @EoExpiryDate, GETUTCDATE());";
+        ModifiedDateUtc = GETUTCDATE();
+COMMIT TRANSACTION;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(upsertSql, new
         {

@@ -359,8 +359,8 @@ public sealed class SubmissionService : ISubmissionService
     public Task<PagedResult<PolicyRegisterDto>> SearchPoliciesAsync(Guid tenantId, string? searchTerm, string? status, string? lineOfBusiness, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
         => _repository.SearchPoliciesAsync(tenantId, searchTerm, status, lineOfBusiness, pageNumber, pageSize, cancellationToken);
 
-    public Task<PolicyRegisterDto?> GetPolicyByIdAsync(Guid policyId, CancellationToken cancellationToken = default)
-        => _repository.GetPolicyByIdAsync(policyId, cancellationToken);
+    public Task<PolicyRegisterDto?> GetPolicyByIdAsync(Guid tenantId, Guid policyId, CancellationToken cancellationToken = default)
+        => _repository.GetPolicyByIdAsync(tenantId, policyId, cancellationToken);
 
     public async Task<Guid> CreatePolicyRegisterAsync(UpsertPolicyRegisterRequest request, CancellationToken cancellationToken = default)
     {

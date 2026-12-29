@@ -344,6 +344,7 @@
                         <span><i class="bi bi-router" aria-hidden="true"></i> @ProcessorSummary(_selected.PaymentId)</span>
                     </div>
                     <div class="pay-detail-actions">
+                        <button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="ReconcileSelectedProviderOperationAsync"><i class="bi bi-arrow-repeat"></i> Check Provider Outcome</button>
                         <button type="button" class="um-btn um-btn-primary" @onclick="CreateCheckoutForSelectedAsync" disabled="@(!_credentials.Any(x => x.IsActive) || _busy)"><i class="bi bi-credit-card-2-front" aria-hidden="true"></i> Checkout</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick='() => OpenProcessorConfirm("Refund")' disabled="@(_busy || !_credentials.Any(x => x.IsActive))"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> Refund</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick='() => OpenProcessorConfirm("Void")' disabled="@(_busy || !_credentials.Any(x => x.IsActive))"><i class="bi bi-slash-circle" aria-hidden="true"></i> Void</button>
@@ -358,6 +359,8 @@
 </div>
 
 @code {
+    [SupplyParameterFromQuery(Name = "id")] public Guid? LinkedPaymentId { get; set; }
+    [SupplyParameterFromQuery(Name = "searchTerm")] public string? LinkedSearchTerm { get; set; }
     Guid TenantId { get; set; }
     Guid TenantAdminUserId { get; set; }
     Guid DevTenantId { get; set; }
@@ -442,8 +445,9 @@
                 .OrderBy(a => a.Name)
                 .ToList() ?? [];
 
-            var result = await Api.SearchPaymentsAsync(_tenantId, null);
+            var result = await Api.SearchPaymentsAsync(_tenantId, LinkedSearchTerm);
             _items = result?.Items?.ToList() ?? [];
+            _selected = _items.FirstOrDefault(x => x.PaymentId == LinkedPaymentId) ?? _selected;
             var credentials = await Api.SearchPaymentGatewayCredentialsAsync(_tenantId, pageSize: 100);
             _credentials = credentials?.Items.Where(x => x.IsActive).ToList() ?? [];
             var operations = await Api.SearchPaymentProcessorOperationsAsync(_tenantId, pageSize: 250);
@@ -469,6 +473,7 @@
     private void ApplyFilters(bool resetPage = false)
     {
         IEnumerable<PaymentDto> query = _items;
+        if (LinkedPaymentId.HasValue) query = query.Where(x => x.PaymentId == LinkedPaymentId);
         if (!string.IsNullOrWhiteSpace(_search))
         {
             var search = _search.Trim();
@@ -620,6 +625,17 @@
         return Task.CompletedTask;
     }
 
+    private async Task ReconcileSelectedProviderOperationAsync()
+    {
+        if (_selected is null || _busy) return;
+        var operation = _operations.Where(x => x.PaymentId == _selected.PaymentId && x.OperationType is "Refund" or "Void").OrderByDescending(x => x.CreatedDateUtc).FirstOrDefault();
+        if (operation is null) { ShowToast("No provider refund or void operation is linked to this payment.", "warning"); return; }
+        _busy = true;
+        try { await Api.ReconcilePaymentOperationAsync(operation.PaymentProcessorOperationId, _tenantId); await LoadAsync(); ShowToast("Provider outcome checked. Local allocations and GL require their own reconciled correction workflow.", "success"); }
+        catch (Exception ex) { ShowToast($"Provider reconciliation failed: {ex.Message}", "danger"); }
+        finally { _busy = false; }
+    }
+
     private async Task CreateCheckoutForSelectedAsync()
     {
         if (_selected is null) return;
@@ -674,7 +690,7 @@
         {
             var operation = await Api.RefundPaymentAsync(new RefundPaymentRequest { TenantId = _tenantId, PaymentId = _selected.PaymentId, PaymentGatewayCredentialId = credential.PaymentGatewayCredentialId, Amount = _selected.Amount, Reason = "Refund initiated from billing payments", CreatedByUserId = _tenantAdminUserId });
             if (operation is not null) _operations.Insert(0, operation);
-            ShowToast("Refund submitted to processor.", "success");
+            ShowToast($"Refund outcome: {operation?.StatusCode ?? "Unknown"}. {operation?.FailureMessage}", operation?.StatusCode == "Refunded" ? "success" : "warning");
         }
         catch (Exception ex)
         {
@@ -700,7 +716,7 @@
         {
             var operation = await Api.VoidPaymentAsync(new VoidPaymentRequest { TenantId = _tenantId, PaymentId = _selected.PaymentId, PaymentGatewayCredentialId = credential.PaymentGatewayCredentialId, Reason = "Void initiated from billing payments", CreatedByUserId = _tenantAdminUserId });
             if (operation is not null) _operations.Insert(0, operation);
-            ShowToast("Void submitted to processor.", "success");
+            ShowToast($"Void outcome: {operation?.StatusCode ?? "Unknown"}. {operation?.FailureMessage}", operation?.StatusCode == "Voided" ? "success" : "warning");
         }
         catch (Exception ex)
         {

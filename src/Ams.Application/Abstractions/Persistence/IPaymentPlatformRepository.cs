@@ -17,6 +17,7 @@ public interface IPaymentPlatformRepository
     Task<PaymentMethodTokenDto?> GetPaymentMethodTokenByIdAsync(Guid paymentMethodTokenId, CancellationToken cancellationToken = default);
 
     Task<Guid> CreateOperationAsync(PaymentProcessorOperationDto operation, CancellationToken cancellationToken = default);
+    Task<PaymentProcessorOperationDto> ReserveReversalAsync(Guid tenantId, Guid paymentId, Guid credentialId, decimal? amount, bool isVoid, string requestPayload, CancellationToken cancellationToken = default);
     Task UpdateOperationAsync(PaymentProcessorOperationDto operation, CancellationToken cancellationToken = default);
     Task<PaymentProcessorOperationDto?> GetOperationByIdAsync(Guid operationId, CancellationToken cancellationToken = default);
     Task<PagedResult<PaymentProcessorOperationDto>> SearchOperationsAsync(Guid tenantId, string? providerCode, string? statusCode, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default);

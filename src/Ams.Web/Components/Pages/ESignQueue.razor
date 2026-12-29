@@ -133,9 +133,9 @@
             <div class="eq-drawer-meta">
                 @DrawerField("Priority", _drawerRow.Priority)
                 @DrawerField("Status", _drawerRow.Status)
-                @DrawerField("Sent", _drawerRow.SentDate.ToLocalTime().ToString("MM/dd/yyyy h:mm tt"))
-                @DrawerField("Due", _drawerRow.DueDate.ToLocalTime().ToString("MM/dd/yyyy"))
-                @DrawerField("Completed", _drawerRow.CompletedDate?.ToLocalTime().ToString("MM/dd/yyyy h:mm tt") ?? "-")
+                @DrawerField("Sent", Temporal.Format(_drawerRow.SentDate))
+                @DrawerField("Due", Temporal.Format(_drawerRow.DueDate, "MM/dd/yyyy"))
+                @DrawerField("Completed", _drawerRow.CompletedDate.HasValue ? Temporal.Format(_drawerRow.CompletedDate.Value) : "-")
                 @DrawerField("Policy", string.IsNullOrWhiteSpace(_drawerRow.PolicyNumber) ? "-" : _drawerRow.PolicyNumber!)
             </div>
             <section class="eq-drawer-section">
@@ -297,9 +297,9 @@
                                 <td>@PriorityChip(row.Priority)</td>
                                 <td>@StatusChip(row)</td>
                                 <td>@WorkflowCell(row)</td>
-                                <td>@row.SentDate.ToLocalTime().ToString("MM/dd/yyyy")</td>
-                                <td class="@(row.IsOverdue ? "eq-date-risk" : null)">@row.DueDate.ToLocalTime().ToString("MM/dd/yyyy")</td>
-                                <td>@(row.CompletedDate?.ToLocalTime().ToString("MM/dd/yyyy") ?? "-")</td>
+                                <td>@Temporal.Format(row.SentDate, "MM/dd/yyyy")</td>
+                                <td class="@(row.IsOverdue ? "eq-date-risk" : null)">@Temporal.Format(row.DueDate, "MM/dd/yyyy")</td>
+                                <td>@(row.CompletedDate.HasValue ? Temporal.Format(row.CompletedDate.Value, "MM/dd/yyyy") : "-")</td>
                                 <td class="eq-actions-col">@CtxBtn(row)</td>
                             </tr>
                         }
@@ -469,8 +469,8 @@
             || Contains(row.Priority, s)
             || Contains(row.Status, s)
             || Contains(WorkflowStage(row), s)
-            || Contains(row.SentDate.ToLocalTime().ToString("MM/dd/yyyy"), s)
-            || Contains(row.DueDate.ToLocalTime().ToString("MM/dd/yyyy"), s);
+            || Contains(Temporal.Format(row.SentDate, "MM/dd/yyyy"), s)
+            || Contains(Temporal.Format(row.DueDate, "MM/dd/yyyy"), s);
     }
 
     private static bool Contains(string? value, string search) => value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
@@ -629,7 +629,7 @@
         csv.AppendLine("Document,Policy,Signer,Email,Priority,Status,Sent,Due,Completed,Message,Void Reason");
         foreach (var row in FilteredItems)
         {
-            csv.AppendLine(string.Join(',', Csv(row.Document), Csv(row.PolicyNumber), Csv(row.SignerName), Csv(row.SignerEmail), Csv(row.Priority), Csv(row.Status), Csv(row.SentDate.ToLocalTime().ToString("MM/dd/yyyy")), Csv(row.DueDate.ToLocalTime().ToString("MM/dd/yyyy")), Csv(row.CompletedDate?.ToLocalTime().ToString("MM/dd/yyyy")), Csv(row.Message), Csv(row.VoidReason)));
+            csv.AppendLine(string.Join(',', Csv(row.Document), Csv(row.PolicyNumber), Csv(row.SignerName), Csv(row.SignerEmail), Csv(row.Priority), Csv(row.Status), Csv(Temporal.Format(row.SentDate, "MM/dd/yyyy")), Csv(Temporal.Format(row.DueDate, "MM/dd/yyyy")), Csv(row.CompletedDate.HasValue ? Temporal.Format(row.CompletedDate.Value, "MM/dd/yyyy") : null), Csv(row.Message), Csv(row.VoidReason)));
         }
         Nav.NavigateTo("data:text/csv;charset=utf-8," + Uri.EscapeDataString(csv.ToString()), forceLoad: true);
         ShowToast("E-signature export generated.");
@@ -717,18 +717,18 @@
         _ => "bi-send-fill"
     };
 
-    private static string LifecycleLabel(ESignRow row) => row.Status switch
+    private string LifecycleLabel(ESignRow row) => row.Status switch
     {
-        "Signed" => row.CompletedDate.HasValue ? $"Completed {row.CompletedDate.Value.ToLocalTime():MM/dd/yyyy}" : "Completed",
+        "Signed" => row.CompletedDate.HasValue ? $"Completed {Temporal.Format(row.CompletedDate.Value, "MM/dd/yyyy")}" : "Completed",
         "Voided" => "Voided and unavailable to signer",
         "Viewed" => "Signer has opened the request",
-        _ when row.IsOverdue => $"Overdue since {row.DueDate.ToLocalTime():MM/dd/yyyy}",
-        _ => $"Due {row.DueDate.ToLocalTime():MM/dd/yyyy}"
+        _ when row.IsOverdue => $"Overdue since {Temporal.Format(row.DueDate, "MM/dd/yyyy")}",
+        _ => $"Due {Temporal.Format(row.DueDate, "MM/dd/yyyy")}"
     };
 
     private static string AgeLabel(DateTime value)
     {
-        var span = DateTime.UtcNow - value.ToUniversalTime();
+        var span = DateTime.UtcNow - EnterpriseTime.FromStoredUtc(value);
         if (span.TotalHours < 24) return "Sent today";
         return $"Sent {(int)Math.Max(1, span.TotalDays)}d ago";
     }

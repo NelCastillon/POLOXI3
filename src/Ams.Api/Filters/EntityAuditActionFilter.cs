@@ -20,6 +20,8 @@ public sealed class EntityAuditActionFilter : IAsyncActionFilter
         "UserAuditTrail",
         "Auth",
         "TenantOnboarding",
+        "TenantProvisioning",
+        "UserManagement",
         "HealthCheck"
     };
 

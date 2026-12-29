@@ -4,23 +4,27 @@
 @inject CurrentUserContext CurrentUser
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
+@inject IJSRuntime JS
+@using Ams.Application.Features.Iam
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.JSInterop
 
-<PageTitle>Users ? IAM</PageTitle>
+<PageTitle>User Management | IAM</PageTitle>
 
 <AppPageHeader Title="Users"
-               Subtitle="Master user registry ? manage accounts, access and security"
+               Subtitle="Manage user identity, access and security from one governed registry"
                Icon="bi-people">
     <Actions>
-        <button class="um-btn um-btn-ghost" @onclick="LoadAsync" title="Refresh">
+        <button class="um-btn um-btn-ghost" @onclick="LoadAsync" title="Refresh" disabled="@(_loading || _confirming)">
             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh
         </button>
-        <button class="um-btn um-btn-ghost" @onclick="ExportAsync">
+        <button class="um-btn um-btn-ghost" @onclick="ExportAsync" disabled="@(_loading || _confirming)">
             <i class="bi bi-download" aria-hidden="true"></i> Export
         </button>
-        <button class="um-btn um-btn-primary" @onclick="OpenCreate">
+        <button class="um-btn um-btn-primary" @onclick="OpenCreate" disabled="@(_loading || _confirming)">
             <i class="bi bi-person-plus" aria-hidden="true"></i> New User
         </button>
-        <button class="um-btn um-btn-secondary" @onclick="OpenInvite">
+        <button class="um-btn um-btn-ghost" @onclick="OpenInvite" disabled="@(_loading || _confirming)">
             <i class="bi bi-envelope-plus" aria-hidden="true"></i> Invite
         </button>
     </Actions>
@@ -28,7 +32,7 @@
 
 <!-- KPI strip -->
 <div class="ul-kpi-strip">
-    <div class="@KpiClass1" @onclick="() => SetKpiFilter(1)" role="button" tabindex="0" aria-label="Filter: Total Users">
+    <button type="button" class="@KpiClass1" @onclick="() => SetKpiFilter(1)" aria-pressed="@(_kpiActive == 1)" title="Show all users and reset filters" aria-label="Filter: Total Users">
         <span class="ul-kpi-icon ul-kpi-icon--total"><i class="bi bi-people-fill" aria-hidden="true"></i></span>
         <div>
             <div class="ul-kpi-value">@_totalCount</div>
@@ -38,8 +42,8 @@
         {
             <span class="ul-kpi-active-dot" aria-hidden="true"></span>
         }
-    </div>
-    <div class="@KpiClass2" @onclick="() => SetKpiFilter(2)" role="button" tabindex="0" aria-label="Filter: Active">
+    </button>
+    <button type="button" class="@KpiClass2" @onclick="() => SetKpiFilter(2)" aria-pressed="@(_kpiActive == 2)" title="Filter active users within the current search" aria-label="Filter: Active">
         <span class="ul-kpi-icon ul-kpi-icon--active"><i class="bi bi-person-check-fill" aria-hidden="true"></i></span>
         <div>
             <div class="ul-kpi-value">@_activeCount</div>
@@ -49,8 +53,8 @@
         {
             <span class="ul-kpi-active-dot" aria-hidden="true"></span>
         }
-    </div>
-    <div class="@KpiClass3" @onclick="() => SetKpiFilter(3)" role="button" tabindex="0" aria-label="Filter: Locked Out">
+    </button>
+    <button type="button" class="@KpiClass3" @onclick="() => SetKpiFilter(3)" aria-pressed="@(_kpiActive == 3)" title="Filter locked accounts within the current search" aria-label="Filter: Locked Out">
         <span class="ul-kpi-icon ul-kpi-icon--locked"><i class="bi bi-lock-fill" aria-hidden="true"></i></span>
         <div>
             <div class="ul-kpi-value">@_lockedCount</div>
@@ -60,8 +64,8 @@
         {
             <span class="ul-kpi-active-dot" aria-hidden="true"></span>
         }
-    </div>
-    <div class="@KpiClass4" @onclick="() => SetKpiFilter(4)" role="button" tabindex="0" aria-label="Filter: MFA Enabled">
+    </button>
+    <button type="button" class="@KpiClass4" @onclick="() => SetKpiFilter(4)" aria-pressed="@(_kpiActive == 4)" title="Filter MFA-enabled users within the current search" aria-label="Filter: MFA Enabled">
         <span class="ul-kpi-icon ul-kpi-icon--mfa"><i class="bi bi-shield-check" aria-hidden="true"></i></span>
         <div>
             <div class="ul-kpi-value">@_mfaCount</div>
@@ -71,7 +75,7 @@
         {
             <span class="ul-kpi-active-dot" aria-hidden="true"></span>
         }
-    </div>
+    </button>
 </div>
 
 <!-- Filter toolbar -->
@@ -89,8 +93,8 @@
             
         </AppSelect>
 
-        <AppSelect TValue="string" TItem="RoleDto"
-                        DataSource="_roles"
+        <AppSelect TValue="string" TItem="LabelValue"
+                        DataSource="RoleOptions"
                         Placeholder="All Roles"
                         ShowClearButton="true"
                         Width="160px"
@@ -109,8 +113,8 @@
             
         </AppSelect>
 
-        <AppSelect TValue="string" TItem="BranchDto"
-                        DataSource="_branches"
+        <AppSelect TValue="string" TItem="LabelValue"
+                        DataSource="BranchOptions"
                         Placeholder="All Branches"
                         ShowClearButton="true"
                         Width="160px"
@@ -223,8 +227,20 @@
         }
     </Actions>
 </AppFilterPanel>
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
 
 <!-- Grid -->
+<div class="ul-grid-toolbar">
+    <label for="users-sort">Sort users</label>
+    <select id="users-sort" class="form-select" value="@_sortField" @onchange="ChangeSort">
+        <option value="UserName">Username</option><option value="FullName">User</option><option value="StatusCode">Status</option><option value="CreatedDateUtc">Created date</option>
+    </select>
+    <button type="button" class="um-btn um-btn-ghost" @onclick="ToggleSort">@(_sortDescending ? "Descending" : "Ascending")</button>
+    <span>@_users.Count matching users</span>
+</div>
 <div class="um-grid-card app-datagrid">
     @if (_loading)
     {
@@ -235,9 +251,9 @@
     }
     <AppGrid @ref="_grid"
             TValue="UserDto"
-            DataSource="@_users"
-            AllowPaging="true"
-            AllowSorting="true"
+            DataSource="@PagedUsers"
+            AllowPaging="false"
+            AllowSorting="false"
             EnableHover="true"
             RowHeight="52">
         
@@ -246,7 +262,12 @@
                     RowSelected="OnRowSelected"
                     RowDeselected="OnRowDeselected" />
         <GridColumns>
-            <GridColumn Type="ColumnType.CheckBox" Width="48" />
+            <GridColumn HeaderText="Select" Width="64">
+                <Template>
+                    @{ var user = (UserDto)context; }
+                    <input type="checkbox" checked="@_selected.Any(u => u.UserId == user.UserId)" aria-label="@($"Select {user.FullName}")" @onclick:stopPropagation="true" @onchange="args => ToggleSelection(user, args.Value is true)" />
+                </Template>
+            </GridColumn>
 
             <GridColumn Field="@nameof(UserDto.UserName)"
                         HeaderText="Username"
@@ -348,8 +369,8 @@
                         Format="d"
                         Width="120" />
 
-            <GridColumn HeaderText=""
-                        Width="110"
+            <GridColumn HeaderText="Actions"
+                        Width="240"
                         AllowSorting="false"
                         AllowFiltering="false">
                 <Template>
@@ -359,11 +380,13 @@
                     <div class="um-row-actions">
                         <button class="um-btn um-btn-xs um-btn-ghost"
                                 @onclick="() => OpenEdit(u)"
+                                @onclick:stopPropagation="true"
                                 title="Edit">
                             <i class="bi bi-pencil" aria-hidden="true"></i>
                         </button>
                         <button class="um-btn um-btn-xs um-btn-ghost"
                                 @onclick="() => ViewUser(u)"
+                                @onclick:stopPropagation="true"
                                         title="View">
                             <i class="bi bi-eye" aria-hidden="true"></i>
                         </button>
@@ -371,6 +394,7 @@
                         {
                             <button class="um-btn um-btn-xs um-btn-ghost"
                                     @onclick="() => OpenDisable(u)"
+                                    @onclick:stopPropagation="true"
                                     title="Disable">
                                 <i class="bi bi-person-dash" aria-hidden="true"></i>
                             </button>
@@ -379,6 +403,7 @@
                         {
                             <button class="um-btn um-btn-xs um-btn-ghost"
                                     @onclick="() => OpenEnable(u)"
+                                    @onclick:stopPropagation="true"
                                     title="Enable">
                                 <i class="bi bi-person-check" aria-hidden="true"></i>
                             </button>
@@ -387,17 +412,20 @@
                         {
                             <button class="um-btn um-btn-xs um-btn-ghost"
                                     @onclick="() => OpenUnlock(u)"
+                                    @onclick:stopPropagation="true"
                                     title="Unlock">
                                 <i class="bi bi-unlock" aria-hidden="true"></i>
                             </button>
                         }
                         <button class="um-btn um-btn-xs um-btn-ghost"
                                 @onclick="() => OpenBranchAssign(u)"
+                                @onclick:stopPropagation="true"
                                 title="Assign branch">
                             <i class="bi bi-building" aria-hidden="true"></i>
                         </button>
                         <button class="um-btn um-btn-xs um-btn-ghost"
                                 @onclick="() => OpenRoleAssign(u)"
+                                @onclick:stopPropagation="true"
                                 title="Assign role">
                             <i class="bi bi-person-badge" aria-hidden="true"></i>
                         </button>
@@ -407,14 +435,29 @@
         </GridColumns>
     </AppGrid>
 </div>
+<nav class="ul-grid-toolbar" aria-label="User pages">
+    <button type="button" class="um-btn um-btn-ghost" disabled="@(_pageNumber <= 1 || _loading)" @onclick="() => _pageNumber--">Previous</button>
+    <span>Page @_pageNumber of @PageCount</span>
+    <button type="button" class="um-btn um-btn-ghost" disabled="@(_pageNumber >= PageCount || _loading)" @onclick="() => _pageNumber++">Next</button>
+</nav>
 
-<!-- Create / Edit drawer -->
+<details class="ul-invitations">
+    <summary><i class="bi bi-envelope-paper" aria-hidden="true"></i> User invitations <span>@_invitations.Count</span></summary>
+    @foreach (var invitation in _invitations)
+    {
+        <article><div><strong>@invitation.Email</strong><small>@invitation.RoleName</small></div><span>@(invitation.AcceptedDateUtc.HasValue ? "Accepted" : invitation.RevokedDateUtc.HasValue ? "Revoked" : invitation.ExpiresDateUtc <= DateTime.UtcNow ? "Expired" : "Awaiting acceptance")</span><small>Delivery: @(invitation.DeliveryStatus ?? "Queued") · Expires UTC: @invitation.ExpiresDateUtc.ToString("dd MMM yyyy HH:mm")</small></article>
+    }
+    @if (_invitations.Count == 0) { <p>No user invitations have been issued.</p> }
+</details>
+
+<CascadingValue Value="_feedback" IsFixed="true">
+<!-- Create / Edit popup -->
 <UserEditDrawer @bind-Visible="_showDrawer"
                 UserId="_editUserId"
                 OnSaved="HandleUserSavedAsync" />
 
 <!-- Disable confirmation -->
-<AppConfirmActionDialog @bind-Visible="_showDisable"
+<UserManagementConfirm @bind-Visible="_showDisable"
                         Title="Disable User"
                         Message="@($"Disable {_actionTarget?.FullName}?")"
                         Detail="The user will no longer be able to sign in. You can re-enable them at any time."
@@ -424,7 +467,7 @@
                         OnConfirm="ExecuteDisableAsync" />
 
 <!-- Enable confirmation -->
-<AppConfirmActionDialog @bind-Visible="_showEnable"
+<UserManagementConfirm @bind-Visible="_showEnable"
                         Title="Enable User"
                         Message="@($"Enable {_actionTarget?.FullName}?")"
                         Detail="The user will regain sign-in access immediately."
@@ -434,7 +477,7 @@
                         OnConfirm="ExecuteEnableAsync" />
 
 <!-- Unlock confirmation -->
-<AppConfirmActionDialog @bind-Visible="_showUnlock"
+<UserManagementConfirm @bind-Visible="_showUnlock"
                         Title="Unlock Account"
                         Message="@($"Unlock account for {_actionTarget?.FullName}?")"
                         Detail="The lockout will be removed and the user can sign in again."
@@ -444,7 +487,7 @@
                         OnConfirm="ExecuteUnlockAsync" />
 
 <!-- Bulk action dialog -->
-<AppConfirmActionDialog @bind-Visible="_showBulk"
+<UserManagementConfirm @bind-Visible="_showBulk"
                         Title="Bulk Action"
                         Message="@($"Apply '{_bulkAction}' to {_selected.Count} selected users?")"
                         Detail="This will be applied to all selected users immediately."
@@ -462,46 +505,47 @@
             </AppSelect>
         </div>
     </Body>
-</AppConfirmActionDialog>
+</UserManagementConfirm>
 
 <!-- -- Invite User dialog ------------------------------------------------ -->
-<AppModal @bind-Visible="_showInvite"
+<UserManagementPopup @bind-Visible="_showInvite"
           Width="480px"
-          IsModal="true"
-          ShowCloseIcon="true">
-    <DialogTemplates>
-        <Header>
-            <span class="ul-dlg-header">
-                <i class="bi bi-envelope-plus" aria-hidden="true"></i> Invite User
-            </span>
-        </Header>
-        <Content>
-            <div class="ul-dlg-body">
-                <div class="ul-dlg-info-banner">
-                    <i class="bi bi-info-circle-fill" aria-hidden="true"></i>
-                    <span>An invitation email will be sent to the specified address. The user must complete registration within 48 hours.</span>
-                </div>
-                <div class="form-row">
-                    <label class="form-label">Email Address <span class="form-required">*</span></label>
-                    <input type="email" class="form-control" @bind="_inviteEmail" placeholder="user@example.com" />
-                </div>
-                <div class="form-row">
-                    <label class="form-label">Initial Role</label>
-                    <AppSelect TValue="string" TItem="RoleDto"
-                                    DataSource="_roles"
-                                    @bind-Value="_inviteRoleCode"
+          IsBusy="_confirming">
+    <Header>
+        <span class="ul-dlg-header">
+            <i class="bi bi-envelope-plus" aria-hidden="true"></i> Invite User
+        </span>
+    </Header>
+    <Content>
+        <EditForm id="user-management-invite" Model="_invite" OnValidSubmit="ExecuteInviteAsync" FormName="user-management-invite">
+        <DataAnnotationsValidator />
+        <div class="ul-dlg-body">
+            <div class="ul-dlg-info-banner">
+                <i class="bi bi-info-circle-fill" aria-hidden="true"></i>
+                <span>An invitation email will be sent to the specified address. The user must complete registration within 48 hours.</span>
+            </div>
+            <div class="form-row">
+                <label class="form-label">Email Address <span class="form-required">*</span></label>
+                <InputText type="email" class="form-control" @bind-Value="_invite.EmailAddress" placeholder="user@example.com" maxlength="254" />
+            </div>
+            <div class="form-row">
+                <label class="form-label">Initial Role</label>
+                <AppSelect TValue="string" TItem="LabelValue"
+                                    DataSource="InviteRoleOptions"
+                                    @bind-Value="_invite.RoleCode"
                                     Placeholder="Select role?"
                                     ShowClearButton="true">
                         
-                    </AppSelect>
-                </div>
+                </AppSelect>
             </div>
-        </Content>
-        <FooterTemplate>
-            <div class="ul-dlg-footer">
-                <button class="um-btn um-btn-ghost" @onclick="() => _showInvite = false" disabled="@_confirming">Cancel</button>
-                <button class="um-btn um-btn-primary" @onclick="ExecuteInviteAsync"
-                        disabled="@(string.IsNullOrWhiteSpace(_inviteEmail) || _confirming)">
+        </div>
+        </EditForm>
+    </Content>
+    <FooterTemplate>
+        <div class="ul-dlg-footer">
+            <button class="um-btn um-btn-ghost" @onclick="() => _showInvite = false" disabled="@_confirming">Cancel</button>
+            <button class="um-btn um-btn-primary" type="submit" form="user-management-invite"
+                        disabled="@(string.IsNullOrWhiteSpace(_invite.EmailAddress) || _confirming)">
                     @if (_confirming)
                     {
                         <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
@@ -512,144 +556,135 @@
                     }
                     Send Invitation
                 </button>
-            </div>
-        </FooterTemplate>
-    </DialogTemplates>
-</AppModal>
+        </div>
+    </FooterTemplate>
+</UserManagementPopup>
 
 <!-- -- Reset MFA dialog -------------------------------------------------- -->
-<AppModal @bind-Visible="_showResetMfaDlg"
+<UserManagementPopup @bind-Visible="_showResetMfaDlg"
           Width="440px"
-          IsModal="true"
-          ShowCloseIcon="true">
-    <DialogTemplates>
-        <Header>
-            <span class="ul-dlg-header">
-                <i class="bi bi-shield-x" aria-hidden="true"></i> Reset MFA
-            </span>
-        </Header>
-        <Content>
-            <div class="ul-dlg-body">
-                <div class="ul-dlg-warning-banner">
-                    <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
-                    <div>
-                        <strong>Confirm MFA reset for @(_actionTarget?.FullName ?? "this user")</strong>
-                        <p>All registered authenticator devices will be removed. The user will be required to re-enrol MFA at their next sign-in.</p>
-                    </div>
+          IsBusy="_confirming">
+    <Header>
+        <span class="ul-dlg-header">
+            <i class="bi bi-shield-x" aria-hidden="true"></i> Reset MFA
+        </span>
+    </Header>
+    <Content>
+        <div class="ul-dlg-body">
+            <div class="ul-dlg-warning-banner">
+                <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+                <div>
+                    <strong>Confirm MFA reset for @(_actionTarget?.FullName ?? "this user")</strong>
+                    <p>All registered authenticator devices will be removed. The user will be required to re-enrol MFA at their next sign-in.</p>
                 </div>
             </div>
-        </Content>
-        <FooterTemplate>
-            <div class="ul-dlg-footer">
-                <button class="um-btn um-btn-ghost" @onclick="() => _showResetMfaDlg = false" disabled="@_confirming">Cancel</button>
-                <button class="um-btn um-btn-warning" @onclick="ExecuteResetMfaDialogAsync" disabled="@_confirming">
-                    @if (_confirming)
-                    {
-                        <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
-                    }
-                    else
-                    {
-                        <i class="bi bi-shield-x" aria-hidden="true"></i>
-                    }
-                    Reset MFA
-                </button>
-            </div>
-        </FooterTemplate>
-    </DialogTemplates>
-</AppModal>
-
-<!-- -- Branch Assign dialog ---------------------------------------------- -->
-<AppModal @bind-Visible="_showBranchAssign"
-          Width="440px"
-          IsModal="true"
-          ShowCloseIcon="true">
-    <DialogTemplates>
-        <Header>
-            <span class="ul-dlg-header">
-                <i class="bi bi-building" aria-hidden="true"></i> Assign Branch
-            </span>
-        </Header>
-        <Content>
-            <div class="ul-dlg-body">
-                <p class="ul-dlg-hint">Assign <strong>@(_actionTarget?.FullName ?? "this user")</strong> to a branch.</p>
-                <div class="form-row">
-                    <label class="form-label">Branch <span class="form-required">*</span></label>
-                    <AppSelect TValue="string" TItem="BranchDto"
-                                    DataSource="_branches"
-                                    @bind-Value="_assignBranchCode"
-                                    Placeholder="Select branch?">
-                        
-                    </AppSelect>
-                </div>
-            </div>
-        </Content>
-        <FooterTemplate>
-            <div class="ul-dlg-footer">
-                <button class="um-btn um-btn-ghost" @onclick="() => _showBranchAssign = false" disabled="@_confirming">Cancel</button>
-                <button class="um-btn um-btn-primary" @onclick="ExecuteBranchAssignAsync"
-                        disabled="@(string.IsNullOrEmpty(_assignBranchCode) || _confirming)">
-                    @if (_confirming)
-                    {
-                        <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
-                    }
-                    else
-                    {
-                        <i class="bi bi-check-lg" aria-hidden="true"></i>
-                    }
-                    Assign Branch
-                </button>
-            </div>
-        </FooterTemplate>
-    </DialogTemplates>
-</AppModal>
-
-<!-- -- Team Assign dialog ------------------------------------------------ -->
-<AppModal @bind-Visible="_showTeamAssign"
-          Width="480px"
-          IsModal="true"
-          ShowCloseIcon="true">
-    <DialogTemplates>
-        <Header>
-            <span class="ul-dlg-header">
-                <i class="bi bi-people" aria-hidden="true"></i> Assign Team
-            </span>
-        </Header>
-        <Content>
-            <div class="ul-dlg-body">
-                <p class="ul-dlg-hint">Manage team membership for <strong>@(_actionTarget?.FullName ?? "this user")</strong>.</p>
-                @if (_userTeamChips.Count > 0)
+        </div>
+    </Content>
+    <FooterTemplate>
+        <div class="ul-dlg-footer">
+            <button class="um-btn um-btn-ghost" @onclick="() => _showResetMfaDlg = false" disabled="@_confirming">Cancel</button>
+            <button class="um-btn um-btn-warning" @onclick="ExecuteResetMfaDialogAsync" disabled="@_confirming">
+                @if (_confirming)
                 {
-                    <div class="form-row">
-                        <label class="form-label">Current Teams</label>
-                        <AppChipList>
-                            @foreach (var team in _userTeamChips)
-                            {
-                                <span class="app-chip">@team</span>
-                            }
-                        </AppChipList>
-                    </div>
+                    <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
                 }
                 else
                 {
-                    <p class="ul-dlg-empty-hint">Not currently a member of any team.</p>
+                    <i class="bi bi-shield-x" aria-hidden="true"></i>
                 }
+                Reset MFA
+            </button>
+        </div>
+    </FooterTemplate>
+</UserManagementPopup>
+
+<!-- -- Branch Assign dialog ---------------------------------------------- -->
+<UserManagementPopup @bind-Visible="_showBranchAssign"
+          Width="440px"
+          IsBusy="_confirming">
+    <Header>
+        <span class="ul-dlg-header">
+            <i class="bi bi-building" aria-hidden="true"></i> Assign Branch
+        </span>
+    </Header>
+    <Content>
+        <div class="ul-dlg-body">
+            <p class="ul-dlg-hint">Assign <strong>@(_actionTarget?.FullName ?? "this user")</strong> to a branch.</p>
+            <div class="form-row">
+                <label class="form-label">Branch <span class="form-required">*</span></label>
+                <AppSelect TValue="string" TItem="LabelValue"
+                                    DataSource="BranchOptions"
+                                    @bind-Value="_assignBranchCode"
+                                    Placeholder="Select branch?">
+                        
+                </AppSelect>
+            </div>
+        </div>
+    </Content>
+    <FooterTemplate>
+        <div class="ul-dlg-footer">
+            <button class="um-btn um-btn-ghost" @onclick="() => _showBranchAssign = false" disabled="@_confirming">Cancel</button>
+            <button class="um-btn um-btn-primary" @onclick="ExecuteBranchAssignAsync"
+                    disabled="@(string.IsNullOrEmpty(_assignBranchCode) || _confirming)">
+                @if (_confirming)
+                {
+                    <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
+                }
+                else
+                {
+                    <i class="bi bi-check-lg" aria-hidden="true"></i>
+                }
+                Assign Branch
+            </button>
+        </div>
+    </FooterTemplate>
+</UserManagementPopup>
+
+<!-- -- Team Assign dialog ------------------------------------------------ -->
+<UserManagementPopup @bind-Visible="_showTeamAssign"
+          Width="480px"
+          IsBusy="_confirming">
+    <Header>
+        <span class="ul-dlg-header">
+            <i class="bi bi-people" aria-hidden="true"></i> Assign Team
+        </span>
+    </Header>
+    <Content>
+        <div class="ul-dlg-body">
+            <p class="ul-dlg-hint">Manage team membership for <strong>@(_actionTarget?.FullName ?? "this user")</strong>.</p>
+            @if (_userTeamChips.Count > 0)
+            {
                 <div class="form-row">
-                    <label class="form-label">Add to Team</label>
-                    <AppSelect TValue="string" TItem="LabelValue"
+                    <label class="form-label">Current Teams</label>
+                    <AppChipList>
+                        @foreach (var team in _userTeamChips)
+                        {
+                            <span class="app-chip">@team</span>
+                        }
+                    </AppChipList>
+                </div>
+            }
+            else
+            {
+                <p class="ul-dlg-empty-hint">Not currently a member of any team.</p>
+            }
+            <div class="form-row">
+                <label class="form-label">Add to Team</label>
+                <AppSelect TValue="string" TItem="LabelValue"
                                     DataSource="_teamOptions"
                                     @bind-Value="_assignTeamCode"
                                     Placeholder="Select team?"
                                     ShowClearButton="true">
                         
-                    </AppSelect>
-                </div>
+                </AppSelect>
             </div>
-        </Content>
-        <FooterTemplate>
-            <div class="ul-dlg-footer">
-                <button class="um-btn um-btn-ghost" @onclick="() => _showTeamAssign = false" disabled="@_confirming">Cancel</button>
-                <button class="um-btn um-btn-primary" @onclick="ExecuteTeamAssignAsync"
-                        disabled="@(string.IsNullOrEmpty(_assignTeamCode) || _confirming)">
+        </div>
+    </Content>
+    <FooterTemplate>
+        <div class="ul-dlg-footer">
+            <button class="um-btn um-btn-ghost" @onclick="() => _showTeamAssign = false" disabled="@_confirming">Cancel</button>
+            <button class="um-btn um-btn-primary" @onclick="ExecuteTeamAssignAsync"
+                    disabled="@(string.IsNullOrEmpty(_assignTeamCode) || _confirming)">
                     @if (_confirming)
                     {
                         <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
@@ -660,58 +695,55 @@
                     }
                     Assign Team
                 </button>
-            </div>
-        </FooterTemplate>
-    </DialogTemplates>
-</AppModal>
+        </div>
+    </FooterTemplate>
+</UserManagementPopup>
 
 <!-- -- Role Assign dialog ------------------------------------------------ -->
-<AppModal @bind-Visible="_showRoleAssign"
+<UserManagementPopup @bind-Visible="_showRoleAssign"
           Width="520px"
-          IsModal="true"
-          ShowCloseIcon="true">
-    <DialogTemplates>
-        <Header>
-            <span class="ul-dlg-header">
-                <i class="bi bi-person-badge" aria-hidden="true"></i> Assign Role
-            </span>
-        </Header>
-        <Content>
-            <div class="ul-dlg-body">
-                <p class="ul-dlg-hint">Manage roles for <strong>@(_actionTarget?.FullName ?? "this user")</strong>.</p>
-                <div class="form-row">
-                    <label class="form-label">Assigned Roles</label>
-                    @if (_userRoleChips.Count > 0)
-                    {
-                        <AppChipList CssClass="ul-role-chips">
-                            @foreach (var role in _userRoleChips)
-                            {
-                                <span class="app-chip">@role</span>
-                            }
-                        </AppChipList>
-                    }
-                    else
-                    {
-                        <p class="ul-dlg-empty-hint">No roles currently assigned.</p>
-                    }
-                </div>
-                <div class="form-row">
-                    <label class="form-label">Add Role</label>
-                    <AppSelect TValue="string" TItem="RoleDto"
-                                    DataSource="_roles"
+          IsBusy="_confirming">
+    <Header>
+        <span class="ul-dlg-header">
+            <i class="bi bi-person-badge" aria-hidden="true"></i> Assign Role
+        </span>
+    </Header>
+    <Content>
+        <div class="ul-dlg-body">
+            <p class="ul-dlg-hint">Manage roles for <strong>@(_actionTarget?.FullName ?? "this user")</strong>.</p>
+            <div class="form-row">
+                <label class="form-label">Assigned Roles</label>
+                @if (_userRoleChips.Count > 0)
+                {
+                    <AppChipList CssClass="ul-role-chips">
+                        @foreach (var role in _userRoleChips)
+                        {
+                            <span class="app-chip">@role</span>
+                        }
+                    </AppChipList>
+                }
+                else
+                {
+                    <p class="ul-dlg-empty-hint">No roles currently assigned.</p>
+                }
+            </div>
+            <div class="form-row">
+                <label class="form-label">Add Role</label>
+                <AppSelect TValue="string" TItem="LabelValue"
+                                    DataSource="RoleOptions"
                                     @bind-Value="_assignRoleCode"
                                     Placeholder="Select role?"
                                     ShowClearButton="true">
                         
-                    </AppSelect>
-                </div>
+                </AppSelect>
             </div>
-        </Content>
-        <FooterTemplate>
-            <div class="ul-dlg-footer">
-                <button class="um-btn um-btn-ghost" @onclick="() => _showRoleAssign = false" disabled="@_confirming">Cancel</button>
-                <button class="um-btn um-btn-primary" @onclick="ExecuteRoleAssignAsync"
-                        disabled="@(string.IsNullOrEmpty(_assignRoleCode) || _confirming)">
+        </div>
+    </Content>
+    <FooterTemplate>
+        <div class="ul-dlg-footer">
+            <button class="um-btn um-btn-ghost" @onclick="() => _showRoleAssign = false" disabled="@_confirming">Cancel</button>
+            <button class="um-btn um-btn-primary" @onclick="ExecuteRoleAssignAsync"
+                    disabled="@(string.IsNullOrEmpty(_assignRoleCode) || _confirming)">
                     @if (_confirming)
                     {
                         <span class="ul-spin"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></span>
@@ -722,11 +754,40 @@
                     }
                     Add Role
                 </button>
-            </div>
-        </FooterTemplate>
-    </DialogTemplates>
-</AppModal>
+        </div>
+    </FooterTemplate>
+</UserManagementPopup>
 
+<UserManagementConfirm @bind-Visible="_showRevokeSessions"
+                       Title="Revoke user sessions"
+                       Message="@($"Revoke sessions for {_actionTarget?.FullName}?")"
+                       Detail="Recorded active sessions will be revoked. Existing access tokens may remain valid until expiry, depending on authentication enforcement."
+                       ConfirmText="Revoke sessions" IsBusy="_confirming" OnConfirm="ExecuteRevokeSessionsAsync" />
+
+<UserManagementPopup @bind-Visible="_showView" Title="User details" Icon="bi-person-vcard" Width="860px">
+    <Content>
+        @if (_viewUser is not null)
+        {
+            <div class="ul-view-identity"><span class="ul-avatar" style="@AvatarStyle(_viewUser)">@Initials(_viewUser)</span><div><h2>@_viewUser.FullName</h2><p>@_viewUser.Email</p></div><AppStatusBadge Status="@_viewUser.StatusCode" /></div>
+            <dl class="ul-view-facts">
+                <div><dt>Username</dt><dd>@_viewUser.UserName</dd></div>
+                <div><dt>User ID</dt><dd>@_viewUser.UserId</dd></div>
+                <div><dt>Department</dt><dd>@(_viewUser.Department ?? "Not assigned")</dd></div>
+                <div><dt>Branch</dt><dd>@(_branches.FirstOrDefault(b => b.BranchId == _viewUser.BranchId)?.BranchName ?? "Not assigned")</dd></div>
+                <div><dt>Roles</dt><dd>@RoleNames(_viewUser)</dd></div>
+                <div><dt>MFA</dt><dd>@(_viewUser.MfaEnabled ? "Enabled" : "Disabled")</dd></div>
+                <div><dt>Created UTC</dt><dd>@_viewUser.CreatedDateUtc.ToString("dd MMM yyyy HH:mm")</dd></div>
+                <div><dt>Last login</dt><dd>@FormatRelative(_viewUser.LastLoginDateUtc)</dd></div>
+            </dl>
+        }
+    </Content>
+    <FooterTemplate>
+        <button type="button" class="um-btn um-btn-ghost" @onclick="() => _showView = false">Close</button>
+        <button type="button" class="um-btn um-btn-primary" disabled="@(_viewUser is null)" @onclick="EditViewedUser"><i class="bi bi-pencil" aria-hidden="true"></i> Edit user</button>
+    </FooterTemplate>
+</UserManagementPopup>
+
+</CascadingValue>
 <!-- Toast -->
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="4000" NewestOnTop="true" />
 
@@ -746,11 +807,37 @@
     // -- Data ----------------------------------------------------------------------
     private List<UserDto>   _allUsers = [];
     private List<UserDto>   _users    = [];
+    private int _pageNumber = 1;
+    private const int UserPageSize = 25;
+    private string _sortField = "UserName";
+    private bool _sortDescending;
+    private int PageCount => Math.Max(1, (_users.Count + UserPageSize - 1) / UserPageSize);
+    private IEnumerable<UserDto> PagedUsers => SortedUsers.Skip((_pageNumber - 1) * UserPageSize).Take(UserPageSize);
+    private IEnumerable<UserDto> SortedUsers => _sortField switch
+    {
+        "FullName" => _sortDescending ? _users.OrderByDescending(u => u.FullName) : _users.OrderBy(u => u.FullName),
+        "StatusCode" => _sortDescending ? _users.OrderByDescending(u => u.StatusCode) : _users.OrderBy(u => u.StatusCode),
+        "CreatedDateUtc" => _sortDescending ? _users.OrderByDescending(u => u.CreatedDateUtc) : _users.OrderBy(u => u.CreatedDateUtc),
+        _ => _sortDescending ? _users.OrderByDescending(u => u.UserName) : _users.OrderBy(u => u.UserName)
+    };
+    private void ChangeSort(ChangeEventArgs args) { _sortField = args.Value?.ToString() ?? "UserName"; _pageNumber = 1; }
+    private void ToggleSort() { _sortDescending = !_sortDescending; _pageNumber = 1; }
     private List<UserDto>   _selected = [];
     private List<RoleDto>   _roles    = [];
     private Dictionary<Guid, List<UserRoleDto>> _rolesByUser = [];
     private List<BranchDto> _branches = [];
     private List<DepartmentDto> _departments = [];
+    private string? _loadError;
+    private readonly UserManagementFeedback _feedback = new();
+    private bool _showRevokeSessions;
+    private bool _showView;
+    private UserDto? _viewUser;
+    private List<UserInvitationDto> _invitations = [];
+    private IEnumerable<LabelValue> RoleOptions => _roles.Select(r => new LabelValue(r.RoleCode, r.RoleName));
+    private IEnumerable<LabelValue> InviteRoleOptions => _roles.Where(r => r.RoleCode is not ("SYSTEM_ADMIN" or "TENANT_ADMIN")).Select(r => new LabelValue(r.RoleCode, r.RoleName));
+    private IEnumerable<LabelValue> BranchOptions => _branches.Select(b => new LabelValue(b.BranchCode, b.BranchName));
+
+    private List<LabelValue> _deptOptions = [];
 
     // -- Loading / saving flags ----------------------------------------------------
     private bool _loading    = false;
@@ -774,8 +861,18 @@
     private string   _bulkAction   = "Disable";
 
     // -- Invite ---------------------------------------------------------------------------------
-    private string _inviteEmail    = string.Empty;
-    private string _inviteRoleCode = string.Empty;
+    private sealed class InviteForm
+    {
+        [Required]
+        [EmailAddress]
+        [StringLength(254)]
+        public string EmailAddress { get; set; } = string.Empty;
+
+        [Required]
+        [StringLength(50)]
+        public string RoleCode { get; set; } = string.Empty;
+    }
+    private InviteForm _invite = new();
 
     // -- Assignment fields ----------------------------------------------------------------
     private string _assignBranchCode = string.Empty;
@@ -811,25 +908,9 @@
     private int _mfaCount;
 
     // -- Static options ------------------------------------------------------------
-    private static readonly List<LabelValue> _statusOptions =
-    [
-        new("Active",   "Active"),
-        new("Inactive", "Inactive"),
-        new("Pending",  "Pending"),
-    ];
+    private IEnumerable<LabelValue> _statusOptions => _allUsers.Select(u => u.StatusCode).Distinct().Order().Select(s => new LabelValue(s, s));
 
-    private static readonly List<LabelValue> _mfaOptions =
-    [
-        new("Enabled",  "Enabled"),
-        new("Disabled", "Disabled"),
-    ];
-
-    private static readonly List<LabelValue> _userTypeOptions =
-    [
-        new("Internal", "Internal"),
-        new("External", "External"),
-        new("Service",  "Service"),
-    ];
+    private IEnumerable<LabelValue> _mfaOptions => _allUsers.Select(u => u.MfaEnabled).Distinct().Select(enabled => new LabelValue(enabled ? "Enabled" : "Disabled", enabled ? "Enabled" : "Disabled"));
 
     private static readonly List<LabelValue> _bulkActionOptions =
     [
@@ -839,16 +920,7 @@
     ];
 
     // -- Team options (placeholder) --------------------------------------------------------------
-    private static readonly List<LabelValue> _teamOptions =
-    [
-        // TODO: replace with Api.SearchTeamsAsync
-        new("Sales",      "Sales"),
-        new("Operations", "Operations"),
-        new("Support",    "Support"),
-        new("Finance",    "Finance"),
-    ];
-
-    private List<LabelValue> _deptOptions = [];
+    private List<LabelValue> _teamOptions = [];
 
     // -- Lifecycle -----------------------------------------------------------------
     protected override async Task OnInitializedAsync()
@@ -859,52 +931,93 @@
             new("IAM",   "/iam"),
             new("Users", "/iam/users"));
 
-        await Task.WhenAll(LoadRolesAsync(), LoadBranchesAsync(), LoadDepartmentsAsync());
         await LoadAsync();
     }
 
     // -- Data loading --------------------------------------------------------------
     private async Task LoadAsync()
     {
+        if (_loading) return;
         _loading = true;
+        _loadError = null;
         StateHasChanged();
         try
         {
-            var result = await Api.SearchUsersAsync(_tenantId, _search);
-            _allUsers = result?.Items.ToList() ?? [];
+            await Task.WhenAll(LoadRolesAsync(), LoadBranchesAsync(), LoadDepartmentsAsync());
+            var users = new List<UserDto>();
+            for (var page = 1; ; page++)
+            {
+                var result = await Api.SearchUsersAsync(_tenantId, pageNumber: page, pageSize: 100);
+                if (result is null) throw new InvalidOperationException("User search returned no response.");
+                var rows = result.Items.Where(u => users.All(existing => existing.UserId != u.UserId)).ToList();
+                users.AddRange(rows);
+                if (users.Count >= result.TotalCount) break;
+                if (rows.Count == 0) throw new InvalidOperationException("User search did not return the remaining records.");
+            }
+            _allUsers = users;
             await LoadUserRolesForListAsync();
+            _teamOptions = (await Api.GetManagedTeamsAsync(_tenantId)).Select(t => new LabelValue(t.TeamId.ToString(), t.TeamName)).ToList();
+            _invitations = (await Api.GetManagedUserInvitationsAsync(_tenantId)).ToList();
             _selected.Clear();
 
             ComputeKpi();
             ApplyFilters();
         }
+        catch (Exception ex) { _loadError = $"Unable to load users: {ex.Message}"; }
         finally
         {
             _loading = false;
         }
     }
 
-    private async Task OnSearchAsync(string _) => await LoadAsync();
+    private Task OnSearchAsync(string _) { ApplyFilters(); return Task.CompletedTask; }
 
     private async Task LoadRolesAsync()
     {
-        var result = await Api.SearchRolesAsync(_tenantId);
-        _roles = result?.Items.ToList() ?? [];
+        var roles = new List<RoleDto>();
+        for (var page = 1; ; page++)
+        {
+            var result = await Api.SearchRolesAsync(_tenantId, pageNumber: page, pageSize: 100)
+                ?? throw new InvalidOperationException("Role search returned no response.");
+            var rows = result.Items.Where(r => roles.All(existing => existing.RoleId != r.RoleId)).ToList();
+            roles.AddRange(rows);
+            if (roles.Count >= result.TotalCount) break;
+            if (rows.Count == 0) throw new InvalidOperationException("Role search did not return the remaining records.");
+        }
+        _roles = roles;
     }
 
     private async Task LoadUserRolesForListAsync()
     {
-        var result = await Api.SearchUserRolesAsync(_tenantId, isActive: true, pageSize: 5000);
-        _rolesByUser = result?.Items
+        var assignments = new List<UserRoleDto>();
+        for (var page = 1; ; page++)
+        {
+            var result = await Api.SearchUserRolesAsync(_tenantId, isActive: true, pageNumber: page, pageSize: 100)
+                ?? throw new InvalidOperationException("User role search returned no response.");
+            var rows = result.Items.Where(r => assignments.All(existing => existing.UserRoleId != r.UserRoleId)).ToList();
+            assignments.AddRange(rows);
+            if (assignments.Count >= result.TotalCount) break;
+            if (rows.Count == 0) throw new InvalidOperationException("User role search did not return the remaining records.");
+        }
+        _rolesByUser = assignments
             .Where(r => r.IsActive)
             .GroupBy(r => r.UserId)
-            .ToDictionary(g => g.Key, g => g.OrderBy(r => r.RoleName ?? r.RoleCode).ToList()) ?? [];
+            .ToDictionary(g => g.Key, g => g.OrderBy(r => r.RoleName ?? r.RoleCode).ToList());
     }
 
     private async Task LoadBranchesAsync()
     {
-        var result = await Api.SearchBranchesAsync(_tenantId);
-        _branches = result?.Items.ToList() ?? [];
+        var branches = new List<BranchDto>();
+        for (var page = 1; ; page++)
+        {
+            var result = await Api.SearchBranchesAsync(_tenantId, pageNumber: page, pageSize: 100)
+                ?? throw new InvalidOperationException("Branch search returned no response.");
+            var rows = result.Items.Where(b => branches.All(existing => existing.BranchId != b.BranchId)).ToList();
+            branches.AddRange(rows);
+            if (branches.Count >= result.TotalCount) break;
+            if (rows.Count == 0) throw new InvalidOperationException("Branch search did not return the remaining records.");
+        }
+        _branches = branches;
     }
 
     private async Task LoadDepartmentsAsync()
@@ -921,7 +1034,12 @@
 
     private void ApplyFilters()
     {
+        _pageNumber = 1;
         _users = _allUsers.Where(u =>
+            (string.IsNullOrWhiteSpace(_search) || $"{u.UserName} {u.FullName} {u.Email}".Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            (_kpiActive != 2 || u.StatusCode == "Active") &&
+            (_kpiActive != 3 || u.IsLockedOut) &&
+            (_kpiActive != 4 || u.MfaEnabled) &&
             (string.IsNullOrEmpty(_filterStatus)     || u.StatusCode == _filterStatus) &&
             (string.IsNullOrEmpty(_filterDept)       || string.Equals(u.Department, _filterDept, StringComparison.OrdinalIgnoreCase)) &&
             (string.IsNullOrEmpty(_filterRoleCode)   || UserHasRole(u, _filterRoleCode)) &&
@@ -930,6 +1048,7 @@
             (!_filterLocked   || u.IsLockedOut) &&
             (!_filterInactive || u.StatusCode != "Active")
         ).ToList();
+        _selected.RemoveAll(u => !_users.Any(visible => visible.UserId == u.UserId));
         StateHasChanged();
     }
 
@@ -950,15 +1069,7 @@
     private void SetKpiFilter(int n)
     {
         _kpiActive       = _kpiActive == n ? 0 : n;
-        _filterStatus    = string.Empty;
-        _filterLocked    = false;
-        _filterMfa       = string.Empty;
-        switch (_kpiActive)
-        {
-            case 2: _filterStatus = "Active";  break;
-            case 3: _filterLocked = true;       break;
-            case 4: _filterMfa    = "Enabled"; break;
-        }
+        if (n == 1) { _search = _filterStatus = _filterDept = _filterRoleCode = _filterBranchCode = _filterMfa = string.Empty; _filterLocked = _filterInactive = false; }
         ApplyFilters();
     }
 
@@ -973,8 +1084,12 @@
     // -- Row selection -------------------------------------------------------------
     private void OnRowSelected(RowSelectEventArgs<UserDto> args)
     {
-        if (!_selected.Contains(args.Data))
-            _selected.Add(args.Data);
+        OpenEdit(args.Data);
+    }
+    private void ToggleSelection(UserDto user, bool selected)
+    {
+        _selected.RemoveAll(u => u.UserId == user.UserId);
+        if (selected) _selected.Add(user);
     }
 
     private void OnRowDeselected(RowDeselectEventArgs<UserDto> args)
@@ -1006,44 +1121,47 @@
 
     private async Task ExecuteDisableAsync()
     {
-        if (_actionTarget is null) return;
+        if (_confirming || _actionTarget is null) return;
         _confirming = true;
         try
         {
-            await Api.SetUserActiveAsync(_actionTarget.UserId, isActive: false);
+            await Api.SetUserActiveAsync(_actionTarget.UserId, isActive: false, modifiedByUserId: _tenantAdminUserId);
+            _showDisable = false;
             await ShowToastAsync($"{_actionTarget.FullName} has been disabled.", "enterprise-toast-warning");
             await LoadAsync();
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
-        finally { _confirming = false; _actionTarget = null; }
+        finally { _confirming = false; }
     }
 
     private async Task ExecuteEnableAsync()
     {
-        if (_actionTarget is null) return;
+        if (_confirming || _actionTarget is null) return;
         _confirming = true;
         try
         {
-            await Api.SetUserActiveAsync(_actionTarget.UserId, isActive: true);
+            await Api.SetUserActiveAsync(_actionTarget.UserId, isActive: true, modifiedByUserId: _tenantAdminUserId);
+            _showEnable = false;
             await ShowToastAsync($"{_actionTarget.FullName} has been enabled.", "enterprise-toast-success");
             await LoadAsync();
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
-        finally { _confirming = false; _actionTarget = null; }
+        finally { _confirming = false; }
     }
 
     private async Task ExecuteUnlockAsync()
     {
-        if (_actionTarget is null) return;
+        if (_confirming || _actionTarget is null) return;
         _confirming = true;
         try
         {
-            await Api.UnlockUserAsync(_actionTarget.UserId);
+            await Api.UnlockUserAsync(_actionTarget.UserId, _tenantAdminUserId);
+            _showUnlock = false;
             await ShowToastAsync($"{_actionTarget.FullName}'s account has been unlocked.", "enterprise-toast-success");
             await LoadAsync();
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
-        finally { _confirming = false; _actionTarget = null; }
+        finally { _confirming = false; }
     }
 
     // -- Bulk actions --------------------------------------------------------------
@@ -1051,17 +1169,19 @@
 
     private async Task ExecuteBulkAsync()
     {
+        if (_confirming || _selected.Count == 0) return;
         _confirming = true;
         try
         {
             IEnumerable<Task> tasks = _bulkAction switch
             {
-                "Disable" => _selected.Select(u => Api.SetUserActiveAsync(u.UserId, false)),
-                "Enable"  => _selected.Select(u => Api.SetUserActiveAsync(u.UserId, true)),
-                "Unlock"  => _selected.Select(u => Api.UnlockUserAsync(u.UserId)),
-                _         => [],
+                "Disable" => _selected.Select(u => Api.SetUserActiveAsync(u.UserId, false, _tenantAdminUserId)),
+                "Enable"  => _selected.Select(u => Api.SetUserActiveAsync(u.UserId, true, _tenantAdminUserId)),
+                "Unlock"  => _selected.Select(u => Api.UnlockUserAsync(u.UserId, _tenantAdminUserId)),
+                _         => throw new ValidationException("Select a supported bulk action."),
             };
             await Task.WhenAll(tasks);
+            _showBulk = false;
             await ShowToastAsync($"'{_bulkAction}' applied to {_selected.Count} users.", "enterprise-toast-success");
             _selected.Clear();
             await LoadAsync();
@@ -1071,30 +1191,35 @@
     }
 
     // -- Stub actions --------------------------------------------------------------
-    private async Task StubActionAsync(string action) =>
-        await ShowToastAsync($"{action}: not yet implemented.", "enterprise-toast-info");
-
     private Task ResetMfaAsync() { OpenResetMfa(); return Task.CompletedTask; }
-    private Task RevokeSessionsAsync() => StubActionAsync("Revoke Sessions");
+    private Task RevokeSessionsAsync() { if (_selected.Count == 1) { _actionTarget = _selected[0]; _showRevokeSessions = true; } return Task.CompletedTask; }
+    private async Task ExecuteRevokeSessionsAsync()
+    {
+        if (_confirming || _actionTarget is null) return;
+        _confirming = true;
+        try { await Api.RevokeManagedUserSessionsAsync(_tenantId, _actionTarget.UserId); _showRevokeSessions = false; await ShowToastAsync("User sessions revoked.", "enterprise-toast-success"); await LoadAsync(); }
+        catch (Exception ex) { await ShowToastAsync($"Session revocation failed: {ex.Message}", "enterprise-toast-danger"); }
+        finally { _confirming = false; }
+    }
 
     // -- Invite ------------------------------------------------------------------------------
     private void OpenInvite()
     {
-        _inviteEmail    = string.Empty;
-        _inviteRoleCode = string.Empty;
+        _invite = new InviteForm();
         _showInvite     = true;
     }
 
     private async Task ExecuteInviteAsync()
     {
-        if (string.IsNullOrWhiteSpace(_inviteEmail)) return;
+        if (_confirming || string.IsNullOrWhiteSpace(_invite.EmailAddress)) return;
         _confirming = true;
         try
         {
-            // TODO: wire to Api.InviteUserAsync
-            await Task.Delay(0);
-            await ShowToastAsync($"Invitation sent to {_inviteEmail}.", "enterprise-toast-success");
+            var role = _roles.SingleOrDefault(r => r.RoleCode == _invite.RoleCode) ?? throw new ValidationException("Select an initial role.");
+            await Api.InviteManagedUserAsync(_tenantId, new InviteManagedUserRequest(_invite.EmailAddress.Trim(), role.RoleId));
+            await ShowToastAsync($"Invitation queued for {_invite.EmailAddress}. Delivery is tracked separately.", "enterprise-toast-success");
             _showInvite = false;
+            await LoadAsync();
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
         finally { _confirming = false; }
@@ -1109,18 +1234,17 @@
 
     private async Task ExecuteResetMfaDialogAsync()
     {
-        if (_actionTarget is null) return;
+        if (_confirming || _actionTarget is null) return;
         _confirming = true;
         try
         {
-            // TODO: wire to Api.ResetUserMfaAsync
-            await Task.Delay(0);
+            await Api.ResetManagedUserMfaAsync(_tenantId, _actionTarget.UserId);
             await ShowToastAsync($"MFA reset for {_actionTarget.FullName}.", "enterprise-toast-success");
             _showResetMfaDlg = false;
             await LoadAsync();
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
-        finally { _confirming = false; _actionTarget = null; }
+        finally { _confirming = false; }
     }
 
     // -- Branch assign -------------------------------------------------------------------
@@ -1134,40 +1258,46 @@
 
     private async Task ExecuteBranchAssignAsync()
     {
-        if (_actionTarget is null || string.IsNullOrEmpty(_assignBranchCode)) return;
+        if (_confirming || _actionTarget is null || string.IsNullOrEmpty(_assignBranchCode)) return;
         _confirming = true;
         try
         {
-            var branchId = _branches.FirstOrDefault(b => b.BranchCode == _assignBranchCode)?.BranchId;
-            await Api.AssignUserBranchAsync(_actionTarget.UserId, branchId);
+            var branchId = _branches.FirstOrDefault(b => b.BranchCode == _assignBranchCode)?.BranchId ?? throw new ValidationException("Select an available branch.");
+            await Api.AssignUserBranchAsync(_actionTarget.UserId, branchId, _tenantAdminUserId);
             await ShowToastAsync($"Branch updated for {_actionTarget.FullName}.", "enterprise-toast-success");
             _showBranchAssign = false;
             await LoadAsync();
             StateHasChanged();
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
-        finally { _confirming = false; _actionTarget = null; }
+        finally { _confirming = false; }
     }
 
     // -- Team assign ---------------------------------------------------------------------
-    private void OpenTeamAssign(UserDto? user = null)
+    private async Task OpenTeamAssign(UserDto? user = null)
     {
         _actionTarget   = user ?? (_selected.Count > 0 ? _selected[0] : null);
         _assignTeamCode = string.Empty;
-        _userTeamChips  = []; // TODO: load from Api.GetUserTeamsAsync
+        _userTeamChips  = [];
         _showTeamAssign = true;
+        await LoadTeamChipsAsync();
+    }
+    private async Task LoadTeamChipsAsync()
+    {
+        var userId = _actionTarget?.UserId;
+        if (userId is null) return;
+        try { var memberships = await Api.GetManagedUserTeamsAsync(_tenantId, userId.Value); if (_actionTarget?.UserId == userId) { _userTeamChips = memberships.Select(m => m.TeamName).ToList(); await InvokeAsync(StateHasChanged); } }
+        catch (Exception ex) { await ShowToastAsync($"Team membership load failed: {ex.Message}", "enterprise-toast-danger"); }
     }
 
     private async Task ExecuteTeamAssignAsync()
     {
-        if (_actionTarget is null || string.IsNullOrEmpty(_assignTeamCode)) return;
+        if (_confirming || _actionTarget is null || string.IsNullOrEmpty(_assignTeamCode)) return;
         _confirming = true;
         try
         {
-            // TODO: wire to Api.AssignUserTeamAsync
-            await Task.Delay(0);
-            var label = _teamOptions.FirstOrDefault(t => t.Value == _assignTeamCode)?.Label ?? _assignTeamCode;
-            _userTeamChips.Add(label);
+            await Api.AssignManagedUserTeamAsync(_tenantId, _actionTarget.UserId, Guid.Parse(_assignTeamCode));
+            await LoadTeamChipsAsync();
             await ShowToastAsync($"Team assigned to {_actionTarget.FullName}.", "enterprise-toast-success");
             _assignTeamCode = string.Empty;
         }
@@ -1180,23 +1310,24 @@
     {
         _actionTarget   = user ?? (_selected.Count > 0 ? _selected[0] : null);
         _assignRoleCode = string.Empty;
-        _userRoleChips  = []; // TODO: load from Api.GetUserRolesAsync
+        _userRoleChips  = _actionTarget is not null && _rolesByUser.TryGetValue(_actionTarget.UserId, out var roles) ? roles.Select(r => r.RoleName ?? r.RoleCode).ToList() : [];
         _showRoleAssign = true;
     }
 
     private async Task ExecuteRoleAssignAsync()
     {
-        if (_actionTarget is null || string.IsNullOrEmpty(_assignRoleCode)) return;
+        if (_confirming || _actionTarget is null || string.IsNullOrEmpty(_assignRoleCode)) return;
         _confirming = true;
         try
         {
-            // TODO: wire to Api.AssignUserRoleAsync
-            await Task.Delay(0);
-            var roleName = _roles.FirstOrDefault(r => r.RoleCode == _assignRoleCode)?.RoleName ?? _assignRoleCode;
-            _userRoleChips.Add(roleName);
+            var role = _roles.Single(r => r.RoleCode == _assignRoleCode);
+            if (_rolesByUser.TryGetValue(_actionTarget.UserId, out var assigned) && assigned.Any(r => r.RoleId == role.RoleId)) throw new ValidationException("This role is already assigned.");
+            await Api.AssignUserRoleAsync(new AssignUserRoleRequest { TenantId = _tenantId, UserId = _actionTarget.UserId, RoleId = role.RoleId, AssignedByUserId = _tenantAdminUserId, Source = "UserManagement", Reason = "Assigned from User Management" });
+            var roleName = role.RoleName;
             await ShowToastAsync($"Role '{roleName}' assigned to {_actionTarget.FullName}.", "enterprise-toast-success");
             _assignRoleCode = string.Empty;
             await LoadAsync();
+            _userRoleChips = _rolesByUser.TryGetValue(_actionTarget.UserId, out var currentRoles) ? currentRoles.Select(r => r.RoleName ?? r.RoleCode).ToList() : [];
         }
         catch (Exception ex) { await ShowToastAsync($"Error: {ex.Message}", "enterprise-toast-danger"); }
         finally { _confirming = false; }
@@ -1205,13 +1336,18 @@
     private void ViewSelectedUser()
     {
         if (_selected.Count > 0)
-            Nav.NavigateTo("/iam/users/" + _selected[0].UserId);
+            ViewUser(_selected[0]);
     }
 
-    private void ViewUser(UserDto u) => Nav.NavigateTo("/iam/users/" + u.UserId);
+    private void ViewUser(UserDto u) { _viewUser = u; _showView = true; }
+    private void EditViewedUser() { if (_viewUser is null) return; _showView = false; OpenEdit(_viewUser); }
 
-    private async Task ExportAsync() =>
-        await ShowToastAsync("Export: not yet implemented.", "enterprise-toast-info");
+    private async Task ExportAsync()
+    {
+        try { var module = await JS.InvokeAsync<Microsoft.JSInterop.IJSObjectReference>("import", "./Components/Pages/Iam/Users/UserManagementPopup.razor.js"); try { await module.InvokeVoidAsync("download", "users.csv", string.Join("\r\n", new[] { "Username,Name,Email,Status,Department,Roles" }.Concat(_users.Select(u => string.Join(",", new[] { u.UserName, u.FullName, u.Email, u.StatusCode, u.Department, RoleNames(u) }.Select(Csv)))))); } finally { await module.DisposeAsync(); } }
+        catch (Exception ex) { await ShowToastAsync($"Export failed: {ex.Message}", "enterprise-toast-danger"); }
+    }
+    private static string Csv(string? value) => "\"" + (value ?? "").Replace("\"", "\"\"").Insert(0, value is { Length: > 0 } && "=+-@\t\r\n".Contains(value[0]) ? "'" : "") + "\"";
 
     // -- Toast helper --------------------------------------------------------------
     private async Task ShowToastAsync(string msg, string cssClass = "enterprise-toast-info")
@@ -1231,7 +1367,7 @@
 
     private static string AvatarStyle(UserDto u)
     {
-        var hue = Math.Abs(u.UserId.GetHashCode()) % 360;
+        var hue = ((uint)u.UserId.GetHashCode()) % 360;
         return $"background:hsl({hue},55%,42%);color:#fff;";
     }
 

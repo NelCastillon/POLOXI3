@@ -1,10 +1,13 @@
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.RenewalRetention;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/renewal-retention")]
 public sealed class RenewalRetentionController : ControllerBase
 {
@@ -18,12 +21,16 @@ public sealed class RenewalRetentionController : ControllerBase
 
     [HttpPost("initiate-eligible")]
     public async Task<IActionResult> InitiateEligible([FromBody] InitiateEligibleRenewalsRequest request, CancellationToken cancellationToken)
-        => Ok(await _service.InitiateEligibleAsync(request, cancellationToken));
+    {
+        var tenantId = AuthenticatedRequestContext.GetTenantId(User);
+        if (!tenantId.HasValue) return Forbid();
+        return Ok(await _service.InitiateEligibleAsync(request with { TenantId = tenantId.Value, InitiatedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken));
+    }
 
     [HttpPost("cases/{id:guid}/launch-placement")]
     public async Task<IActionResult> LaunchPlacement(Guid id, [FromBody] LaunchRenewalPlacementRequest request, CancellationToken cancellationToken)
     {
-        await _service.LaunchPlacementAsync(id, request, cancellationToken);
+        await _service.LaunchPlacementAsync(id, request with { LaunchedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken);
         return NoContent();
     }
 
@@ -36,26 +43,37 @@ public sealed class RenewalRetentionController : ControllerBase
 
     [HttpPost("cases")]
     public async Task<IActionResult> CreateCase([FromBody] CreateRenewalRetentionCaseRequest request, CancellationToken cancellationToken)
-        => Ok(new { Id = await _service.CreateCaseAsync(request, cancellationToken) });
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(new { Id = await _service.CreateCaseAsync(request, cancellationToken) });
+    }
 
     [HttpPatch("cases/{id:guid}/stage")]
     public async Task<IActionResult> UpdateStage(Guid id, [FromBody] UpdateRenewalRetentionStageRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateStageAsync(id, request, cancellationToken);
         return NoContent();
     }
 
     [HttpPost("activities")]
     public async Task<IActionResult> AddActivity([FromBody] CreateRenewalRetentionActivityRequest request, CancellationToken cancellationToken)
-        => Ok(new { Id = await _service.AddActivityAsync(request, cancellationToken) });
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(new { Id = await _service.AddActivityAsync(request, cancellationToken) });
+    }
 
     [HttpPost("offers")]
     public async Task<IActionResult> AddOffer([FromBody] CreateRenewalRetentionOfferRequest request, CancellationToken cancellationToken)
-        => Ok(new { Id = await _service.AddOfferAsync(request, cancellationToken) });
+    {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        return Ok(new { Id = await _service.AddOfferAsync(request, cancellationToken) });
+    }
 
     [HttpPatch("offers/{id:guid}/status")]
     public async Task<IActionResult> UpdateOfferStatus(Guid id, [FromBody] UpdateRenewalRetentionOfferStatusRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateOfferStatusAsync(id, request, cancellationToken);
         return NoContent();
     }

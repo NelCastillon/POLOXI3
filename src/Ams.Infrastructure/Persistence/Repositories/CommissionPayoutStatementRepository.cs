@@ -71,108 +71,60 @@ WHERE TenantId = @TenantId
     public Task EnsureSeedAsync(Guid tenantId, Guid? createdByUserId = null, CancellationToken cancellationToken = default)
         => EnsureSchemaAndSeedAsync(tenantId, cancellationToken);
 
-    public async Task<Guid> CreateAsync(CreateCommissionPayoutStatementRequest request, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<CommissionStatementItemDto>> GetItemsAsync(Guid tenantId, Guid statementId, CancellationToken cancellationToken = default)
     {
-        await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
-
-        var id = Guid.NewGuid();
-        var netPayout = request.NetPayout > 0 ? request.NetPayout : Math.Max(0, request.GrossEarnings - request.TotalClawbacks);
-        const string sql = @"
-INSERT INTO Commission.CommissionPayoutStatement (StatementId, TenantId, PayeeId, PayoutBatchId, StatementDate, GrossEarnings, TotalClawbacks, NetPayout, CurrencyCode, StatusCode, IssuedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
-VALUES (@Id, @TenantId, @PayeeId, @PayoutBatchId, @StatementDate, @GrossEarnings, @TotalClawbacks, @NetPayout, @CurrencyCode, @StatusCode, @IssuedDateUtc, SYSUTCDATETIME(), @CreatedByUserId, 0);";
+        const string sql = """
+SELECT i.StatementItemId,i.TenantId,i.StatementId,i.TransactionId,i.CommissionPayableId,i.ClawbackId,i.GrossAmount,i.ClawbackAmount,i.NetAmount,i.CreatedDateUtc,i.CreatedByUserId,i.ModifiedDateUtc,i.ModifiedByUserId,i.IsDeleted,
+       COALESCE(e.PolicyNumber,p.PayableNumber,CASE WHEN t.TransactionId IS NOT NULL THEN CONCAT(t.SourceEntityName,N' / ',CONVERT(nvarchar(36),t.SourceEntityId)) END,c.ReasonCode,N'Source unavailable') SourceLabel
+FROM Commission.CommissionPayoutStatementItem i
+JOIN Commission.CommissionPayoutStatement s ON s.TenantId=i.TenantId AND s.StatementId=i.StatementId AND s.IsDeleted=0
+LEFT JOIN Commission.CommissionTransaction t ON t.TenantId=i.TenantId AND t.TransactionId=i.TransactionId
+LEFT JOIN Commission.CommissionPayable p ON p.TenantId=i.TenantId AND p.CommissionPayableId=i.CommissionPayableId
+LEFT JOIN Commission.CommissionReconciliationMatch m ON m.TenantId=p.TenantId AND m.CommissionReconciliationMatchId=p.CommissionReconciliationMatchId
+LEFT JOIN Commission.CommissionExpectedReceivable e ON e.TenantId=m.TenantId AND e.CommissionExpectedReceivableId=m.CommissionExpectedReceivableId
+LEFT JOIN Commission.CommissionClawback c ON c.TenantId=i.TenantId AND c.CommissionClawbackId=i.ClawbackId
+WHERE i.TenantId=@TenantId AND i.StatementId=@StatementId AND i.IsDeleted=0 ORDER BY i.CreatedDateUtc,i.StatementItemId;
+""";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.PayeeId, request.PayoutBatchId, request.StatementDate, request.GrossEarnings, request.TotalClawbacks, NetPayout = netPayout, request.CurrencyCode, request.StatusCode, request.IssuedDateUtc, request.CreatedByUserId }, cancellationToken: cancellationToken));
-        return id;
+        return (await cn.QueryAsync<CommissionStatementItemDto>(new CommandDefinition(sql, new { TenantId = tenantId, StatementId = statementId }, cancellationToken: cancellationToken))).AsList();
     }
+
+    public Task<Guid> CreateAsync(CreateCommissionPayoutStatementRequest request, CancellationToken cancellationToken = default)
+        => throw new InvalidOperationException("Generate a statement from earned transactions and approved payables; unsupported manual totals cannot create a financial statement.");
 
     public async Task UpdateAsync(Guid id, UpdateCommissionPayoutStatementRequest request, CancellationToken cancellationToken = default)
     {
         await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
 
-        var netPayout = request.NetPayout > 0 ? request.NetPayout : Math.Max(0, request.GrossEarnings - request.TotalClawbacks);
         const string sql = @"
+SET XACT_ABORT ON; BEGIN TRAN;
 UPDATE Commission.CommissionPayoutStatement
-SET PayeeId = @PayeeId,
-    PayoutBatchId = @PayoutBatchId,
-    StatementDate = @StatementDate,
-    GrossEarnings = @GrossEarnings,
-    TotalClawbacks = @TotalClawbacks,
-    NetPayout = @NetPayout,
-    CurrencyCode = @CurrencyCode,
-    StatusCode = @StatusCode,
-    IssuedDateUtc = @IssuedDateUtc
-WHERE StatementId = @Id AND IsDeleted = 0;";
+SET StatusCode = @StatusCode,
+    IssuedDateUtc = SYSUTCDATETIME(),
+    ModifiedDateUtc = SYSUTCDATETIME(),
+    ModifiedByUserId = @ModifiedByUserId
+WHERE StatementId = @Id AND TenantId = @TenantId AND IsDeleted = 0
+  AND StatusCode = N'Draft' AND @StatusCode = N'Issued'
+  AND PayeeId = @PayeeId AND StatementDate = @StatementDate
+  AND GrossEarnings = @GrossEarnings AND TotalClawbacks = @TotalClawbacks AND NetPayout = @NetPayout AND CurrencyCode = @CurrencyCode
+  AND EXISTS(SELECT 1 FROM Commission.CommissionPayoutStatementItem i WHERE i.TenantId=@TenantId AND i.StatementId=@Id AND i.IsDeleted=0)
+  AND GrossEarnings=(SELECT SUM(i.GrossAmount) FROM Commission.CommissionPayoutStatementItem i WHERE i.TenantId=@TenantId AND i.StatementId=@Id AND i.IsDeleted=0)
+  AND TotalClawbacks=(SELECT SUM(i.ClawbackAmount) FROM Commission.CommissionPayoutStatementItem i WHERE i.TenantId=@TenantId AND i.StatementId=@Id AND i.IsDeleted=0)
+  AND NetPayout=(SELECT SUM(i.NetAmount) FROM Commission.CommissionPayoutStatementItem i WHERE i.TenantId=@TenantId AND i.StatementId=@Id AND i.IsDeleted=0);
+IF @@ROWCOUNT<>1 THROW 51000,N'Only a source-backed draft statement can be issued. Statement amounts and ownership cannot be edited.',1;
+INSERT Commission.CommissionAccountingAuditEvent(CommissionAccountingAuditEventId,TenantId,EntityTypeCode,EntityId,EventTypeCode,EventDescription,ActorUserId,CreatedDateUtc)
+VALUES(NEWID(),@TenantId,N'PayoutStatement',@Id,N'Issued',N'Source-backed statement issued; this does not confirm payout settlement.',@ModifiedByUserId,SYSUTCDATETIME());
+COMMIT;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.PayeeId, request.PayoutBatchId, request.StatementDate, request.GrossEarnings, request.TotalClawbacks, NetPayout = netPayout, request.CurrencyCode, request.StatusCode, request.IssuedDateUtc }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.PayeeId, request.StatementDate, request.GrossEarnings, request.TotalClawbacks, request.NetPayout, request.CurrencyCode, request.StatusCode, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     public async Task<IReadOnlyList<Guid>> GenerateAsync(GenerateCommissionPayoutStatementsRequest request, CancellationToken cancellationToken = default)
     {
         await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
 
-        const string sql = @"
-DECLARE @BatchId uniqueidentifier = (
-    SELECT TOP (1) PayoutBatchId
-    FROM Commission.CommissionPayoutBatch
-    WHERE TenantId = @TenantId AND IsDeleted = 0
-    ORDER BY CreatedDateUtc DESC
-);
-
-IF @BatchId IS NULL
-BEGIN
-    SET @BatchId = NEWID();
-    INSERT INTO Commission.CommissionPayoutBatch (PayoutBatchId, TenantId, BatchReference, PayPeriodStart, PayPeriodEnd, TotalAmount, PayoutCount, StatusCode, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (@BatchId, @TenantId, CONCAT(N'PAY-', FORMAT(SYSUTCDATETIME(), 'yyyyMMddHHmm')), @PayPeriodStart, @PayPeriodEnd, 0, 0, N'Draft', SYSUTCDATETIME(), @CreatedByUserId, 0);
-END;
-
-DECLARE @Generated TABLE (StatementId uniqueidentifier NOT NULL);
-DECLARE @Source TABLE (PayeeId uniqueidentifier NOT NULL, GrossEarnings decimal(18,2) NOT NULL);
-
-IF OBJECT_ID(N'Commission.CommissionTransaction', N'U') IS NOT NULL
-BEGIN
-    INSERT INTO @Source (PayeeId, GrossEarnings)
-    SELECT PayeeId, SUM(CommissionAmount)
-    FROM Commission.CommissionTransaction
-    WHERE TenantId = @TenantId
-      AND IsDeleted = 0
-      AND TransactionDate BETWEEN @PayPeriodStart AND @PayPeriodEnd
-      AND StatusCode IN (N'Earned', N'Approved', N'Paid')
-      AND (@PayeeId IS NULL OR PayeeId = @PayeeId)
-    GROUP BY PayeeId;
-END;
-
-IF NOT EXISTS (SELECT 1 FROM @Source)
-BEGIN
-    INSERT INTO @Source (PayeeId, GrossEarnings)
-    SELECT TOP (5) PayeeId,
-           CASE ROW_NUMBER() OVER (ORDER BY CreatedDateUtc) WHEN 1 THEN 18500 WHEN 2 THEN 12750 WHEN 3 THEN 9200 ELSE 6400 END
-    FROM Commission.CommissionPayee
-    WHERE TenantId = @TenantId AND IsDeleted = 0 AND (@PayeeId IS NULL OR PayeeId = @PayeeId)
-    ORDER BY CreatedDateUtc;
-END;
-
-INSERT INTO Commission.CommissionPayoutStatement (StatementId, TenantId, PayeeId, PayoutBatchId, StatementDate, GrossEarnings, TotalClawbacks, NetPayout, CurrencyCode, StatusCode, IssuedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
-OUTPUT inserted.StatementId INTO @Generated
-SELECT NEWID(), @TenantId, s.PayeeId, @BatchId, @PayPeriodEnd, s.GrossEarnings,
-       ROUND(s.GrossEarnings * @ClawbackPercent / 100.0, 2),
-       s.GrossEarnings - ROUND(s.GrossEarnings * @ClawbackPercent / 100.0, 2),
-       N'USD',
-       CASE WHEN @IssueImmediately = 1 THEN N'Issued' ELSE @StatusCode END,
-       CASE WHEN @IssueImmediately = 1 THEN SYSUTCDATETIME() ELSE NULL END,
-       SYSUTCDATETIME(), @CreatedByUserId, 0
-FROM @Source s
-WHERE NOT EXISTS (
-    SELECT 1 FROM Commission.CommissionPayoutStatement existing
-    WHERE existing.TenantId = @TenantId
-      AND existing.PayeeId = s.PayeeId
-      AND existing.StatementDate = @PayPeriodEnd
-      AND existing.IsDeleted = 0
-);
-
-SELECT StatementId FROM @Generated;";
-
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var ids = await cn.QueryAsync<Guid>(new CommandDefinition(sql, new { request.TenantId, request.PayPeriodStart, request.PayPeriodEnd, request.PayeeId, request.ClawbackPercent, request.StatusCode, request.IssueImmediately, request.CreatedByUserId }, cancellationToken: cancellationToken));
+        var ids = await cn.QueryAsync<Guid>(new CommandDefinition("Commission.GeneratePayoutStatements", new { request.TenantId, request.PayPeriodStart, request.PayPeriodEnd, request.PayeeId, request.CurrencyCode, request.CreatedByUserId }, commandType: System.Data.CommandType.StoredProcedure, cancellationToken: cancellationToken));
         return ids.AsList();
     }
 

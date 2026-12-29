@@ -41,6 +41,7 @@ public sealed class TenantsController : ControllerBase
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdateTenantRequest request, CancellationToken cancellationToken)
     {
+        request.ModifiedByUserId = Ams.Api.Security.AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateAsync(id, request, cancellationToken);
         return NoContent();
     }

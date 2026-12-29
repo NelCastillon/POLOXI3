@@ -86,5 +86,6 @@ public sealed class TenantOnboardingBoundaryTests
         public Task<bool> VerifyAsync(string token, CancellationToken cancellationToken) => Task.FromResult(true);
         public Task<IReadOnlyList<TenantOnboardingRequestDto>> GetRequestsAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<TenantOnboardingRequestDto>>([]);
         public Task ReviewAsync(Guid requestId, ReviewTenantOnboardingRequest request, Guid actorId, CancellationToken cancellationToken) { Actor = actorId; return Task.CompletedTask; }
+        public Task<Guid> CompleteRegistryAsync(Guid requestId, Guid actorId, CancellationToken cancellationToken) { Actor = actorId; return Task.FromResult(Guid.NewGuid()); }
     }
 }

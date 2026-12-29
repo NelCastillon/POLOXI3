@@ -12,5 +12,6 @@ public sealed class CommissionConfigItemDto
     public string?  ConfigurationJson      { get; set; }
     public bool     IsActive               { get; set; }
     public int      SortOrder              { get; set; }
+    [System.Text.Json.Serialization.JsonConverter(typeof(Ams.Application.Common.Time.StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc         { get; set; }
 }

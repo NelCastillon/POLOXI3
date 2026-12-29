@@ -135,23 +135,25 @@ SELECT N'Policy' SourceTypeCode, bp.PolicyId SourceId, bp.TenantId, bp.QuoteId, 
  CAST(NULL AS UNIQUEIDENTIFIER) RenewalId, bp.SubmissionId, bp.AccountId, bp.CarrierId, pa.ProducerId ProducerUserId,
  a.AccountName InsuredName, CAST(NULL AS NVARCHAR(200)) AgencyName, pa.ProducerName, c.CarrierName,
  bp.PolicyNumber PolicyOrQuoteNumber, bp.LineOfBusiness, CAST(bp.EffectiveDate AS date) EffectiveDate,
- bp.AnnualPremium PremiumAmount, CAST(0 AS DECIMAL(18,2)) TaxAmount, CAST(0 AS DECIMAL(18,2)) FeeAmount,
- a.MainEmail CustomerEmail, a.MainPhone CustomerPhone, CAST(CASE WHEN bp.AnnualPremium>0 AND bp.Status<>N'Cancelled' THEN 1 ELSE 0 END AS bit) IsEligible,
- CASE WHEN bp.AnnualPremium<=0 THEN N'Policy premium must be greater than zero.' WHEN bp.Status=N'Cancelled' THEN N'Cancelled policies are not eligible for financing.' END IneligibilityReason
+ COALESCE(term.Premium,0) PremiumAmount, COALESCE(term.Taxes,0) TaxAmount, COALESCE(term.Fees,0) FeeAmount,
+ a.MainEmail CustomerEmail, a.MainPhone CustomerPhone, CAST(CASE WHEN term.Premium>0 AND bp.Status<>N'Cancelled' THEN 1 ELSE 0 END AS bit) IsEligible,
+ CASE WHEN term.Premium IS NULL THEN N'A unique verified policy term with premium, taxes and fees is required.' WHEN term.Premium<=0 THEN N'Policy premium must be greater than zero.' WHEN bp.Status=N'Cancelled' THEN N'Cancelled policies are not eligible for financing.' END IneligibilityReason
 FROM Submissions.BoundPolicy bp JOIN Client.Account a ON a.AccountId=bp.AccountId AND a.TenantId=bp.TenantId AND a.IsDeleted=0
+OUTER APPLY(SELECT MAX(pt.WrittenPremium) Premium,MAX(pt.Taxes) Taxes,MAX(pt.Fees+pt.Surcharges) Fees FROM Policy.PolicyTerm pt WHERE pt.TenantId=bp.TenantId AND pt.PolicyId=bp.PolicyId AND pt.EffectiveDate=CONVERT(date,bp.EffectiveDate) AND pt.DataCompletenessCode=N'Verified' AND pt.WrittenPremium IS NOT NULL AND pt.Taxes IS NOT NULL AND pt.Fees IS NOT NULL AND pt.Surcharges IS NOT NULL AND pt.IsDeleted=0 HAVING COUNT(*)=1) term
 LEFT JOIN Core.Carrier c ON c.CarrierId=bp.CarrierId AND c.TenantId=bp.TenantId AND c.IsDeleted=0
 OUTER APPLY(SELECT TOP 1 ProducerId,ProducerName FROM Policy.PolicyAssignment WHERE TenantId=bp.TenantId AND PolicyId=bp.PolicyId AND IsDeleted=0 ORDER BY CreatedDateUtc DESC) pa
 WHERE bp.TenantId=@TenantId AND bp.PolicyId=@SourceId AND bp.IsDeleted=0;
 """,
             "renewal" => """
-SELECT N'Renewal' SourceTypeCode, rc.RetentionCaseId SourceId, rc.TenantId, bp.QuoteId, rc.PolicyId,
+SELECT N'Renewal' SourceTypeCode, rc.RetentionCaseId SourceId, rc.TenantId, bp.QuoteId, rc.ResultPolicyId PolicyId,
  rc.RetentionCaseId RenewalId, bp.SubmissionId, rc.AccountId, bp.CarrierId, rc.AssignedToUserId ProducerUserId,
  rc.AccountName InsuredName, CAST(NULL AS NVARCHAR(200)) AgencyName, rc.Producer ProducerName, rc.Carrier CarrierName,
  rc.PolicyNumber PolicyOrQuoteNumber, rc.LineOfBusiness, rc.ExpirationDate EffectiveDate,
- rc.CurrentPremium PremiumAmount, CAST(0 AS DECIMAL(18,2)) TaxAmount, CAST(0 AS DECIMAL(18,2)) FeeAmount,
- a.MainEmail CustomerEmail, a.MainPhone CustomerPhone, CAST(CASE WHEN rc.CurrentPremium>0 THEN 1 ELSE 0 END AS bit) IsEligible,
- CASE WHEN rc.CurrentPremium<=0 THEN N'Renewal premium must be greater than zero.' END IneligibilityReason
-FROM Renewal.RetentionCase rc JOIN Submissions.BoundPolicy bp ON bp.PolicyId=rc.PolicyId AND bp.TenantId=rc.TenantId AND bp.IsDeleted=0
+ COALESCE(pt.WrittenPremium,0) PremiumAmount, COALESCE(pt.Taxes,0) TaxAmount, COALESCE(pt.Fees+pt.Surcharges,0) FeeAmount,
+ a.MainEmail CustomerEmail, a.MainPhone CustomerPhone, CAST(CASE WHEN pt.WrittenPremium>0 AND pt.DataCompletenessCode=N'Verified' AND pt.Taxes IS NOT NULL AND pt.Fees IS NOT NULL AND pt.Surcharges IS NOT NULL AND bp.Status<>N'Cancelled' THEN 1 ELSE 0 END AS bit) IsEligible,
+ CASE WHEN pt.PolicyTermId IS NULL THEN N'Link the confirmed renewal policy term before financing; expiring premium is not the renewal premium.' WHEN pt.DataCompletenessCode<>N'Verified' OR pt.Taxes IS NULL OR pt.Fees IS NULL OR pt.Surcharges IS NULL THEN N'Verify renewal term premium, taxes and fees before financing.' WHEN pt.WrittenPremium IS NULL OR pt.WrittenPremium<=0 THEN N'Renewal premium must be greater than zero.' WHEN bp.Status=N'Cancelled' THEN N'Cancelled policies are not eligible for financing.' END IneligibilityReason
+FROM Renewal.RetentionCase rc LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId=rc.ResultPolicyId AND bp.TenantId=rc.TenantId AND bp.AccountId=rc.AccountId AND bp.IsDeleted=0
+LEFT JOIN Policy.PolicyTerm pt ON pt.TenantId=rc.TenantId AND pt.PolicyId=bp.PolicyId AND pt.PolicyTermId=rc.ResultPolicyTermId AND pt.EffectiveDate=rc.ExpirationDate AND pt.IsDeleted=0
 JOIN Client.Account a ON a.AccountId=rc.AccountId AND a.TenantId=rc.TenantId AND a.IsDeleted=0
 WHERE rc.TenantId=@TenantId AND rc.RetentionCaseId=@SourceId AND rc.IsDeleted=0;
 """,
@@ -167,6 +169,7 @@ WHERE rc.TenantId=@TenantId AND rc.RetentionCaseId=@SourceId AND rc.IsDeleted=0;
         const string sql = """
 SET XACT_ABORT ON; BEGIN TRAN;
 IF NOT EXISTS(SELECT 1 FROM Client.Account WHERE TenantId=@TenantId AND AccountId=@AccountId AND IsDeleted=0) THROW 51000,N'Account not found for tenant.',1;
+IF EXISTS(SELECT 1 FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND SourceTypeCode=@SourceTypeCode AND IsDeleted=0 AND StatusCode NOT IN(N'Cancelled',N'Declined') AND ((@SourceTypeCode=N'Quote' AND QuoteId=@QuoteId) OR (@SourceTypeCode=N'Policy' AND PolicyId=@PolicyId) OR (@SourceTypeCode=N'Renewal' AND RenewalId=@RenewalId))) THROW 51000,N'An open financing request already exists for this source. Open the existing request instead.',1;
 IF @PreferredFinanceCompanyId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Billing.FinanceCompany WHERE TenantId=@TenantId AND FinanceCompanyId=@PreferredFinanceCompanyId AND IsActive=1 AND IsDeleted=0) THROW 51000,N'Premium finance provider not found for tenant.',1;
 DECLARE @Id UNIQUEIDENTIFIER=NEWID();
 DECLARE @Number NVARCHAR(50)=CONCAT(N'PFR-',FORMAT(SYSUTCDATETIME(),N'yyyy'),N'-',RIGHT(N'000000'+CONVERT(NVARCHAR(6),NEXT VALUE FOR Billing.PremiumFinanceRequestNumberSequence),6));
@@ -186,7 +189,7 @@ IF @PreferredFinanceCompanyId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Billing.F
 UPDATE Billing.PremiumFinanceRequest SET AssignedToUserId=@AssignedToUserId,RequestedDownPaymentAmount=@RequestedDownPaymentAmount,
  RequestedInstallmentCount=@RequestedInstallmentCount,PreferredFinanceCompanyId=@PreferredFinanceCompanyId,CustomerEmail=@CustomerEmail,
  CustomerPhone=@CustomerPhone,Notes=@Notes,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId
-WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0;
+WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND StatusCode NOT IN(N'Active',N'Declined',N'Cancelled') AND IsDeleted=0;
 IF @@ROWCOUNT<>1 THROW 51000,N'Premium finance request not found for tenant.',1;
 """;
         await ExecuteAsync(sql, new { RequestId = premiumFinanceRequestId, request.TenantId, request.AssignedToUserId, request.RequestedDownPaymentAmount, request.RequestedInstallmentCount, request.PreferredFinanceCompanyId, request.CustomerEmail, request.CustomerPhone, request.Notes, request.ModifiedByUserId }, cancellationToken);
@@ -198,6 +201,7 @@ IF @@ROWCOUNT<>1 THROW 51000,N'Premium finance request not found for tenant.',1;
 SET XACT_ABORT ON; BEGIN TRAN; DECLARE @Old NVARCHAR(50);
 SELECT @Old=StatusCode FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0;
 IF @Old IS NULL THROW 51000,N'Premium finance request not found for tenant.',1;
+IF @Old<>N'Draft' OR @StatusCode<>N'OptionsRequested' THROW 51000,N'Use the dedicated option, application, agreement or cancellation action.',1;
 IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceReferenceOption WHERE TenantId=@TenantId AND OptionGroupCode=N'RequestStatus' AND OptionCode=@StatusCode AND IsActive=1 AND IsDeleted=0) THROW 51000,N'Invalid premium finance status.',1;
 UPDATE Billing.PremiumFinanceRequest SET StatusCode=@StatusCode,RequestedDateUtc=CASE WHEN @StatusCode=N'OptionsRequested' THEN COALESCE(RequestedDateUtc,SYSUTCDATETIME()) ELSE RequestedDateUtc END,SubmittedDateUtc=CASE WHEN @StatusCode=N'ApplicationSubmitted' THEN COALESCE(SubmittedDateUtc,SYSUTCDATETIME()) ELSE SubmittedDateUtc END,CompletedDateUtc=CASE WHEN @StatusCode IN(N'Active',N'Declined',N'Cancelled') THEN COALESCE(CompletedDateUtc,SYSUTCDATETIME()) ELSE CompletedDateUtc END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0;
 INSERT Billing.PremiumFinanceActivity(PremiumFinanceActivityId,TenantId,PremiumFinanceRequestId,ActivityTypeCode,Subject,Notes,OldStatusCode,NewStatusCode,CreatedByName,CreatedByUserId) VALUES(NEWID(),@TenantId,@RequestId,N'StatusChanged',CONCAT(N'Status changed to ',@StatusCode),@Notes,@Old,@StatusCode,@ModifiedByName,@ModifiedByUserId);
@@ -210,7 +214,8 @@ COMMIT;
     {
         const string sql = """
 SET XACT_ABORT ON; BEGIN TRAN;
-IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceRequest WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0) THROW 51000,N'Premium finance request not found for tenant.',1;
+IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND StatusCode IN(N'Draft',N'OptionsRequested',N'OptionsReceived') AND IsDeleted=0) THROW 51000,N'Provider terms can only be recorded before option selection.',1;
+IF EXISTS(SELECT 1 FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0) THROW 51000,N'An agreement already exists for this request.',1;
 IF NOT EXISTS(SELECT 1 FROM Billing.FinanceCompany WHERE TenantId=@TenantId AND FinanceCompanyId=@FinanceCompanyId AND IsActive=1 AND SupportsQuotes=1 AND IsDeleted=0) THROW 51000,N'Quote-capable premium finance provider not found for tenant.',1;
 DECLARE @Id UNIQUEIDENTIFIER=NEWID();
 INSERT Billing.PremiumFinanceQuoteOption(PremiumFinanceQuoteOptionId,TenantId,PremiumFinanceRequestId,FinanceCompanyId,ProviderQuoteReference,OptionName,DownPaymentPercent,DownPaymentAmount,AmountFinanced,AprPercent,FinanceChargeAmount,PaymentCount,PaymentAmount,FirstPaymentDate,QuoteExpirationDate,StatusCode,TermsSummary,CreatedDateUtc,CreatedByUserId,IsDeleted)
@@ -227,8 +232,10 @@ COMMIT; SELECT @Id;
     {
         const string sql = """
 SET XACT_ABORT ON; BEGIN TRAN;
-IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceQuoteOption WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND PremiumFinanceQuoteOptionId=@PremiumFinanceQuoteOptionId AND StatusCode=N'Received' AND IsDeleted=0) THROW 51000,N'Available financing option not found for tenant.',1;
-UPDATE Billing.PremiumFinanceQuoteOption SET IsSelected=0,StatusCode=CASE WHEN StatusCode=N'Received' THEN N'NotSelected' ELSE StatusCode END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@SelectedByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0;
+IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND StatusCode IN(N'OptionsReceived',N'OptionSelected') AND IsDeleted=0) THROW 51000,N'The request is not available for option selection.',1;
+IF EXISTS(SELECT 1 FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0) THROW 51000,N'An agreement already exists for this request.',1;
+IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceQuoteOption WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND PremiumFinanceQuoteOptionId=@PremiumFinanceQuoteOptionId AND StatusCode IN(N'Received',N'NotSelected') AND (QuoteExpirationDate IS NULL OR QuoteExpirationDate>=CONVERT(date,SYSUTCDATETIME())) AND IsDeleted=0) THROW 51000,N'Available financing option not found for tenant.',1;
+UPDATE Billing.PremiumFinanceQuoteOption SET IsSelected=0,StatusCode=CASE WHEN StatusCode IN(N'Received',N'Selected') THEN N'NotSelected' ELSE StatusCode END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@SelectedByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0;
 UPDATE Billing.PremiumFinanceQuoteOption SET IsSelected=1,StatusCode=N'Selected',SelectedDateUtc=SYSUTCDATETIME(),SelectedByUserId=@SelectedByUserId,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@SelectedByUserId WHERE TenantId=@TenantId AND PremiumFinanceQuoteOptionId=@PremiumFinanceQuoteOptionId;
 UPDATE Billing.PremiumFinanceRequest SET SelectedQuoteOptionId=@PremiumFinanceQuoteOptionId,StatusCode=N'OptionSelected',ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@SelectedByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND IsDeleted=0;
 INSERT Billing.PremiumFinanceActivity(PremiumFinanceActivityId,TenantId,PremiumFinanceRequestId,ActivityTypeCode,Subject,NewStatusCode,CreatedByName,CreatedByUserId) VALUES(NEWID(),@TenantId,@RequestId,N'OptionSelected',N'Financing option selected',N'OptionSelected',@SelectedByName,@SelectedByUserId);
@@ -241,13 +248,20 @@ COMMIT;
     {
         const string sql = """
 SET XACT_ABORT ON; BEGIN TRAN; DECLARE @OptionId UNIQUEIDENTIFIER,@PolicyId UNIQUEIDENTIFIER,@QuoteId UNIQUEIDENTIFIER,@AccountId UNIQUEIDENTIFIER,@Premium DECIMAL(18,2),@TaxFee DECIMAL(18,2),@ReceivableId UNIQUEIDENTIFIER;
-SELECT @OptionId=SelectedQuoteOptionId,@PolicyId=PolicyId,@QuoteId=QuoteId,@AccountId=AccountId,@Premium=PremiumAmount,@TaxFee=TaxAmount+FeeAmount FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0;
+SELECT @OptionId=SelectedQuoteOptionId,@PolicyId=PolicyId,@QuoteId=QuoteId,@AccountId=AccountId,@Premium=PremiumAmount,@TaxFee=TaxAmount+FeeAmount FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND StatusCode=N'OptionSelected' AND IsDeleted=0;
 IF @OptionId IS NULL THROW 51000,N'A financing option must be selected before application submission.',1;
 IF EXISTS(SELECT 1 FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0) THROW 51000,N'An agreement already exists for this request.',1;
-SELECT TOP 1 @ReceivableId=AgencyBillReceivableId FROM Billing.AgencyBillReceivable WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0 ORDER BY CreatedDateUtc DESC;
+DECLARE @Candidates TABLE(AgencyBillReceivableId UNIQUEIDENTIFIER);
+INSERT @Candidates SELECT r.AgencyBillReceivableId FROM Billing.AgencyBillReceivable r
+JOIN Billing.PremiumFinanceRequest f ON f.TenantId=r.TenantId AND f.AccountId=r.AccountId
+JOIN Policy.PolicyTerm t ON t.TenantId=r.TenantId AND t.PolicyTermId=r.PolicyTermId AND t.PolicyId=r.PolicyId AND t.IsDeleted=0 AND t.EffectiveDate=f.EffectiveDate
+WHERE f.TenantId=@TenantId AND f.PremiumFinanceRequestId=@PremiumFinanceRequestId AND r.IsDeleted=0 AND r.OriginalAmount=@Premium+@TaxFee
+AND (r.PolicyId=@PolicyId OR (@PolicyId IS NULL AND EXISTS(SELECT 1 FROM Submissions.BoundPolicy p WHERE p.TenantId=r.TenantId AND p.PolicyId=r.PolicyId AND p.QuoteId=@QuoteId AND p.IsDeleted=0)))
+AND NOT EXISTS(SELECT 1 FROM Billing.FinanceAgreement a WHERE a.TenantId=r.TenantId AND a.AgencyBillReceivableId=r.AgencyBillReceivableId AND a.StatusCode<>N'Cancelled' AND a.IsDeleted=0);
+IF (SELECT COUNT(*) FROM @Candidates)=1 SELECT @ReceivableId=AgencyBillReceivableId FROM @Candidates;
 DECLARE @Id UNIQUEIDENTIFIER=NEWID();
 INSERT Billing.FinanceAgreement(FinanceAgreementId,TenantId,AgencyBillReceivableId,FinanceCompanyId,AgreementNumber,FinancedAmount,DownPaymentAmount,FundingStatusCode,ExpectedFundingDate,CancellationProtectionDate,StatusCode,PremiumFinanceRequestId,PremiumFinanceQuoteOptionId,PolicyId,QuoteId,AccountId,OriginalPremiumAmount,TaxAndFeeAmount,AprPercent,FinanceChargeAmount,PaymentCount,PaymentAmount,NextPaymentDate,ApplicationStatusCode,SignatureStatusCode,AccountStatusCode,ProviderApplicationReference,CreatedDateUtc,CreatedByUserId,IsDeleted)
-SELECT @Id,@TenantId,@ReceivableId,@FinanceCompanyId,@AgreementNumber,qo.AmountFinanced,qo.DownPaymentAmount,N'Pending',@ExpectedFundingDate,@CancellationProtectionDate,N'Pending',@PremiumFinanceRequestId,@OptionId,@PolicyId,@QuoteId,@AccountId,@Premium,@TaxFee,qo.AprPercent,qo.FinanceChargeAmount,qo.PaymentCount,qo.PaymentAmount,qo.FirstPaymentDate,N'Submitted',N'NotSent',N'Current',@ProviderApplicationReference,SYSUTCDATETIME(),@SubmittedByUserId,0 FROM Billing.PremiumFinanceQuoteOption qo WHERE qo.TenantId=@TenantId AND qo.PremiumFinanceQuoteOptionId=@OptionId AND qo.FinanceCompanyId=@FinanceCompanyId AND qo.IsSelected=1 AND qo.IsDeleted=0;
+SELECT @Id,@TenantId,@ReceivableId,@FinanceCompanyId,@AgreementNumber,qo.AmountFinanced,qo.DownPaymentAmount,N'Pending',@ExpectedFundingDate,@CancellationProtectionDate,N'Pending',@PremiumFinanceRequestId,@OptionId,@PolicyId,@QuoteId,@AccountId,@Premium,@TaxFee,qo.AprPercent,qo.FinanceChargeAmount,qo.PaymentCount,qo.PaymentAmount,qo.FirstPaymentDate,N'Submitted',N'NotSent',N'Current',@ProviderApplicationReference,SYSUTCDATETIME(),@SubmittedByUserId,0 FROM Billing.PremiumFinanceQuoteOption qo WHERE qo.TenantId=@TenantId AND qo.PremiumFinanceQuoteOptionId=@OptionId AND qo.PremiumFinanceRequestId=@PremiumFinanceRequestId AND qo.FinanceCompanyId=@FinanceCompanyId AND qo.IsSelected=1 AND qo.StatusCode=N'Selected' AND (qo.QuoteExpirationDate IS NULL OR qo.QuoteExpirationDate>=CONVERT(date,SYSUTCDATETIME())) AND qo.IsDeleted=0;
 IF @@ROWCOUNT<>1 THROW 51000,N'Selected option does not match the submitted provider.',1;
 UPDATE Billing.PremiumFinanceRequest SET StatusCode=N'ApplicationSubmitted',SubmittedDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@SubmittedByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId;
 INSERT Billing.PremiumFinanceActivity(PremiumFinanceActivityId,TenantId,PremiumFinanceRequestId,FinanceAgreementId,ActivityTypeCode,Subject,NewStatusCode,ProviderReference,CreatedByName,CreatedByUserId) VALUES(NEWID(),@TenantId,@PremiumFinanceRequestId,@Id,N'ProviderContact',N'Application submission recorded',N'ApplicationSubmitted',@ProviderApplicationReference,@SubmittedByName,@SubmittedByUserId);
@@ -268,8 +282,16 @@ COMMIT; SELECT @Id;
 SET XACT_ABORT ON; BEGIN TRAN; DECLARE @RequestId UNIQUEIDENTIFIER,@OldStatus NVARCHAR(50);
 SELECT @RequestId=PremiumFinanceRequestId,@OldStatus=StatusCode FROM Billing.FinanceAgreement WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND IsDeleted=0;
 IF @RequestId IS NULL THROW 51000,N'Premium finance agreement not found for tenant.',1;
+IF @OldStatus IN(N'PaidOff',N'Cancelled') OR EXISTS(SELECT 1 FROM Billing.PremiumFinanceRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId AND StatusCode IN(N'Cancelled',N'Declined') AND IsDeleted=0) THROW 51000,N'Terminal financing records cannot be modified.',1;
+IF @StatusCode=N'Cancelled' THROW 51000,N'Use the dedicated financing cancellation action.',1;
+IF EXISTS(SELECT 1 FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND
+    ((COALESCE(@StatusCode,StatusCode)=N'Active' AND (COALESCE(@ApplicationStatusCode,ApplicationStatusCode,N'')<>N'Approved' OR COALESCE(@SignatureStatusCode,SignatureStatusCode,N'')<>N'Signed' OR COALESCE(@FundingStatusCode,FundingStatusCode)<>N'Funded' OR COALESCE(@FundedDate,FundedDate) IS NULL))
+    OR (COALESCE(@FundingStatusCode,FundingStatusCode)=N'Funded' AND COALESCE(@FundedDate,FundedDate) IS NULL)
+    OR (FundingStatusCode=N'Funded' AND COALESCE(@FundingStatusCode,FundingStatusCode)<>N'Funded')
+    OR (StatusCode=N'Active' AND COALESCE(@StatusCode,StatusCode) NOT IN(N'Active',N'PaidOff')))) THROW 51000,N'Activation requires approval, signature and dated funding; funded or active agreements cannot regress.',1;
 UPDATE Billing.FinanceAgreement SET ApplicationStatusCode=COALESCE(@ApplicationStatusCode,ApplicationStatusCode),SignatureStatusCode=COALESCE(@SignatureStatusCode,SignatureStatusCode),FundingStatusCode=COALESCE(@FundingStatusCode,FundingStatusCode),AccountStatusCode=COALESCE(@AccountStatusCode,AccountStatusCode),StatusCode=COALESCE(@StatusCode,StatusCode),DocumentId=COALESCE(@DocumentId,DocumentId),ESignEnvelopeId=COALESCE(@ESignEnvelopeId,ESignEnvelopeId),FundedDate=COALESCE(@FundedDate,FundedDate),NextPaymentDate=COALESCE(@NextPaymentDate,NextPaymentDate),ApprovedDateUtc=COALESCE(@ApprovedDateUtc,ApprovedDateUtc),ActivatedDateUtc=COALESCE(@ActivatedDateUtc,ActivatedDateUtc),PayoffAmount=COALESCE(@PayoffAmount,PayoffAmount),PayoffGoodThroughDate=COALESCE(@PayoffGoodThroughDate,PayoffGoodThroughDate),LastSynchronizedDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId;
-DECLARE @RequestStatus NVARCHAR(50)=CASE WHEN @ApplicationStatusCode=N'Declined' OR @SignatureStatusCode=N'Declined' THEN N'Declined' WHEN @StatusCode=N'Active' THEN N'Active' WHEN @ApplicationStatusCode=N'Approved' THEN N'Approved' WHEN @SignatureStatusCode=N'Signed' THEN N'PendingApproval' WHEN @SignatureStatusCode=N'Sent' THEN N'PendingSignature' ELSE NULL END;
+DECLARE @RequestStatus NVARCHAR(50);
+SELECT @RequestStatus=CASE WHEN StatusCode IN(N'Active',N'PaidOff') THEN N'Active' WHEN ApplicationStatusCode=N'Declined' OR SignatureStatusCode=N'Declined' THEN N'Declined' WHEN ApplicationStatusCode=N'Approved' THEN N'Approved' WHEN SignatureStatusCode=N'Signed' THEN N'PendingApproval' WHEN SignatureStatusCode IN(N'Sent',N'Delivered') THEN N'PendingSignature' ELSE N'ApplicationSubmitted' END FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId;
 IF @RequestStatus IS NOT NULL UPDATE Billing.PremiumFinanceRequest SET StatusCode=@RequestStatus,CompletedDateUtc=CASE WHEN @RequestStatus=N'Active' THEN COALESCE(CompletedDateUtc,SYSUTCDATETIME()) ELSE CompletedDateUtc END,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@RequestId;
 INSERT Billing.PremiumFinanceActivity(PremiumFinanceActivityId,TenantId,PremiumFinanceRequestId,FinanceAgreementId,ActivityTypeCode,Subject,Notes,OldStatusCode,NewStatusCode,CreatedByName,CreatedByUserId) VALUES(NEWID(),@TenantId,@RequestId,@FinanceAgreementId,N'StatusChanged',N'Financing agreement updated',@Notes,@OldStatus,COALESCE(@StatusCode,@OldStatus),@ModifiedByName,@ModifiedByUserId);
 COMMIT;
@@ -280,11 +302,16 @@ COMMIT;
     public async Task ReplacePaymentScheduleAsync(ReplacePremiumFinancePaymentScheduleRequest request, CancellationToken cancellationToken = default)
     {
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        using var tx = cn.BeginTransaction();
-        var exists = await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND IsDeleted=0;", request, tx, cancellationToken: cancellationToken));
-        if (exists != 1) throw new InvalidOperationException("Premium finance agreement not found for tenant.");
-        await cn.ExecuteAsync(new CommandDefinition("UPDATE Billing.PremiumFinancePaymentSchedule SET IsDeleted=1,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND IsDeleted=0;", request, tx, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction(System.Data.IsolationLevel.Serializable);
+        var agreement = await cn.QuerySingleOrDefaultAsync<PremiumFinanceAgreementDto>(new CommandDefinition("SELECT " + AgreementColumns + " FROM Billing.FinanceAgreement fa WITH(UPDLOCK,HOLDLOCK) JOIN Billing.FinanceCompany fc ON fc.FinanceCompanyId=fa.FinanceCompanyId AND fc.TenantId=fa.TenantId WHERE fa.TenantId=@TenantId AND fa.FinanceAgreementId=@FinanceAgreementId AND fa.IsDeleted=0;", request, tx, cancellationToken: cancellationToken))
+            ?? throw new InvalidOperationException("Premium finance agreement not found for tenant.");
+        var existing = (await cn.QueryAsync<PremiumFinancePaymentScheduleDto>(new CommandDefinition("SELECT * FROM Billing.PremiumFinancePaymentSchedule WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND IsDeleted=0;", request, tx, cancellationToken: cancellationToken))).AsList();
+        PremiumFinanceRules.ValidateSchedule(agreement, existing, request.Items);
+        await cn.ExecuteAsync(new CommandDefinition("UPDATE Billing.PremiumFinancePaymentSchedule SET IsDeleted=1,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND InstallmentNumber NOT IN @Numbers AND IsDeleted=0;", new { request.TenantId, request.FinanceAgreementId, request.ModifiedByUserId, Numbers=request.Items.Select(x=>x.InstallmentNumber).ToArray() }, tx, cancellationToken: cancellationToken));
         const string insert = """
+UPDATE Billing.PremiumFinancePaymentSchedule SET DueDate=@DueDate,ScheduledAmount=@ScheduledAmount,PrincipalAmount=@PrincipalAmount,FinanceChargeAmount=@FinanceChargeAmount,PaidAmount=@PaidAmount,PaidDate=@PaidDate,StatusCode=@StatusCode,ProviderPaymentReference=@ProviderPaymentReference,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId
+WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND InstallmentNumber=@InstallmentNumber AND IsDeleted=0;
+IF @@ROWCOUNT=0
 INSERT Billing.PremiumFinancePaymentSchedule(PremiumFinancePaymentScheduleId,TenantId,FinanceAgreementId,InstallmentNumber,DueDate,ScheduledAmount,PrincipalAmount,FinanceChargeAmount,PaidAmount,PaidDate,StatusCode,ProviderPaymentReference,CreatedDateUtc,CreatedByUserId,IsDeleted)
 VALUES(NEWID(),@TenantId,@FinanceAgreementId,@InstallmentNumber,@DueDate,@ScheduledAmount,@PrincipalAmount,@FinanceChargeAmount,@PaidAmount,@PaidDate,@StatusCode,@ProviderPaymentReference,SYSUTCDATETIME(),@ModifiedByUserId,0);
 """;
@@ -313,6 +340,7 @@ DECLARE @Id UNIQUEIDENTIFIER=NEWID(); INSERT Billing.PremiumFinanceActivity(Prem
     public async Task<Guid> LinkDocumentAsync(LinkPremiumFinanceDocumentRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = """
+SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN;
 IF NOT EXISTS(SELECT 1 FROM DMS.Document WHERE TenantId=@TenantId AND DocumentId=@DocumentId AND IsDeleted=0) THROW 51000,N'Document not found for tenant.',1;
 IF @PremiumFinanceRequestId IS NULL AND @FinanceAgreementId IS NULL THROW 51000,N'Request or agreement is required.',1;
 IF @PremiumFinanceRequestId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceRequest WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0) THROW 51000,N'Premium finance request not found for tenant.',1;
@@ -320,7 +348,7 @@ IF @FinanceAgreementId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Billing.FinanceA
 IF @PremiumFinanceRequestId IS NOT NULL AND @FinanceAgreementId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Billing.FinanceAgreement WHERE TenantId=@TenantId AND FinanceAgreementId=@FinanceAgreementId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0) THROW 51000,N'Agreement does not belong to the selected request.',1;
 IF NOT EXISTS(SELECT 1 FROM Billing.PremiumFinanceReferenceOption WHERE TenantId=@TenantId AND OptionGroupCode=N'DocumentRole' AND OptionCode=@DocumentRoleCode AND IsActive=1 AND IsDeleted=0) THROW 51000,N'Invalid premium finance document role.',1;
 DECLARE @Id UNIQUEIDENTIFIER=NEWID(); UPDATE Billing.PremiumFinanceDocument SET IsCurrent=0,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@CreatedByUserId WHERE TenantId=@TenantId AND DocumentRoleCode=@DocumentRoleCode AND ((@PremiumFinanceRequestId IS NOT NULL AND PremiumFinanceRequestId=@PremiumFinanceRequestId) OR (@FinanceAgreementId IS NOT NULL AND FinanceAgreementId=@FinanceAgreementId)) AND IsDeleted=0;
-INSERT Billing.PremiumFinanceDocument(PremiumFinanceDocumentId,TenantId,PremiumFinanceRequestId,FinanceAgreementId,DocumentId,DocumentRoleCode,IsCurrent,CreatedByUserId) VALUES(@Id,@TenantId,@PremiumFinanceRequestId,@FinanceAgreementId,@DocumentId,@DocumentRoleCode,1,@CreatedByUserId); SELECT @Id;
+INSERT Billing.PremiumFinanceDocument(PremiumFinanceDocumentId,TenantId,PremiumFinanceRequestId,FinanceAgreementId,DocumentId,DocumentRoleCode,IsCurrent,CreatedByUserId) VALUES(@Id,@TenantId,@PremiumFinanceRequestId,@FinanceAgreementId,@DocumentId,@DocumentRoleCode,1,@CreatedByUserId); COMMIT; SELECT @Id;
 """;
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleAsync<Guid>(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
@@ -344,7 +372,8 @@ ELSE BEGIN UPDATE Billing.FinanceCompany SET CompanyCode=@CompanyCode,CompanyNam
     {
         const string sql = """
 SET XACT_ABORT ON; BEGIN TRAN;
-UPDATE Billing.PremiumFinanceRequest SET StatusCode=N'Cancelled',CancelledDateUtc=SYSUTCDATETIME(),CompletedDateUtc=COALESCE(CompletedDateUtc,SYSUTCDATETIME()),CancellationReason=@Reason,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@CancelledByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0 AND StatusCode NOT IN(N'Active',N'Cancelled');
+IF EXISTS(SELECT 1 FROM Billing.FinanceAgreement WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND (FundingStatusCode=N'Funded' OR StatusCode IN(N'Active',N'PaidOff',N'Cancelled')) AND IsDeleted=0) THROW 51000,N'Funded agreements require a servicing settlement, not request cancellation.',1;
+UPDATE Billing.PremiumFinanceRequest SET StatusCode=N'Cancelled',CancelledDateUtc=SYSUTCDATETIME(),CompletedDateUtc=COALESCE(CompletedDateUtc,SYSUTCDATETIME()),CancellationReason=@Reason,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@CancelledByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0 AND StatusCode NOT IN(N'Active',N'Declined',N'Cancelled');
 IF @@ROWCOUNT<>1 THROW 51000,N'Premium finance request cannot be cancelled.',1;
 UPDATE Billing.FinanceAgreement SET StatusCode=N'Cancelled',ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@CancelledByUserId WHERE TenantId=@TenantId AND PremiumFinanceRequestId=@PremiumFinanceRequestId AND IsDeleted=0 AND StatusCode<>N'Active';
 INSERT Billing.PremiumFinanceActivity(PremiumFinanceActivityId,TenantId,PremiumFinanceRequestId,ActivityTypeCode,Subject,Notes,NewStatusCode,CreatedByName,CreatedByUserId) VALUES(NEWID(),@TenantId,@PremiumFinanceRequestId,N'StatusChanged',N'Premium finance request cancelled',@Reason,N'Cancelled',@CancelledByName,@CancelledByUserId);

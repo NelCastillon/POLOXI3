@@ -2,6 +2,7 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Features.PolicyCoverages;
+using System.ComponentModel.DataAnnotations;
 
 namespace Ams.Application;
 
@@ -25,6 +26,15 @@ public sealed class PolicyCoverageService : IPolicyCoverageService
 
     public Task<Guid> CreateAsync(CreatePolicyCoverageDetailRequest request, CancellationToken cancellationToken = default)
         => _repo.CreateAsync(request, cancellationToken);
+
+    public Task<Guid> SaveAsync(SavePolicyCoverageRequest request, CancellationToken cancellationToken = default)
+    {
+        Validator.ValidateObject(request, new ValidationContext(request), true);
+        foreach (var model in new object?[] { request.Create, request.Update }.Where(x => x is not null)
+            .Concat(request.CreateFields).Concat(request.UpdateFields).Concat(request.Create?.Fields ?? []))
+            Validator.ValidateObject(model!, new ValidationContext(model!), true);
+        return _repo.SaveAsync(request, cancellationToken);
+    }
 
     public Task UpdateAsync(Guid coverageDetailId, UpdatePolicyCoverageDetailRequest request, CancellationToken cancellationToken = default)
         => _repo.UpdateAsync(coverageDetailId, request, cancellationToken);

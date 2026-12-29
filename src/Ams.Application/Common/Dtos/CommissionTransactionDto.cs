@@ -14,5 +14,6 @@ public sealed class CommissionTransactionDto
     public decimal CommissionAmount { get; set; }
     public string StatusCode { get; set; } = string.Empty;
     public Guid? PayoutId { get; set; }
+    [System.Text.Json.Serialization.JsonConverter(typeof(Ams.Application.Common.Time.StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

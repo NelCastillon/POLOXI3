@@ -1,0 +1,34 @@
+@page "/signup/accept"
+@attribute [Microsoft.AspNetCore.Authorization.AllowAnonymous]
+@layout LoginLayout
+@using System.ComponentModel.DataAnnotations
+@using Ams.Application.Features.Tenants
+@using Microsoft.AspNetCore.Components.Forms
+@inject ApiClient Api
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Accept administrator invitation | AgencyBinder</PageTitle>
+<main class="invite-page"><section class="invite-story"><img src="/image/AgencyBinder.png" alt="AgencyBinder" width="187" height="152" /><span>VERIFIED AGENCY ADMINISTRATOR</span><h1>Your agency.<br />A secure foundation.</h1><p>Set your administrator password using the single-use invitation sent to your verified email.</p><ol><li><strong>Approved agency</strong>Platform review has authorized setup.</li><li><strong>Administrator acceptance</strong>You establish your own credentials.</li><li><strong>Controlled activation</strong>The platform team checks readiness and enables agency login.</li></ol><p><i class="bi bi-shield-lock"></i> Acceptance never automatically activates agency access.</p></section>
+<section class="invite-card"><i class="bi bi-envelope-check invite-icon"></i><h2>@(_accepted ? "Administrator account ready" : "Accept your invitation")</h2>
+@if (_accepted) { <div class="alert alert-success" role="status">Your password was securely saved. Contact the platform administrator for readiness review and agency activation before signing in.</div><a class="um-btn um-btn-ghost" href="/login">Return to sign in</a> }
+else { <p>Your invitation expires 24 hours after issuance. Resending invalidates older invitations.</p>
+@if (_loadError is not null) { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div> }
+<EditForm Model="_form" OnValidSubmit="AcceptAsync" FormName="administrator-invitation"><DataAnnotationsValidator /><ValidationSummary class="text-danger" /><fieldset disabled="@_busy">
+<label for="admin-token">Invitation code</label><InputTextArea id="admin-token" class="form-control" @bind-Value="_form.Token" rows="2" autocomplete="off" spellcheck="false" /><ValidationMessage For="() => _form.Token" class="text-danger" />
+<label for="admin-password">New password</label><InputText id="admin-password" type="password" class="form-control" @bind-Value="_form.Password" autocomplete="new-password" maxlength="256" /><p class="invite-hint">12–256 characters, including uppercase, lowercase, number, and symbol.</p>
+<label for="admin-confirm">Confirm password</label><InputText id="admin-confirm" type="password" class="form-control" @bind-Value="_form.ConfirmPassword" autocomplete="new-password" maxlength="256" /><ValidationMessage For="() => _form.ConfirmPassword" class="text-danger" />
+<button type="submit" class="um-btn um-btn-primary" disabled="@_busy">@(_busy ? "Securing your account…" : "Accept and set password")</button></fieldset></EditForm> }
+</section></main>
+@code {
+    private readonly AcceptanceForm _form = new();
+    private bool _busy, _accepted;
+    private string? _loadError;
+    protected override async Task OnAfterRenderAsync(bool firstRender) { if (!firstRender) return; var fragment = new Uri(Nav.Uri).Fragment; if (fragment.Length > 1) { _form.Token = fragment[1..]; try { await JS.InvokeVoidAsync("history.replaceState", null, "", "/signup/accept"); } catch (Exception ex) { _loadError = $"Could not clear the invitation URL: {ex.Message}"; } StateHasChanged(); } }
+    private async Task AcceptAsync() { if (_busy) return; _busy = true; _loadError = null; try { await Api.AcceptTenantAdministratorInvitationAsync(new(_form.Token.Trim(), _form.Password, _form.ConfirmPassword)); _accepted = true; _form.Token = _form.Password = _form.ConfirmPassword = ""; } catch (Exception ex) { _loadError = $"Acceptance failed: {ex.Message}"; } finally { _busy = false; } }
+    private sealed class AcceptanceForm {
+        [Required, StringLength(64,MinimumLength=64),RegularExpression("^[A-Fa-f0-9]{64}$")] public string Token { get; set; } = "";
+        [Required,StringLength(256,MinimumLength=12)] public string Password { get; set; } = "";
+        [Required,Compare(nameof(Password))] public string ConfirmPassword { get; set; } = "";
+    }
+}

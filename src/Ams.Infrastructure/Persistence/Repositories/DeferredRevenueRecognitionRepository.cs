@@ -205,6 +205,7 @@ DECLARE @DeferredGLAccountId uniqueidentifier;
 DECLARE @EntryNumber nvarchar(50);
 DECLARE @Description nvarchar(1000);
 DECLARE @JournalEntryId uniqueidentifier;
+DECLARE @RevenueChartId uniqueidentifier,@DeferredChartId uniqueidentifier;
 
 SELECT @ExistingJournalEntryId = r.JournalEntryId,
        @DeferredRevenueScheduleId = r.DeferredRevenueScheduleId,
@@ -237,18 +238,24 @@ IF NOT EXISTS (SELECT 1 FROM Finance.GLAccount WHERE GLAccountId = @RevenueGLAcc
 IF NOT EXISTS (SELECT 1 FROM Finance.GLAccount WHERE GLAccountId = @DeferredGLAccountId AND TenantId = @TenantId AND COALESCE(IsDeleted, 0) = 0)
     THROW 51005, 'Deferred revenue GL account was not found for the deferred revenue schedule.', 1;
 
+SELECT @RevenueChartId=a.ChartOfAccountId FROM Finance.GLAccount g JOIN Finance.ChartOfAccount a ON a.TenantId=g.TenantId AND a.AccountCode=g.AccountCode AND a.IsDeleted=0 AND a.IsActive=1 AND a.IsPostable=1 WHERE g.TenantId=@TenantId AND g.GLAccountId=@RevenueGLAccountId AND g.IsDeleted=0;
+SELECT @DeferredChartId=a.ChartOfAccountId FROM Finance.GLAccount g JOIN Finance.ChartOfAccount a ON a.TenantId=g.TenantId AND a.AccountCode=g.AccountCode AND a.IsDeleted=0 AND a.IsActive=1 AND a.IsPostable=1 WHERE g.TenantId=@TenantId AND g.GLAccountId=@DeferredGLAccountId AND g.IsDeleted=0;
+IF @RevenueChartId IS NULL OR @DeferredChartId IS NULL THROW 52640,N'Active postable chart mappings are required for deferred recognition.',1;
+
 SET @JournalEntryId = NEWID();
 SET @EntryNumber = CONCAT(N'DRR-', FORMAT(@RecognitionDate, 'yyyyMMdd'), N'-', LEFT(CONVERT(nvarchar(36), @RecognitionId), 8));
 SET @Description = CONCAT(N'Deferred revenue recognition ', LEFT(CONVERT(nvarchar(36), @RecognitionId), 8));
 
 BEGIN TRANSACTION;
+IF EXISTS(SELECT 1 FROM Finance.AccountingPeriod WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IsDeleted=0 AND @RecognitionDate BETWEEN StartDate AND EndDate AND StatusCode IN(N'Closed',N'Locked'))
+    THROW 52641,N'Deferred recognition cannot post in a closed or locked period.',1;
 
 INSERT INTO Finance.JournalEntry (JournalEntryId, TenantId, EntryNumber, EntryDate, Description, TotalDebit, TotalCredit, StatusCode, CreatedDateUtc, CreatedByUserId, ModifiedDateUtc, ModifiedByUserId, IsDeleted)
 VALUES (@JournalEntryId, @TenantId, @EntryNumber, @RecognitionDate, @Description, @Amount, @Amount, N'Posted', SYSUTCDATETIME(), @UserId, NULL, NULL, 0);
 
-INSERT INTO Finance.JournalEntryLine (LineId, JournalEntryId, GLAccountId, DebitAmount, CreditAmount, Description, LineOrder)
-VALUES (NEWID(), @JournalEntryId, @DeferredGLAccountId, @Amount, 0, N'Debit deferred revenue liability', 1),
-       (NEWID(), @JournalEntryId, @RevenueGLAccountId, 0, @Amount, N'Credit recognized revenue', 2);
+INSERT INTO Finance.JournalEntryLine (JournalEntryLineId, JournalEntryId, ChartOfAccountId, DebitAmount, CreditAmount, Memo, [LineNo], TenantId)
+VALUES (NEWID(), @JournalEntryId, @DeferredChartId, @Amount, 0, N'Debit deferred revenue liability', 1, @TenantId),
+       (NEWID(), @JournalEntryId, @RevenueChartId, 0, @Amount, N'Credit recognized revenue', 2, @TenantId);
 
 UPDATE Finance.DeferredRevenueRecognition
 SET JournalEntryId = @JournalEntryId,

@@ -45,6 +45,21 @@ public sealed class SaasTenantSecurityTests
     [InlineData(typeof(TenantsController))]
     [InlineData(typeof(TenantFeaturesController))]
     [InlineData(typeof(HealthChecksController))]
+    [InlineData(typeof(PlansController))]
+    [InlineData(typeof(SubscriptionsController))]
+    [InlineData(typeof(DeploymentBindingsController))]
+    [InlineData(typeof(DeploymentStampsController))]
+    [InlineData(typeof(RegionsController))]
+    [InlineData(typeof(TenantDomainsController))]
+    [InlineData(typeof(TenantQuotasController))]
+    [InlineData(typeof(QuotaRulesController))]
+    [InlineData(typeof(QuotaViolationsController))]
+    [InlineData(typeof(FeatureCatalogController))]
+    [InlineData(typeof(BackgroundJobsController))]
+    [InlineData(typeof(PlatformEventsController))]
+    [InlineData(typeof(UsageController))]
+    [InlineData(typeof(SlaDefinitionsController))]
+    [InlineData(typeof(SystemLogsController))]
     public void PlatformAdministration_RequiresExplicitRolePolicy(Type controller)
         => Assert.Equal("PlatformAdmin", Assert.Single(controller.GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>()).Policy);
 

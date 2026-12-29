@@ -10,5 +10,8 @@ public sealed class InvoiceDto
     public decimal TotalAmount { get; set; }
     public decimal BalanceAmount { get; set; }
     public int StatusCode { get; set; }
+    public string StatusName { get; set; } = string.Empty;
+    public string StatusValue { get; set; } = string.Empty;
+    public DateOnly DueDate { get; set; }
     public DateTime CreatedDateUtc { get; set; }
 }

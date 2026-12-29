@@ -305,7 +305,8 @@ SELECT @PortalProposalDeliveryId;
 
         var externalId = response.Headers.Location?.ToString();
         if (string.IsNullOrWhiteSpace(externalId) && response.Headers.TryGetValues("X-Envelope-Id", out var envelopeIds)) externalId = envelopeIds.FirstOrDefault();
-        externalId ??= $"esign:{dispatch.ProposalDeliveryDispatchId}";
+        if (string.IsNullOrWhiteSpace(externalId))
+            throw new InvalidOperationException("The e-signature provider accepted the request without an authoritative envelope ID. Reconcile the provider response before marking delivery complete.");
         return DeliveryResult.Sent(externalId, JsonSerializer.Serialize(new { statusCode = (int)response.StatusCode, body = responseBody }));
     }
 

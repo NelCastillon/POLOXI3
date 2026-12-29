@@ -1,4 +1,5 @@
 using Ams.Application.Abstractions.Persistence;
+using Ams.Application.Abstractions.Services;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Features.PolicyCertificates;
 using Dapper;
@@ -13,8 +14,15 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 public sealed class CertificateWorkflowRepository : ICertificateWorkflowRepository
 {
     private readonly ISqlConnectionFactory _connectionFactory;
+    private readonly ICertificatePdfRenderer _pdfRenderer;
+    private readonly IDocumentStorageService _storage;
 
-    public CertificateWorkflowRepository(ISqlConnectionFactory connectionFactory) => _connectionFactory = connectionFactory;
+    public CertificateWorkflowRepository(ISqlConnectionFactory connectionFactory, ICertificatePdfRenderer pdfRenderer, IDocumentStorageService storage)
+    {
+        _connectionFactory = connectionFactory;
+        _pdfRenderer = pdfRenderer;
+        _storage = storage;
+    }
 
     public async Task<CertificateWorkflowWorkspaceDto> GetWorkspaceAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
@@ -189,7 +197,7 @@ COMMIT;
         const string templateSql = """
 SELECT TOP 1 d.DocumentTemplateDefinitionId,d.TemplateCode,d.TemplateName,d.DocumentTypeCode,d.FormNumber,d.IsLicensedContent,v.DocumentTemplateVersionId,v.VersionNumber,v.ContentFormatCode,v.TemplateContent,v.StoragePath,v.StatusCode
 FROM DMS.DocumentTemplateDefinition d
-INNER JOIN DMS.DocumentTemplateVersion v ON v.DocumentTemplateDefinitionId=d.DocumentTemplateDefinitionId AND v.IsDeleted=0
+INNER JOIN DMS.DocumentTemplateVersion v ON v.DocumentTemplateDefinitionId=d.DocumentTemplateDefinitionId AND v.TenantId=d.TenantId AND v.IsDeleted=0
 WHERE d.TenantId=@TenantId AND d.DocumentTemplateDefinitionId=@DocumentTemplateDefinitionId AND d.IsDeleted=0 AND d.IsActive=1 AND (@DocumentTemplateVersionId IS NULL OR v.DocumentTemplateVersionId=@DocumentTemplateVersionId)
 ORDER BY CASE WHEN @DocumentTemplateVersionId IS NOT NULL AND v.DocumentTemplateVersionId=@DocumentTemplateVersionId THEN 0 ELSE 1 END,v.VersionNumber DESC;
 """;
@@ -199,16 +207,39 @@ ORDER BY CASE WHEN @DocumentTemplateVersionId IS NOT NULL AND v.DocumentTemplate
             throw new InvalidOperationException("Only published template versions can generate documents.");
         if (template.IsLicensedContent && string.IsNullOrWhiteSpace(template.StoragePath))
             throw new InvalidOperationException("Licensed template artwork is not configured. Upload the licensed template before generating this form.");
-        if (!string.IsNullOrWhiteSpace(template.StoragePath))
-            throw new InvalidOperationException("Stored template rendering requires a configured document rendering provider.");
         var certificateExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
             "SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM Policy.PolicyCertificate WHERE CertificateId=@CertificateId AND TenantId=@TenantId AND IsDeleted=0) THEN 1 ELSE 0 END AS bit);",
             request, transaction, cancellationToken: cancellationToken));
         if (!certificateExists) throw new InvalidOperationException("Certificate was not found for this tenant.");
 
-        var rendered = RenderTemplateContent(template, mergeData.RootElement);
-        var content = Encoding.UTF8.GetBytes(rendered);
-        var contentType = "text/html";
+        byte[]? artwork = null;
+        if (!string.IsNullOrWhiteSpace(template.StoragePath))
+        {
+            var download = await _storage.DownloadAsync(template.StoragePath, cancellationToken) ?? throw new InvalidOperationException("Stored licensed artwork was not found.");
+            await using var stream = download.Content;
+            using var buffer = new MemoryStream();
+            var block = new byte[81920];
+            int read;
+            while ((read = await stream.ReadAsync(block, cancellationToken)) > 0)
+            {
+                if (buffer.Length + read > 20_000_000) throw new InvalidOperationException("Stored artwork exceeds 20 MB.");
+                buffer.Write(block, 0, read);
+            }
+            artwork = buffer.ToArray();
+        }
+        byte[] content;
+        if (string.Equals(template.ContentFormatCode, "PDF", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Stored PDF artwork requires a licensed overlay renderer. PDF overlay is not enabled; use an approved HTML template.");
+        }
+        else if (string.Equals(template.ContentFormatCode, "HTML", StringComparison.OrdinalIgnoreCase))
+        {
+            if (artwork is not null) template = template with { TemplateContent = Encoding.UTF8.GetString(artwork) };
+            if (string.IsNullOrWhiteSpace(template.TemplateContent)) throw new InvalidOperationException("A published HTML template with configured content is required.");
+            content = await _pdfRenderer.RenderAsync(RenderTemplateContent(template, mergeData.RootElement), cancellationToken);
+        }
+        else throw new InvalidOperationException("Certificate artwork must be HTML or PDF.");
+        var contentType = "application/pdf";
         var contentHash = Convert.ToHexString(SHA256.HashData(content));
         var existingDocumentId = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(
             "SELECT GeneratedDocumentId FROM Policy.PolicyCertificate WHERE CertificateId=@CertificateId AND TenantId=@TenantId;", request, transaction, cancellationToken: cancellationToken));

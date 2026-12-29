@@ -108,12 +108,14 @@ public sealed class TenantOnboardingLifecycleTests
         Assert.Contains("VerifiedDateUtc IS NULL", source);
         Assert.Contains("VerificationExpiresDateUtc>SYSUTCDATETIME()", source);
         Assert.Contains("StatusCode=N'PendingApproval' AND VerifiedDateUtc IS NOT NULL", source);
-        Assert.DoesNotContain("INSERT Core.Tenant(", source);
+        var verification = source[source.IndexOf("public async Task<bool> VerifyAsync", StringComparison.Ordinal)..source.IndexOf("public async Task<IReadOnlyList<TenantOnboardingRequestDto>>", StringComparison.Ordinal)];
+        Assert.DoesNotContain("INSERT Core.Tenant(", verification);
+        Assert.Contains("N'Provisioning',0,@Actor", source);
         Assert.DoesNotContain("INSERT IAM.", source);
     }
 
     [OnboardingSqlFact]
-    public async Task SqlLifecycle_VerificationAndReviewAreSingleUseAndDoNotCreateTenants()
+    public async Task SqlLifecycle_VerificationAndReviewAreSingleUseAndCreateInactiveRegistryOnly()
     {
         var factory = new SqlConnectionFactory(Options.Create(new SqlOptions { ConnectionString = Environment.GetEnvironmentVariable("AMS_ONBOARDING_TEST_SQL")! }));
         var transactions = new PromotionTransaction(factory);
@@ -139,8 +141,13 @@ public sealed class TenantOnboardingLifecycleTests
             await service.ReviewAsync(id, new(true, "Approved for provisioning only"), Guid.NewGuid(), CancellationToken.None);
             await Assert.ThrowsAsync<ValidationException>(() => service.ReviewAsync(id, new(false, "Duplicate review"), Guid.NewGuid(), CancellationToken.None));
             Assert.Equal("Approved", await cn.ExecuteScalarAsync<string>("SELECT StatusCode FROM Core.TenantOnboardingRequest WHERE RequestId=@Id", new { Id = id }));
-            Assert.Equal(2, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Core.TenantOnboardingHistory WHERE RequestId=@Id AND TenantId=@Owner", new { Id = id, Owner = owner }));
-            Assert.Equal(before, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Core.Tenant"));
+            Assert.Equal(3, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Core.TenantOnboardingHistory WHERE RequestId=@Id AND TenantId=@Owner", new { Id = id, Owner = owner }));
+            Assert.Equal(before + 1, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Core.Tenant"));
+            var provisioned = await cn.ExecuteScalarAsync<Guid>("SELECT ProvisionedTenantId FROM Core.TenantOnboardingRequest WHERE RequestId=@Id",new { Id=id });
+            Assert.Equal("Provisioning",await cn.ExecuteScalarAsync<string>("SELECT StatusCode FROM Core.Tenant WHERE TenantId=@provisioned",new { provisioned }));
+            Assert.Equal(0,await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM IAM.[User] WHERE TenantId=@provisioned",new { provisioned }));
+            Assert.Equal(provisioned,await service.CompleteRegistryAsync(id,Guid.NewGuid(),CancellationToken.None));
+            Assert.Equal(before + 1,await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Core.Tenant"));
             return await Task.FromException<bool>(new RollbackTestException());
         }, CancellationToken.None));
         Assert.Equal(0, await connection.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Core.TenantOnboardingRequest WHERE RequestId IN(@Id,@ExpiredId)", new { Id = id, ExpiredId = expiredId }));

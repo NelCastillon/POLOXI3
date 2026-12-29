@@ -22,5 +22,6 @@ public sealed class CommissionForecastDto
     public string ScenarioCode { get; set; } = string.Empty;
     public string StatusCode { get; set; } = string.Empty;
     public string Notes { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonConverter(typeof(Ams.Application.Common.Time.StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

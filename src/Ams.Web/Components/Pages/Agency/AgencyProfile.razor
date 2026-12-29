@@ -5,6 +5,7 @@
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
 @inject BreadcrumbService Breadcrumbs
+@inject IJSRuntime JS
 
 <PageTitle>Agency Profile - Agency Setup</PageTitle>
 
@@ -17,7 +18,7 @@
         </button>
         <a class="um-btn um-btn-ghost" href="/tenant/agency/branding"><i class="bi bi-palette" aria-hidden="true"></i> Branding</a>
         <a class="um-btn um-btn-ghost" href="/tenant/agency/hours"><i class="bi bi-clock" aria-hidden="true"></i> Hours</a>
-        <button class="um-btn um-btn-primary" type="button" @onclick="OpenEditModal"><i class="bi bi-pencil-square" aria-hidden="true"></i> Edit Profile</button>
+        <button class="um-btn um-btn-primary" type="button" @onclick="OpenEditModal" disabled="@(_loading || _profile is null)"><i class="bi bi-pencil-square" aria-hidden="true"></i> Edit Profile</button>
     </Actions>
 </AppPageHeader>
 
@@ -85,13 +86,13 @@
         </div>
         <div class="ap-command-actions">
             <button class="um-btn um-btn-ghost" type="button" @onclick="CopyProfileSummaryAsync" disabled="@(_profile is null)"><i class="bi bi-clipboard" aria-hidden="true"></i> Copy Summary</button>
-            <button class="um-btn um-btn-primary" type="button" @onclick="OpenEditModal"><i class="bi bi-pencil-square" aria-hidden="true"></i> Update</button>
+            <button class="um-btn um-btn-primary" type="button" @onclick="OpenEditModal" disabled="@(_loading || _profile is null)"><i class="bi bi-pencil-square" aria-hidden="true"></i> Update</button>
         </div>
     </section>
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="alert alert-danger ap-load-error" role="alert"><i class="bi bi-exclamation-triangle-fill me-2" aria-hidden="true"></i>@_loadError</div>
+        <div class="alert alert-danger ap-load-error" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;"><i class="bi bi-exclamation-triangle-fill me-2" aria-hidden="true"></i>@_loadError</div>
     }
 
     <section class="ap-content-grid">
@@ -105,12 +106,34 @@
                 <div class="ap-empty-state">
                     <i class="bi bi-building" aria-hidden="true"></i>
                     <strong>No agency profile found</strong>
-                    <span>Create the agency identity record used by tenant operations.</span>
-                    <button class="um-btn um-btn-primary" type="button" @onclick="OpenEditModal"><i class="bi bi-plus-lg" aria-hidden="true"></i> Create Profile</button>
+                    <span>Complete agency onboarding to establish the identity record before editing.</span>
+                    <a class="um-btn um-btn-primary" href="/admin/system/onboarding"><i class="bi bi-arrow-up-right" aria-hidden="true"></i> Agency Onboarding</a>
                 </div>
             }
             else
             {
+                @if (ShowTab("users"))
+                {
+                    <section class="ap-section">
+                        <div class="ap-section-header"><i class="bi bi-people"></i><div><strong>Agency Users</strong><span>Current tenant IAM accounts. Select a user to view their identity, roles and security details.</span></div></div>
+                        <a class="um-btn um-btn-ghost" href="/iam/users">Manage Users</a>
+                        <div class="ap-record-scroll"><table class="ap-record-table"><thead><tr><th>User</th><th>Email</th><th>Roles</th><th>Status</th><th>Details</th></tr></thead><tbody>
+                        @foreach (var user in _users)
+                        {
+                            <tr @key="user.UserId"><td>@user.FullName<small>@user.UserName</small></td><td>@user.Email</td><td>@DisplayValue(user.AssignedRoleNames)</td><td>@user.StatusCode</td><td><a href="@($"/iam/users/{user.UserId}")">View user <i class="bi bi-arrow-up-right"></i></a></td></tr>
+                        }
+                        @if (_users.Count == 0) { <tr><td colspan="5">No users are available. Check the load error above if loading failed.</td></tr> }
+                        </tbody></table></div>
+                    </section>
+                }
+                @if (ShowTab("branches"))
+                {
+                    <section class="ap-section"><div class="ap-section-header"><i class="bi bi-diagram-3"></i><div><strong>Agency Branches</strong><span>Persisted operating locations for this tenant.</span></div></div><a class="um-btn um-btn-ghost" href="/tenant/agency/branches">Manage Branches</a><div class="ap-record-scroll"><table class="ap-record-table"><thead><tr><th>Branch</th><th>Code</th><th>Location</th><th>Active</th></tr></thead><tbody>@foreach (var branch in _branches) { <tr @key="branch.BranchId"><td>@branch.BranchName</td><td>@branch.BranchCode</td><td>@branch.City @branch.StateProvince</td><td>@(branch.IsActive ? "Yes" : "No")</td></tr> }@if (_branches.Count == 0) { <tr><td colspan="4">No branches are available. Check the load error above if loading failed.</td></tr> }</tbody></table></div></section>
+                }
+                @if (ShowTab("carriers"))
+                {
+                    <section class="ap-section"><div class="ap-section-header"><i class="bi bi-building-gear"></i><div><strong>Agency Carriers</strong><span>Persisted agency carrier records; not a computed appointment certification.</span></div></div><a class="um-btn um-btn-ghost" href="/tenant/agency/carriers">Manage Carriers</a><div class="ap-record-scroll"><table class="ap-record-table"><thead><tr><th>Carrier</th><th>NAIC</th><th>Rating</th><th>Active</th></tr></thead><tbody>@foreach (var carrier in _carriers) { <tr @key="carrier.CarrierId"><td>@carrier.CarrierName</td><td>@carrier.NaicCode</td><td>@carrier.AmBestRating</td><td>@(carrier.IsActive ? "Yes" : "No")</td></tr> }@if (_carriers.Count == 0) { <tr><td colspan="4">No carriers are available. Check the load error above if loading failed.</td></tr> }</tbody></table></div></section>
+                }
                 @if (ShowTab("overview"))
                 {
                     <section class="ap-section">
@@ -191,7 +214,7 @@
                             @Field("Currency", _profile.CurrencyCode)
                             @Field("Time Zone", _profile.TimeZoneId)
                             @Field("Branches", _branchCount.ToString("N0"))
-                            @Field("Staff", _staffCount.ToString("N0"))
+                @Field("Users", CountLabel("Users", _staffCount))
                             @Field("Appointed Carriers", _carrierCount.ToString("N0"))
                         </div>
                     </section>
@@ -256,31 +279,32 @@
                         <div class="um-field">
                             <label>DBA / Trade Name</label>
                             <InputText class="um-input" @bind-Value="_form.DbaName" />
+                            <ValidationMessage For="() => _form.DbaName" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>NPN</label>
-                            <InputText class="um-input ap-mono" @bind-Value="_form.Npn" />
+                            <InputText class="um-input ap-mono" @bind-Value="_form.Npn" disabled />
+                            <small>NPN is not stored by the current agency profile schema.</small>
                         </div>
                         <div class="um-field">
                             <label>FEIN / Tax ID</label>
                             <InputText class="um-input ap-mono" @bind-Value="_form.Fein" />
+                            <ValidationMessage For="() => _form.Fein" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>Entity Type</label>
-                            <InputSelect class="um-input" @bind-Value="_form.EntityType">
-                                @foreach (var option in EntityTypeOptions)
-                                {
-                                    <option value="@option">@option</option>
-                                }
-                            </InputSelect>
+                            <InputText class="um-input" @bind-Value="_form.EntityType" />
+                            <ValidationMessage For="() => _form.EntityType" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>License Number</label>
                             <InputText class="um-input ap-mono" @bind-Value="_form.LicenseNumber" />
+                            <ValidationMessage For="() => _form.LicenseNumber" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>Domicile State</label>
-                            <InputText class="um-input" @bind-Value="_form.DomicileState" />
+                            <input class="um-input" value="@_form.StateProvince" disabled />
+                            <small>The agency profile stores headquarters state only.</small>
                         </div>
 
                         <div class="ap-form-section ap-form-section--full"><i class="bi bi-geo-alt" aria-hidden="true"></i><span><strong>Contact & address</strong><small>Primary contact and headquarters information.</small></span></div>
@@ -290,7 +314,8 @@
                         </div>
                         <div class="um-field ap-form-section--full">
                             <label>Address Line 2</label>
-                            <InputText class="um-input" @bind-Value="_form.AddressLine2" />
+                            <InputText class="um-input" @bind-Value="_form.AddressLine2" disabled />
+                            <small>Address line 2 is not stored by the current agency profile schema.</small>
                         </div>
                         <div class="um-field">
                             <label>City</label>
@@ -348,7 +373,17 @@
                         </div>
                         <div class="um-field ap-form-section--full">
                             <label>Time Zone <span class="text-danger">*</span></label>
-                            <InputText class="um-input" @bind-Value="_form.TimeZoneId" />
+                            <InputSelect class="um-input" @bind-Value="_form.TimeZoneId">
+                                <option value="">Select timezone...</option>
+                                @if (!string.IsNullOrWhiteSpace(_form.TimeZoneId) && !_timezones.Contains(_form.TimeZoneId))
+                                {
+                                    <option value="@_form.TimeZoneId">@_form.TimeZoneId (current setting)</option>
+                                }
+                                @foreach (var timezone in _timezones)
+                                {
+                                    <option value="@timezone">@timezone</option>
+                                }
+                            </InputSelect>
                         </div>
 
                         @if (!string.IsNullOrWhiteSpace(_formError))
@@ -381,14 +416,16 @@
 </style>
 
 @code {
-    private static readonly string[] EntityTypeOptions = ["", "Corporation", "LLC", "Partnership", "Sole Proprietor", "Nonprofit", "Other"];
     private static readonly TabItem[] Tabs =
     [
         new("overview", "Overview", "bi-speedometer2"),
         new("legal", "Legal", "bi-bank"),
         new("contact", "Contact", "bi-geo-alt"),
         new("compliance", "Compliance", "bi-shield-check"),
-        new("operations", "Operations", "bi-gear-wide-connected")
+        new("operations", "Operations", "bi-gear-wide-connected"),
+        new("users", "Users", "bi-people"),
+        new("branches", "Branches", "bi-diagram-3"),
+        new("carriers", "Carriers", "bi-building-gear")
     ];
 
     private Guid _tenantId;
@@ -399,6 +436,10 @@
     private int _branchCount;
     private int _staffCount;
     private int _carrierCount;
+    private List<UserDto> _users = [];
+    private readonly HashSet<string> _failedSections = [];
+    private List<BranchDto> _branches = [];
+    private List<CarrierDto> _carriers = [];
     private string _activeTab = "overview";
     private string? _loadError;
     private string? _formError;
@@ -423,25 +464,25 @@
     private string EoDetail => _profile?.EoExpiryDate is DateTime expiry ? $"Expires {expiry:MMM d, yyyy}" : "No expiration date configured";
     private string EoRenewalWindow => _profile?.EoExpiryDate is DateTime expiry ? (expiry.Date - DateTime.Today).TotalDays switch { < 0 => "Expired", <= 45 => "Renewal due now", <= 90 => "Renewal upcoming", _ => "Outside renewal window" } : "Unknown";
     private int ProfileReadinessScore => _profile is null ? 0 : Math.Clamp(Checklist.Count(c => c.Done) * 100 / Math.Max(1, Checklist.Count), 0, 100);
-    private string ProfileReadinessSummary => ProfileReadinessScore >= 90 ? "Agency profile is enterprise ready" : ProfileReadinessScore >= 70 ? "Core profile is ready with some gaps" : "Complete missing identity and compliance details";
+    private string ProfileReadinessSummary => ProfileReadinessScore >= 90 ? "Profile completeness checks passed; not a compliance certification" : ProfileReadinessScore >= 70 ? "Core profile is ready with some gaps" : "Complete missing identity and compliance details";
 
     private IReadOnlyList<ChecklistItem> Checklist =>
     [
         new("Legal identity", !string.IsNullOrWhiteSpace(_profile?.AgencyName) && !string.IsNullOrWhiteSpace(_profile?.EntityType), "Agency name and entity type"),
         new("Tax and licensing", !string.IsNullOrWhiteSpace(_profile?.Fein) || !string.IsNullOrWhiteSpace(_profile?.LicenseNumber), "FEIN or license number"),
-        new("Primary contact", !string.IsNullOrWhiteSpace(_profile?.Phone) || !string.IsNullOrWhiteSpace(_profile?.Email), "Phone or email configured"),
-        new("Headquarters", !string.IsNullOrWhiteSpace(_profile?.AddressLine1) && !string.IsNullOrWhiteSpace(_profile?.City), "Address and city configured"),
+        new("Primary contact", HasProfileValue(_profile?.Phone) || (HasProfileValue(_profile?.Email) && !string.Equals(_profile?.Email, "agency@example.com", StringComparison.OrdinalIgnoreCase)), "Phone or email configured"),
+        new("Headquarters", HasProfileValue(_profile?.AddressLine1) && HasProfileValue(_profile?.City), "Address and city configured"),
         new("E&O coverage", _profile?.EoExpiryDate is not null && !EoIsExpired, "Active E&O expiration date"),
-        new("Operating footprint", _branchCount > 0 && _staffCount > 0, "Branches and staff loaded")
+        new("Operating footprint", !_failedSections.Contains("Branches") && !_failedSections.Contains("Users") && _branchCount > 0 && _staffCount > 0, "Branches and users loaded")
     ];
 
     private IEnumerable<KpiItem> Kpis =>
     [
         new("overview", "Readiness", "bi-speedometer2", $"{ProfileReadinessScore}%", "profile score", "Show the enterprise readiness overview", ProfileReadinessScore >= 80 ? "green" : "amber"),
-        new("legal", "Branches", "bi-diagram-3", _branchCount.ToString("N0"), "operating footprint", "Show legal profile details", "blue"),
-        new("contact", "Staff", "bi-people", _staffCount.ToString("N0"), "active users", "Show contact and headquarters details", "purple"),
+        new("branches", "Branches", "bi-diagram-3", CountLabel("Branches", _branchCount), "registered locations", "Show agency branch records", "blue"),
+        new("users", "Users", "bi-people", CountLabel("Users", _staffCount), _failedSections.Contains("Users") ? "User load failed" : $"{_users.Count(x => x.StatusCode == "Active")} active accounts", "Show real IAM users and user details", "purple"),
         new("compliance", "E&O", "bi-shield-check", _profile?.EoExpiryDate?.ToString("MMM d") ?? "Missing", ComplianceSummary, "Show E&O compliance details", EoIsExpired || EoExpiresSoon ? "red" : "green"),
-        new("operations", "Carriers", "bi-building-gear", _carrierCount.ToString("N0"), "appointed markets", "Show operating standards", "slate")
+        new("carriers", "Carriers", "bi-building-gear", CountLabel("Carriers", _carrierCount), "registered carriers", "Show agency carrier records", "slate")
     ];
 
     private IEnumerable<PriorityAction> PriorityActions => Checklist.Where(c => !c.Done).Take(3).Select(c => new PriorityAction(c.Label, c.Detail, ActionIcon(c.Label), ActionTab(c.Label))).DefaultIfEmpty(new("Review profile", "All critical profile checks are complete", "bi-check2-circle", "overview"));
@@ -456,22 +497,26 @@
         await LoadAsync();
     }
 
+    private IReadOnlyList<string> _timezones = [];
     private async Task LoadAsync()
     {
         _loading = true;
         _loadError = null;
+        _failedSections.Clear();
+        _branchCount = _staffCount = _carrierCount = 0;
         try
         {
-            var profileTask = Api.GetAgencyProfileAsync(_tenantId);
-            var branchesTask = Api.SearchBranchesAsync(_tenantId, null, pageSize: 1);
-            var carriersTask = Api.SearchCarriersAsync(_tenantId, null, pageSize: 1);
-            var staffTask = Api.GetStaffAsync(_tenantId);
-            await Task.WhenAll(profileTask, branchesTask, carriersTask, staffTask);
-
-            _profile = await profileTask;
-            _branchCount = (await branchesTask)?.TotalCount ?? 0;
-            _carrierCount = (await carriersTask)?.TotalCount ?? 0;
-            _staffCount = (await staffTask)?.Count ?? 0;
+            _profile = await Api.GetAgencyProfileAsync(_tenantId);
+            _users = [];
+            _branches = [];
+            _carriers = [];
+            await LoadSectionAsync("Users", async () => _users = await LoadPagesAsync((page) => Api.SearchUsersAsync(_tenantId, pageNumber: page, pageSize: 100), x => x.UserId));
+            await LoadSectionAsync("Branches", async () => _branches = await LoadPagesAsync((page) => Api.SearchBranchesAsync(_tenantId, pageNumber: page, pageSize: 100), x => x.BranchId));
+            await LoadSectionAsync("Carriers", async () => _carriers = await LoadPagesAsync((page) => Api.SearchCarriersAsync(_tenantId, pageNumber: page, pageSize: 100), x => x.CarrierId));
+            await LoadSectionAsync("Time zones", async () => _timezones = await Api.GetTimeZoneOptionsAsync());
+            _branchCount = _branches.Count;
+            _carrierCount = _carriers.Count;
+            _staffCount = _users.Count;
         }
         catch (Exception ex)
         {
@@ -508,6 +553,7 @@
 
     private async Task SaveProfileAsync()
     {
+        if (_saving) return;
         _saving = true;
         _formError = null;
         try
@@ -519,7 +565,7 @@
                 _form.Fein,
                 _form.EntityType,
                 _form.LicenseNumber,
-                _form.DomicileState,
+                _form.StateProvince,
                 _form.Phone,
                 _form.Email,
                 _form.Website,
@@ -551,12 +597,35 @@
         }
     }
 
-    private Task CopyProfileSummaryAsync()
+    private async Task CopyProfileSummaryAsync()
     {
-        if (_profile is null) return Task.CompletedTask;
-        var summary = $"{_profile.AgencyName} | {_profile.City}, {_profile.StateProvince} | {ComplianceSummary} | Branches: {_branchCount} | Staff: {_staffCount} | Carriers: {_carrierCount}";
-        ShowToast($"Profile summary ready: {summary}");
-        return Task.CompletedTask;
+        if (_profile is null) return;
+        var summary = $"{_profile.AgencyName} | {_profile.City}, {_profile.StateProvince} | {ComplianceSummary} | Branches: {_branchCount} | Users: {_staffCount} | Carriers: {_carrierCount}";
+        try { await JS.InvokeVoidAsync("navigator.clipboard.writeText", summary); ShowToast("Agency profile summary copied."); }
+        catch (Exception ex) { ShowToast($"Copy failed: {ex.Message}", true); }
+    }
+
+    private async Task LoadSectionAsync(string label, Func<Task> load)
+    {
+        try { await load(); }
+        catch (Exception ex) { _failedSections.Add(label); _loadError = string.Join(" ", new[] { _loadError, $"{label} load failed: {ex.Message}" }.Where(x => !string.IsNullOrWhiteSpace(x))); }
+    }
+
+    private string CountLabel(string section, int count) => _failedSections.Contains(section) ? "Unavailable" : count.ToString("N0");
+    private static bool HasProfileValue(string? value) => !string.IsNullOrWhiteSpace(value) && !string.Equals(value.Trim(), "N/A", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<List<T>> LoadPagesAsync<T>(Func<int, Task<PagedResult<T>?>> load, Func<T, Guid> identity)
+    {
+        var rows = new List<T>();
+        var seen = new HashSet<Guid>();
+        for (var page = 1; ; page++)
+        {
+            var result = await load(page) ?? throw new InvalidOperationException("The API returned no response.");
+            var added = result.Items.Where(x => seen.Add(identity(x))).ToList();
+            rows.AddRange(added);
+            if (rows.Count >= result.TotalCount) return rows;
+            if (added.Count == 0) throw new InvalidOperationException("Incomplete results. Refresh to retry.");
+        }
     }
 
     private void SetTab(string key) => _activeTab = key;
@@ -582,21 +651,21 @@
     private sealed class AgencyProfileForm
     {
         [Required, StringLength(200)] public string AgencyName { get; set; } = string.Empty;
-        [StringLength(200)] public string? DbaName { get; set; }
+        [StringLength(255)] public string? DbaName { get; set; }
         [StringLength(100)] public string? Npn { get; set; }
-        [StringLength(100)] public string? Fein { get; set; }
-        [StringLength(50)] public string? EntityType { get; set; }
+        [StringLength(50)] public string? Fein { get; set; }
+        [StringLength(100)] public string? EntityType { get; set; }
         [StringLength(100)] public string? LicenseNumber { get; set; }
         [StringLength(50)] public string? DomicileState { get; set; }
-        [StringLength(50)] public string? Phone { get; set; }
-        [EmailAddress, StringLength(254)] public string? Email { get; set; }
+        [Required, StringLength(20)] public string? Phone { get; set; }
+        [Required, EmailAddress, StringLength(200)] public string? Email { get; set; }
         [StringLength(255)] public string? Website { get; set; }
-        [StringLength(255)] public string? AddressLine1 { get; set; }
+        [Required, StringLength(255)] public string? AddressLine1 { get; set; }
         [StringLength(255)] public string? AddressLine2 { get; set; }
-        [StringLength(100)] public string? City { get; set; }
-        [StringLength(50)] public string? StateProvince { get; set; }
-        [StringLength(30)] public string? PostalCode { get; set; }
-        [StringLength(100)] public string? CountryCode { get; set; } = "United States";
+        [Required, StringLength(100)] public string? City { get; set; }
+        [Required, StringLength(50)] public string? StateProvince { get; set; }
+        [Required, StringLength(10)] public string? PostalCode { get; set; }
+        [StringLength(100)] public string? CountryCode { get; set; }
         [StringLength(150)] public string? EoCarrier { get; set; }
         [StringLength(100)] public string? EoPolicyNumber { get; set; }
         [Range(0, 999999999)] public decimal? EoCoverageLimit { get; set; }
@@ -622,7 +691,7 @@
             City = dto?.City,
             StateProvince = dto?.StateProvince,
             PostalCode = dto?.PostalCode,
-            CountryCode = dto?.CountryCode ?? "United States",
+            CountryCode = dto?.CountryCode,
             EoCarrier = dto?.EoCarrier,
             EoPolicyNumber = dto?.EoPolicyNumber,
             EoCoverageLimit = dto?.EoCoverageLimit,

@@ -82,13 +82,21 @@ public sealed class PaymentPlatformService : IPaymentPlatformService
     {
         var credential = await GetCredentialAsync(request.PaymentGatewayCredentialId, request.TenantId, cancellationToken);
         var gateway = EnsureGateway(credential.ProviderCode);
-        var original = await FindLatestProviderOperationAsync(request.TenantId, request.PaymentId, cancellationToken);
-        var operation = CreateOperation(request.TenantId, request.PaymentId, credential, PaymentProcessorOperationType.Refund, request.Amount, "USD", request);
-        var operationId = await _repository.CreateOperationAsync(operation, cancellationToken);
-        operation.PaymentProcessorOperationId = operationId;
-        var result = await gateway.RefundAsync(await CreateContextAsync(credential, cancellationToken), request, original?.ProviderOperationId, cancellationToken);
-        ApplyResult(operation, result);
-        await _repository.UpdateOperationAsync(operation, cancellationToken);
+        var operation = await _repository.ReserveReversalAsync(request.TenantId, request.PaymentId, credential.PaymentGatewayCredentialId, request.Amount, false, JsonSerializer.Serialize(request), cancellationToken);
+        try
+        {
+            var result = await gateway.RefundAsync(await CreateContextAsync(credential, cancellationToken), request, operation.ProviderOperationId, cancellationToken);
+            ApplyResult(operation, result);
+        }
+        catch (Exception ex)
+        {
+            operation.ProviderOperationId = null;
+            operation.CompletedDateUtc = null;
+            operation.StatusCode = PaymentProcessorOperationStatus.RequiresAction.ToString();
+            operation.FailureMessage = $"Provider outcome is uncertain; reconcile before retrying: {ex.Message}";
+        }
+        operation.NextRetryDateUtc = null;
+        await _repository.UpdateOperationAsync(operation, cancellationToken.IsCancellationRequested ? CancellationToken.None : cancellationToken);
         return operation;
     }
 
@@ -96,17 +104,44 @@ public sealed class PaymentPlatformService : IPaymentPlatformService
     {
         var credential = await GetCredentialAsync(request.PaymentGatewayCredentialId, request.TenantId, cancellationToken);
         var gateway = EnsureGateway(credential.ProviderCode);
-        var original = await FindLatestProviderOperationAsync(request.TenantId, request.PaymentId, cancellationToken);
-        var operation = CreateOperation(request.TenantId, request.PaymentId, credential, PaymentProcessorOperationType.Void, null, "USD", request);
-        var operationId = await _repository.CreateOperationAsync(operation, cancellationToken);
-        operation.PaymentProcessorOperationId = operationId;
-        var result = await gateway.VoidAsync(await CreateContextAsync(credential, cancellationToken), request, original?.ProviderOperationId, cancellationToken);
-        ApplyResult(operation, result);
-        await _repository.UpdateOperationAsync(operation, cancellationToken);
+        var operation = await _repository.ReserveReversalAsync(request.TenantId, request.PaymentId, credential.PaymentGatewayCredentialId, null, true, JsonSerializer.Serialize(request), cancellationToken);
+        try
+        {
+            var result = await gateway.VoidAsync(await CreateContextAsync(credential, cancellationToken), request, operation.ProviderOperationId, cancellationToken);
+            ApplyResult(operation, result);
+        }
+        catch (Exception ex)
+        {
+            operation.CompletedDateUtc = null;
+            operation.StatusCode = PaymentProcessorOperationStatus.RequiresAction.ToString();
+            operation.FailureMessage = $"Provider outcome is uncertain; reconcile before retrying: {ex.Message}";
+        }
+        operation.NextRetryDateUtc = null;
+        await _repository.UpdateOperationAsync(operation, cancellationToken.IsCancellationRequested ? CancellationToken.None : cancellationToken);
         return operation;
     }
 
     public async Task<Guid> IngestWebhookAsync(PaymentWebhookIngestRequest request, CancellationToken cancellationToken = default)
+        => await IngestVerifiedWebhookAsync(request, cancellationToken);
+
+    public async Task<PaymentProcessorOperationDto> ReconcileAsync(Guid operationId, Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        var operation = await _repository.GetOperationByIdAsync(operationId, cancellationToken) ?? throw new InvalidOperationException("Payment operation not found.");
+        if (tenantId == Guid.Empty || operation.TenantId != tenantId) throw new InvalidOperationException("Payment operation does not belong to the tenant.");
+        if (operation.OperationType is not (nameof(PaymentProcessorOperationType.Refund) or nameof(PaymentProcessorOperationType.Void))) throw new InvalidOperationException("Only reversal operations can be reconciled here.");
+        if (string.IsNullOrWhiteSpace(operation.ProviderOperationId)) throw new InvalidOperationException("No provider reversal ID was returned. Resolve the uncertain request through the provider portal; do not redispatch.");
+        if (operation.OperationType == nameof(PaymentProcessorOperationType.Refund) && !operation.ProviderOperationId.StartsWith("re_", StringComparison.Ordinal) && operation.ProviderCode == PaymentProcessorCodes.Stripe)
+            throw new InvalidOperationException("A Stripe refund ID is required, not the original payment intent ID.");
+        var credential = await GetCredentialAsync(operation.PaymentGatewayCredentialId, tenantId, cancellationToken);
+        var result = await EnsureGateway(credential.ProviderCode).ReconcileAsync(await CreateContextAsync(credential, cancellationToken), operation.OperationType, operation.ProviderOperationId, operation.Amount, operation.CurrencyCode, cancellationToken);
+        if (!result.IsSuccess) throw new InvalidOperationException(result.FailureMessage ?? "Provider reconciliation failed.");
+        ApplyResult(operation, result);
+        operation.NextRetryDateUtc = null;
+        await _repository.UpdateOperationAsync(operation, cancellationToken);
+        return operation;
+    }
+
+    private async Task<Guid> IngestVerifiedWebhookAsync(PaymentWebhookIngestRequest request, CancellationToken cancellationToken)
     {
         var eventId = await _repository.CreateWebhookEventAsync(request, cancellationToken);
         try
@@ -170,9 +205,9 @@ public sealed class PaymentPlatformService : IPaymentPlatformService
 
     private async Task<PaymentGatewayCredentialDto> GetCredentialAsync(Guid credentialId, Guid tenantId, CancellationToken cancellationToken)
     {
-        if (credentialId == Guid.Empty) throw new ArgumentException("Payment gateway credential is required.");
+        if (credentialId == Guid.Empty || tenantId == Guid.Empty) throw new ArgumentException("Tenant and payment gateway credential are required.");
         var credential = await _repository.GetCredentialByIdAsync(credentialId, cancellationToken) ?? throw new InvalidOperationException("Payment gateway credential was not found.");
-        if (tenantId != Guid.Empty && credential.TenantId != tenantId) throw new InvalidOperationException("Payment gateway credential does not belong to the tenant.");
+        if (credential.TenantId != tenantId) throw new InvalidOperationException("Payment gateway credential does not belong to the tenant.");
         if (!credential.IsActive) throw new InvalidOperationException("Payment gateway credential is inactive.");
         return credential;
     }
@@ -202,6 +237,13 @@ public sealed class PaymentPlatformService : IPaymentPlatformService
 
     private async Task ReplayOperationAsync(PaymentProcessorOperationDto operation, CancellationToken cancellationToken)
     {
+        if (operation.OperationType is nameof(PaymentProcessorOperationType.Refund) or nameof(PaymentProcessorOperationType.Void))
+        {
+            operation.StatusCode = PaymentProcessorOperationStatus.RequiresAction.ToString();
+            operation.FailureMessage = "Reconcile the original provider outcome before any further reversal request. Automatic reversal replay is disabled.";
+            operation.NextRetryDateUtc = null;
+            return;
+        }
         operation.RetryCount++;
         if (string.IsNullOrWhiteSpace(operation.RequestPayloadJson))
         {

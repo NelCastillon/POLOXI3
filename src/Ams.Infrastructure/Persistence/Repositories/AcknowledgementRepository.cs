@@ -14,6 +14,44 @@ public sealed class AcknowledgementRepository : IAcknowledgementRepository
         _connectionFactory = connectionFactory;
     }
 
+    public async Task<Guid> AcknowledgeAsync(Guid tenantId, Guid policyDocumentId, Guid userId, string? ipAddress, CancellationToken ct = default)
+    {
+        const string sql = """
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM Compliance.PolicyDocument WITH (UPDLOCK, HOLDLOCK)
+    WHERE PolicyDocumentId = @PolicyDocumentId AND TenantId = @TenantId AND StatusCode = N'Published' AND IsActive = 1 AND IsDeleted = 0)
+    THROW 52400, 'Only an active published policy document can be acknowledged.', 1;
+IF NOT EXISTS (SELECT 1 FROM IAM.[User] WHERE UserId = @UserId AND TenantId = @TenantId AND StatusCode = N'Active' AND IsDeleted = 0)
+    THROW 52401, 'An active tenant user is required for acknowledgment.', 1;
+IF NOT EXISTS (
+    SELECT 1 FROM Compliance.PolicyAudience audience
+    WHERE audience.PolicyDocumentId = @PolicyDocumentId AND audience.TenantId = @TenantId AND audience.IsDeleted = 0
+      AND ((audience.TargetTypeCode = N'User' AND audience.TargetId = @UserId)
+        OR (audience.TargetTypeCode = N'Role' AND EXISTS (SELECT 1 FROM IAM.UserRole membership
+            JOIN IAM.Role role ON role.RoleId = membership.RoleId AND (role.TenantId = @TenantId OR role.TenantId IS NULL) AND role.IsActive = 1 AND role.IsDeleted = 0
+            WHERE membership.UserId = @UserId AND membership.TenantId = @TenantId AND membership.RoleId = audience.TargetId
+              AND membership.IsActive = 1 AND membership.IsDeleted = 0
+              AND (membership.EffectiveStartDateUtc IS NULL OR membership.EffectiveStartDateUtc <= SYSUTCDATETIME())
+              AND (membership.EffectiveEndDateUtc IS NULL OR membership.EffectiveEndDateUtc > SYSUTCDATETIME()))))
+    THROW 52402, 'The authenticated user is not in this policy document audience.', 1;
+DECLARE @Id UNIQUEIDENTIFIER;
+SELECT @Id = AcknowledgementId FROM Compliance.PolicyAcknowledgement WITH (UPDLOCK, HOLDLOCK)
+WHERE PolicyDocumentId = @PolicyDocumentId AND UserId = @UserId AND IsDeleted = 0;
+IF @Id IS NULL
+BEGIN
+    SET @Id = NEWID();
+    INSERT Compliance.PolicyAcknowledgement
+        (AcknowledgementId, PolicyDocumentId, TenantId, UserId, AcknowledgedDateUtc, Channel, IpAddress, CreatedDateUtc, CreatedByUserId, IsDeleted)
+    VALUES (@Id, @PolicyDocumentId, @TenantId, @UserId, SYSUTCDATETIME(), N'Web', @IpAddress, SYSUTCDATETIME(), @UserId, 0);
+END;
+COMMIT TRANSACTION;
+SELECT @Id;
+""";
+        using var connection = await _connectionFactory.CreateOpenConnectionAsync(ct);
+        return await connection.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, new { TenantId = tenantId, PolicyDocumentId = policyDocumentId, UserId = userId, IpAddress = ipAddress }, cancellationToken: ct));
+    }
+
     // ── Shared audience-pending fragment ────────────────────────────────────
     private const string PendingSelectColumns = @"
         p.PolicyDocumentId, p.PolicyCode, p.PolicyTitle, p.PolicyTypeCode, p.Version,
@@ -25,9 +63,12 @@ public sealed class AcknowledgementRepository : IAcknowledgementRepository
 FROM Compliance.PolicyDocument p
 JOIN  Compliance.PolicyAudience au
     ON  au.PolicyDocumentId = p.PolicyDocumentId
+    AND au.TenantId = p.TenantId
     AND au.IsDeleted = 0
 LEFT JOIN Compliance.PolicyAcknowledgement ack
     ON  ack.PolicyDocumentId = p.PolicyDocumentId
+    AND (ack.TenantId = p.TenantId OR ack.TenantId IS NULL)
+    AND ack.IsDeleted = 0
     AND au.TargetTypeCode    = 'User'
     AND ack.UserId           = au.TargetId";
 
@@ -94,8 +135,9 @@ ORDER BY DaysOverdue DESC, p.PolicyCode, au.TargetName;";
            a.AcknowledgedDateUtc, a.Channel, a.IpAddress
     FROM Compliance.PolicyAcknowledgement a
     JOIN Compliance.PolicyDocument p ON p.PolicyDocumentId = a.PolicyDocumentId AND p.IsDeleted = 0
-    JOIN IAM.[User] u ON u.UserId = a.UserId
-    WHERE (@TenantId  IS NULL OR p.TenantId          = @TenantId)
+    JOIN IAM.[User] u ON u.UserId = a.UserId AND u.TenantId = p.TenantId AND u.IsDeleted = 0
+    WHERE a.IsDeleted = 0 AND (a.TenantId = p.TenantId OR a.TenantId IS NULL)
+      AND (@TenantId  IS NULL OR p.TenantId          = @TenantId)
       AND (@PolicyId  IS NULL OR a.PolicyDocumentId  = @PolicyId)
       AND (@SearchTerm IS NULL OR @SearchTerm = ''
            OR p.PolicyCode  LIKE '%' + @SearchTerm + '%'
@@ -110,8 +152,9 @@ OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 SELECT COUNT(1)
 FROM Compliance.PolicyAcknowledgement a
 JOIN Compliance.PolicyDocument p ON p.PolicyDocumentId = a.PolicyDocumentId AND p.IsDeleted = 0
-JOIN IAM.[User] u ON u.UserId = a.UserId
-WHERE (@TenantId  IS NULL OR p.TenantId         = @TenantId)
+JOIN IAM.[User] u ON u.UserId = a.UserId AND u.TenantId = p.TenantId AND u.IsDeleted = 0
+WHERE a.IsDeleted = 0 AND (a.TenantId = p.TenantId OR a.TenantId IS NULL)
+  AND (@TenantId  IS NULL OR p.TenantId         = @TenantId)
   AND (@PolicyId  IS NULL OR a.PolicyDocumentId = @PolicyId)
   AND (@SearchTerm IS NULL OR @SearchTerm = ''
        OR p.PolicyCode  LIKE '%' + @SearchTerm + '%'

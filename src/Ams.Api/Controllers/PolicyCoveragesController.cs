@@ -15,6 +15,17 @@ public sealed class PolicyCoveragesController : ControllerBase
 
     public PolicyCoveragesController(IPolicyCoverageService service) => _service = service;
 
+    [HttpPost("save")]
+    public async Task<IActionResult> Save([FromBody] SavePolicyCoverageRequest request, CancellationToken cancellationToken)
+    {
+        if (!AuthenticatedRequestContext.CanManagePolicy(User, request.TenantId)) return Forbid();
+        request.UserId = AuthenticatedRequestContext.GetUserId(User);
+        try { return Ok(new { id = await _service.SaveAsync(request, cancellationToken) }); }
+        catch (System.Data.DBConcurrencyException ex) { return Conflict(new { message = ex.Message }); }
+        catch (System.ComponentModel.DataAnnotations.ValidationException ex) { return BadRequest(new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return BadRequest(new { message = ex.Message }); }
+    }
+
     [HttpGet]
     public async Task<IActionResult> GetByPolicy([FromQuery] Guid tenantId, [FromQuery] Guid policyId, CancellationToken cancellationToken)
         => AuthenticatedRequestContext.CanViewPolicy(User, tenantId)

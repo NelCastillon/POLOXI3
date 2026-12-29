@@ -29,7 +29,7 @@ public sealed record ReviewTenantOnboardingRequest
     [Required, StringLength(2000)]
     public string Notes { get; init; }
 }
-public sealed record TenantOnboardingRequestDto(Guid RequestId, string AgencyName, string AdministratorName, string AdministratorEmail, string StatusCode, DateTime CreatedDateUtc, DateTime? VerifiedDateUtc, DateTime? ReviewedDateUtc, string? ReviewNotes);
+public sealed record TenantOnboardingRequestDto(Guid RequestId, string AgencyName, string AdministratorName, string AdministratorEmail, string StatusCode, DateTime CreatedDateUtc, DateTime? VerifiedDateUtc, DateTime? ReviewedDateUtc, string? ReviewNotes, Guid? ProvisionedTenantId = null);
 
 public interface ITenantOnboardingService
 {
@@ -37,4 +37,5 @@ public interface ITenantOnboardingService
     Task<bool> VerifyAsync(string token, CancellationToken cancellationToken);
     Task<IReadOnlyList<TenantOnboardingRequestDto>> GetRequestsAsync(CancellationToken cancellationToken);
     Task ReviewAsync(Guid requestId, ReviewTenantOnboardingRequest request, Guid actorId, CancellationToken cancellationToken);
+    Task<Guid> CompleteRegistryAsync(Guid requestId, Guid actorId, CancellationToken cancellationToken);
 }

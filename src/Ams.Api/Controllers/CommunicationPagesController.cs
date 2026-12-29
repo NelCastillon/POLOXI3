@@ -2,11 +2,14 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Common.Models;
 using Dapper;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/communications")]
 public sealed class CommunicationPagesController : ControllerBase
 {
@@ -207,32 +210,6 @@ BEGIN
     CREATE TABLE Comms.OutreachContact (OutreachContactId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, AccountName NVARCHAR(200) NOT NULL, ContactName NVARCHAR(160) NOT NULL, Email NVARCHAR(254) NOT NULL DEFAULT N'', Phone NVARCHAR(50) NOT NULL DEFAULT N'', Reason NVARCHAR(120) NOT NULL, Priority NVARCHAR(40) NOT NULL DEFAULT N'Medium', AssignedTo NVARCHAR(160) NOT NULL DEFAULT N'', Producer NVARCHAR(160) NOT NULL DEFAULT N'', Branch NVARCHAR(120) NOT NULL DEFAULT N'', Status NVARCHAR(50) NOT NULL DEFAULT N'Open', LastOutcome NVARCHAR(160) NOT NULL DEFAULT N'', Notes NVARCHAR(2000) NOT NULL DEFAULT N'', Attempts INT NOT NULL DEFAULT 0, OptedOut BIT NOT NULL DEFAULT 0, LastContactDate DATETIME2 NULL, NextContactDate DATETIME2 NULL, SourceSystem NVARCHAR(80) NOT NULL DEFAULT N'AMS', SyncStatus NVARCHAR(60) NOT NULL DEFAULT N'Synced', LastSyncedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedByUserId UNIQUEIDENTIFIER NULL, ModifiedDateUtc DATETIME2 NULL, ModifiedByUserId UNIQUEIDENTIFIER NULL, IsDeleted BIT NOT NULL DEFAULT 0);
 END;
 
-IF COL_LENGTH('Comms.OutreachContact','TenantId') IS NULL ALTER TABLE Comms.OutreachContact ADD TenantId UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_CommsOutreach_TenantId DEFAULT '00000000-0000-0000-0000-000000000000';
-IF COL_LENGTH('Comms.OutreachContact','AccountName') IS NULL ALTER TABLE Comms.OutreachContact ADD AccountName NVARCHAR(200) NOT NULL CONSTRAINT DF_CommsOutreach_AccountName DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','ContactName') IS NULL ALTER TABLE Comms.OutreachContact ADD ContactName NVARCHAR(160) NOT NULL CONSTRAINT DF_CommsOutreach_ContactName DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Email') IS NULL ALTER TABLE Comms.OutreachContact ADD Email NVARCHAR(254) NOT NULL CONSTRAINT DF_CommsOutreach_Email DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Phone') IS NULL ALTER TABLE Comms.OutreachContact ADD Phone NVARCHAR(50) NOT NULL CONSTRAINT DF_CommsOutreach_Phone DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Reason') IS NULL ALTER TABLE Comms.OutreachContact ADD Reason NVARCHAR(120) NOT NULL CONSTRAINT DF_CommsOutreach_Reason DEFAULT N'General Follow-Up';
-IF COL_LENGTH('Comms.OutreachContact','Priority') IS NULL ALTER TABLE Comms.OutreachContact ADD Priority NVARCHAR(40) NOT NULL CONSTRAINT DF_CommsOutreach_Priority DEFAULT N'Medium';
-IF COL_LENGTH('Comms.OutreachContact','AssignedTo') IS NULL ALTER TABLE Comms.OutreachContact ADD AssignedTo NVARCHAR(160) NOT NULL CONSTRAINT DF_CommsOutreach_AssignedTo DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Producer') IS NULL ALTER TABLE Comms.OutreachContact ADD Producer NVARCHAR(160) NOT NULL CONSTRAINT DF_CommsOutreach_Producer DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Branch') IS NULL ALTER TABLE Comms.OutreachContact ADD Branch NVARCHAR(120) NOT NULL CONSTRAINT DF_CommsOutreach_Branch DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Status') IS NULL ALTER TABLE Comms.OutreachContact ADD Status NVARCHAR(50) NOT NULL CONSTRAINT DF_CommsOutreach_Status DEFAULT N'Open';
-IF COL_LENGTH('Comms.OutreachContact','LastOutcome') IS NULL ALTER TABLE Comms.OutreachContact ADD LastOutcome NVARCHAR(160) NOT NULL CONSTRAINT DF_CommsOutreach_LastOutcome DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Notes') IS NULL ALTER TABLE Comms.OutreachContact ADD Notes NVARCHAR(2000) NOT NULL CONSTRAINT DF_CommsOutreach_Notes DEFAULT N'';
-IF COL_LENGTH('Comms.OutreachContact','Attempts') IS NULL ALTER TABLE Comms.OutreachContact ADD Attempts INT NOT NULL CONSTRAINT DF_CommsOutreach_Attempts DEFAULT 0;
-IF COL_LENGTH('Comms.OutreachContact','OptedOut') IS NULL ALTER TABLE Comms.OutreachContact ADD OptedOut BIT NOT NULL CONSTRAINT DF_CommsOutreach_OptedOut DEFAULT 0;
-IF COL_LENGTH('Comms.OutreachContact','LastContactDate') IS NULL ALTER TABLE Comms.OutreachContact ADD LastContactDate DATETIME2 NULL;
-IF COL_LENGTH('Comms.OutreachContact','NextContactDate') IS NULL ALTER TABLE Comms.OutreachContact ADD NextContactDate DATETIME2 NULL;
-IF COL_LENGTH('Comms.OutreachContact','SourceSystem') IS NULL ALTER TABLE Comms.OutreachContact ADD SourceSystem NVARCHAR(80) NOT NULL CONSTRAINT DF_CommsOutreach_SourceSystem DEFAULT N'AMS';
-IF COL_LENGTH('Comms.OutreachContact','SyncStatus') IS NULL ALTER TABLE Comms.OutreachContact ADD SyncStatus NVARCHAR(60) NOT NULL CONSTRAINT DF_CommsOutreach_SyncStatus DEFAULT N'Synced';
-IF COL_LENGTH('Comms.OutreachContact','LastSyncedDateUtc') IS NULL ALTER TABLE Comms.OutreachContact ADD LastSyncedDateUtc DATETIME2 NOT NULL CONSTRAINT DF_CommsOutreach_LastSynced DEFAULT SYSUTCDATETIME();
-IF COL_LENGTH('Comms.OutreachContact','CreatedDateUtc') IS NULL ALTER TABLE Comms.OutreachContact ADD CreatedDateUtc DATETIME2 NOT NULL CONSTRAINT DF_CommsOutreach_Created DEFAULT SYSUTCDATETIME();
-IF COL_LENGTH('Comms.OutreachContact','CreatedByUserId') IS NULL ALTER TABLE Comms.OutreachContact ADD CreatedByUserId UNIQUEIDENTIFIER NULL;
-IF COL_LENGTH('Comms.OutreachContact','ModifiedDateUtc') IS NULL ALTER TABLE Comms.OutreachContact ADD ModifiedDateUtc DATETIME2 NULL;
-IF COL_LENGTH('Comms.OutreachContact','ModifiedByUserId') IS NULL ALTER TABLE Comms.OutreachContact ADD ModifiedByUserId UNIQUEIDENTIFIER NULL;
-IF COL_LENGTH('Comms.OutreachContact','IsDeleted') IS NULL ALTER TABLE Comms.OutreachContact ADD IsDeleted BIT NOT NULL CONSTRAINT DF_CommsOutreach_IsDeleted DEFAULT 0;
-
 IF OBJECT_ID(N'Comms.OutreachAuditLog', N'U') IS NULL
 BEGIN
     CREATE TABLE Comms.OutreachAuditLog (OutreachAuditLogId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY, TenantId UNIQUEIDENTIFIER NOT NULL, OutreachContactId UNIQUEIDENTIFIER NULL, ActionName NVARCHAR(80) NOT NULL, Details NVARCHAR(2000) NOT NULL DEFAULT N'', CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(), CreatedByUserId UNIQUEIDENTIFIER NULL, IsDeleted BIT NOT NULL DEFAULT 0);
@@ -271,7 +248,7 @@ END;";
     [HttpGet("campaigns")]
     public async Task<IActionResult> GetCampaigns([FromQuery] Guid tenantId, [FromQuery] string? searchTerm, [FromQuery] string? status = null, [FromQuery] string? type = null, CancellationToken cancellationToken = default)
     {
-        await EnsureCampaignDataAsync(tenantId, cancellationToken);
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         const string sql = @"
 SELECT CampaignId, TenantId, Name, Type, Status, Segment, Goal, Description, Subject, SenderName, ReplyToEmail,
        TemplateName, CtaLabel, SendMode, Timezone, FollowUpDays, SendFollowUp, SuppressRecentContacts,
@@ -291,16 +268,15 @@ ORDER BY StartDate DESC, Name;";
     [HttpPost("campaigns/seed")]
     public async Task<IActionResult> EnsureCampaignSeed([FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
-        await EnsureCampaignDataAsync(tenantId, cancellationToken);
-        await EnsureMarketingDataAsync(tenantId, cancellationToken);
-        return NoContent();
+        if (!HasCampaignTenant(tenantId)) return Forbid();
+        await Task.CompletedTask;
+        return StatusCode(410, "Operational campaign seeding is disabled. Campaigns must be created from authoritative data.");
     }
 
     [HttpGet("campaigns/{id:guid}/builder")]
     public async Task<IActionResult> GetCampaignBuilder(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
-        await EnsureCampaignDataAsync(tenantId, cancellationToken);
-        await EnsureMarketingDataAsync(tenantId, cancellationToken);
+        if (!HasCampaignTenant(tenantId)) return Forbid();
 
         const string campaignSql = @"
 SELECT CampaignId, TenantId, Name, Type, Status, Segment, Goal, Description, Subject, SenderName, ReplyToEmail,
@@ -318,36 +294,52 @@ WHERE CampaignId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
         return Ok(data);
     }
 
+    [HttpGet("campaigns/{id:guid}/readiness")]
+    public async Task<IActionResult> GetCampaignReadiness(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
+    {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        var campaign = await cn.QuerySingleOrDefaultAsync<CommunicationCampaignDto>(new CommandDefinition(
+            "SELECT CampaignId,TenantId,Type,Subject,Description,ReplyToEmail,Segment,SuppressOptOut,SendFollowUp,AbTestSubject FROM Comms.Campaign WHERE CampaignId=@Id AND TenantId=@TenantId AND IsDeleted=0;",
+            new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        if (campaign is null) return NotFound();
+        const string sql = """
+SELECT CAST(CASE WHEN EXISTS (
+    SELECT 1 FROM Core.NotificationDeliveryProvider WHERE ChannelCode=N'Email'
+    AND IsActive=1 AND IsDeleted=0 AND (TenantId=@TenantId OR TenantId IS NULL)
+    AND EndpointReference LIKE N'smtp://%' AND NULLIF(LTRIM(RTRIM(SenderAddress)),N'') IS NOT NULL
+) THEN 1 ELSE 0 END AS bit) AS ProviderConfigured,
+CAST(CASE WHEN EXISTS (
+    SELECT 1 FROM Marketing.Segment WHERE TenantId=@TenantId AND Name=@Segment AND IsDeleted=0
+) THEN 1 ELSE 0 END AS bit) AS AudienceDefinitionFound;
+SELECT COALESCE(SUM(CASE WHEN StatusCode IN(N'Queued',N'Processing') THEN 1 ELSE 0 END),0) AS QueuedNotifications,
+       COALESCE(SUM(CASE WHEN StatusCode=N'Sent' THEN 1 ELSE 0 END),0) AS SentNotifications,
+       COALESCE(SUM(CASE WHEN StatusCode=N'Failed' THEN 1 ELSE 0 END),0) AS FailedNotifications
+FROM Core.Notification WHERE TenantId=@TenantId AND EntityName=N'Campaign' AND EntityId=@Id AND IsDeleted=0;
+""";
+        using var results = await cn.QueryMultipleAsync(new CommandDefinition(sql,
+            new { Id = id, TenantId = tenantId, campaign.Segment }, cancellationToken: cancellationToken));
+        var readiness = await results.ReadSingleAsync<CommunicationCampaignReadinessDto>();
+        var delivery = await results.ReadSingleAsync<CommunicationCampaignReadinessDto>();
+        readiness.CampaignId = id;
+        readiness.QueuedNotifications = delivery.QueuedNotifications;
+        readiness.SentNotifications = delivery.SentNotifications;
+        readiness.FailedNotifications = delivery.FailedNotifications;
+        if (!readiness.ProviderConfigured) readiness.Blockers.Add("An active email provider with an SMTP endpoint and sender address is required. Credentials and connectivity are not tested by this check.");
+        if (string.IsNullOrWhiteSpace(campaign.Subject) || string.IsNullOrWhiteSpace(campaign.Description)) readiness.Blockers.Add("Subject and message content are required.");
+        if (!campaign.SuppressOptOut) readiness.Blockers.Add("Opt-out suppression must be enabled.");
+        var eligible = await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(*) FROM Comms.CampaignRecipientEligibility WHERE TenantId=@tenantId AND CampaignId=@id AND ConsentEligible=1 AND WithinContactHours=1 AND RecentlyContacted=0 AND NotificationId IS NULL", new { tenantId, id }, cancellationToken: cancellationToken));
+        if (eligible == 0) readiness.Blockers.Add("No new approved contacts currently meet consent, contact-hour and recent-contact requirements.");
+        if (campaign.Type != "Email" || campaign.SendFollowUp || campaign.AbTestSubject) readiness.Blockers.Add("Dispatch supports email without automatic follow-up or A/B testing.");
+        return Ok(readiness);
+    }
+
     [HttpGet("campaigns/builder-workspace")]
     public async Task<IActionResult> GetCampaignBuilderWorkspace([FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
-        await EnsureCampaignDataAsync(tenantId, cancellationToken);
-        await EnsureMarketingDataAsync(tenantId, cancellationToken);
+        if (!HasCampaignTenant(tenantId)) return Forbid();
 
-        var campaign = new CommunicationCampaignDto
-        {
-            CampaignId = Guid.Empty,
-            TenantId = tenantId,
-            Name = string.Empty,
-            Type = "Email",
-            Status = "Draft",
-            Segment = string.Empty,
-            Goal = "Cross-Sell",
-            Description = string.Empty,
-            Subject = string.Empty,
-            SenderName = "AgencyBinder Team",
-            ReplyToEmail = "marketing@agencybinder.local",
-            TemplateName = "Insurance Benefit Card",
-            CtaLabel = "Get a Quote",
-            SendMode = "Scheduled",
-            Timezone = "Eastern",
-            FollowUpDays = 7,
-            SendFollowUp = true,
-            SuppressRecentContacts = true,
-            SuppressOptOut = true,
-            StartDate = DateTime.UtcNow.Date.AddDays(7),
-            ScheduledDateUtc = DateTime.UtcNow.Date.AddDays(7)
-        };
+        var campaign = new CommunicationCampaignDto { TenantId = tenantId, Status = "Draft", StartDate = DateTime.UtcNow.Date, SuppressOptOut = true, SuppressRecentContacts = true };
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         var data = await GetBuilderDataAsync(cn, tenantId, campaign, cancellationToken);
@@ -357,23 +349,27 @@ WHERE CampaignId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
     [HttpPost("campaigns")]
     public async Task<IActionResult> CreateCampaign([FromBody] CommunicationCampaignDto request, CancellationToken cancellationToken)
     {
-        await EnsureCampaignDataAsync(request.TenantId, cancellationToken);
-        await EnsureMarketingDataAsync(request.TenantId, cancellationToken);
+        if (!HasCampaignTenant(request.TenantId)) return Forbid();
+        if (ValidateCampaign(request) is { } error) return BadRequest(error);
+        if (request.Status is "Active" or "Completed") return Conflict("Campaign dispatch and completion require verified delivery integration; save a draft instead.");
+        request.Reached = 0; request.OpenRate = 0; request.Conversions = 0; request.Revenue = 0;
         var id = Guid.NewGuid();
         const string sql = @"
 INSERT INTO Comms.Campaign (CampaignId,TenantId,Name,Type,Status,Segment,Goal,Description,Subject,SenderName,ReplyToEmail,TemplateName,CtaLabel,SendMode,Timezone,FollowUpDays,SendFollowUp,SuppressRecentContacts,SuppressOptOut,AbTestSubject,EndDate,ScheduledDateUtc,LandingPageSlug,LandingPageUrl,StartDate,Reached,OpenRate,Conversions,Revenue,CreatedDateUtc,IsDeleted)
 VALUES (@Id,@TenantId,@Name,@Type,@Status,@Segment,@Goal,@Description,@Subject,@SenderName,@ReplyToEmail,@TemplateName,@CtaLabel,@SendMode,@Timezone,@FollowUpDays,@SendFollowUp,@SuppressRecentContacts,@SuppressOptOut,@AbTestSubject,@EndDate,@ScheduledDateUtc,@LandingPageSlug,@LandingPageUrl,@StartDate,@Reached,@OpenRate,@Conversions,@Revenue,SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, ToCampaignParams(id, request), cancellationToken: cancellationToken));
-        await SyncCampaignManagementRecordsAsync(cn, id, request, cancellationToken);
+        using var transaction = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql, ToCampaignParams(id, request), transaction, cancellationToken: cancellationToken));
+        await SyncCampaignManagementRecordsAsync(cn, id, request, cancellationToken, transaction);
+        transaction.Commit();
         return Ok(new { id });
     }
 
     [HttpPut("campaigns/{id:guid}")]
     public async Task<IActionResult> UpdateCampaign(Guid id, [FromBody] CommunicationCampaignDto request, CancellationToken cancellationToken)
     {
-        await EnsureCampaignDataAsync(request.TenantId, cancellationToken);
-        await EnsureMarketingDataAsync(request.TenantId, cancellationToken);
+        if (!HasCampaignTenant(request.TenantId)) return Forbid();
+        if (ValidateCampaign(request) is { } error) return BadRequest(error);
         const string sql = @"
 UPDATE Comms.Campaign
 SET Name=@Name, Type=@Type, Status=@Status, Segment=@Segment, Goal=@Goal, Description=@Description,
@@ -382,12 +378,17 @@ SET Name=@Name, Type=@Type, Status=@Status, Segment=@Segment, Goal=@Goal, Descri
     SendFollowUp=@SendFollowUp, SuppressRecentContacts=@SuppressRecentContacts, SuppressOptOut=@SuppressOptOut,
     AbTestSubject=@AbTestSubject, EndDate=@EndDate, ScheduledDateUtc=@ScheduledDateUtc,
     LandingPageSlug=@LandingPageSlug, LandingPageUrl=@LandingPageUrl, StartDate=@StartDate,
-    Reached=@Reached, OpenRate=@OpenRate, Conversions=@Conversions, Revenue=@Revenue, ModifiedDateUtc=SYSUTCDATETIME()
+    ModifiedDateUtc=SYSUTCDATETIME()
 WHERE CampaignId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, ToCampaignParams(id, request), cancellationToken: cancellationToken));
+        using var transaction = cn.BeginTransaction();
+        var currentStatus = await cn.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT Status FROM Comms.Campaign WITH (UPDLOCK,HOLDLOCK) WHERE CampaignId=@Id AND TenantId=@TenantId AND IsDeleted=0;", new { Id = id, request.TenantId }, transaction, cancellationToken: cancellationToken));
+        if (currentStatus is null) return NotFound();
+        if (request.Status != currentStatus && (request.Status is "Active" or "Completed")) return Conflict("Campaign dispatch and completion require verified delivery integration.");
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, ToCampaignParams(id, request), transaction, cancellationToken: cancellationToken));
         if (affected == 0) return NotFound();
-        await SyncCampaignManagementRecordsAsync(cn, id, request, cancellationToken);
+        await SyncCampaignManagementRecordsAsync(cn, id, request, cancellationToken, transaction);
+        transaction.Commit();
         return NoContent();
     }
 
@@ -552,8 +553,8 @@ INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details
     private static async Task<CommunicationCampaignBuilderDataDto> GetBuilderDataAsync(System.Data.IDbConnection cn, Guid tenantId, CommunicationCampaignDto campaign, CancellationToken cancellationToken)
     {
         const string segmentSql = @"SELECT SegmentId,TenantId,Name,Icon,ColorCss,COALESCE(Description,'') AS Description,ContactCount,IsDynamic,COALESCE(Rules,'') AS Rules,UpdatedDateUtc FROM Marketing.Segment WHERE TenantId=@TenantId AND IsDeleted=0 ORDER BY UpdatedDateUtc DESC;";
-        const string emailSql = @"SELECT EmailBlastId,TenantId,CampaignId,Name,Subject,COALESCE(PreviewText,'') AS PreviewText,AudienceSegment,SenderName,SenderEmail,Status,ScheduledDateUtc,SentDateUtc,RecipientCount,SentCount,OpenCount,ClickCount,BounceCount,UnsubscribeCount,CreatedDateUtc,ModifiedDateUtc FROM Marketing.EmailBlast WHERE TenantId=@TenantId AND IsDeleted=0 AND (CampaignId=@CampaignId OR CampaignId IS NULL) ORDER BY COALESCE(SentDateUtc,ScheduledDateUtc,CreatedDateUtc) DESC;";
-        const string landingSql = @"SELECT LandingPageId,TenantId,CampaignId,@CampaignName AS CampaignName,Name,Slug,TemplateName,Status,COALESCE(PublishedUrl,'') AS PublishedUrl,COALESCE(PrimaryCta,'') AS PrimaryCta,ViewCount,ConversionCount,ConversionRate,LastPublishedDateUtc,CreatedDateUtc,ModifiedDateUtc FROM Marketing.LandingPage WHERE TenantId=@TenantId AND IsDeleted=0 AND (CampaignId=@CampaignId OR CampaignId IS NULL) ORDER BY COALESCE(LastPublishedDateUtc,CreatedDateUtc) DESC;";
+        const string emailSql = @"SELECT EmailBlastId,TenantId,CampaignId,Name,Subject,COALESCE(PreviewText,'') AS PreviewText,AudienceSegment,SenderName,SenderEmail,Status,ScheduledDateUtc,SentDateUtc,RecipientCount,SentCount,OpenCount,ClickCount,BounceCount,UnsubscribeCount,CreatedDateUtc,ModifiedDateUtc FROM Marketing.EmailBlast WHERE TenantId=@TenantId AND IsDeleted=0 AND CampaignId=@CampaignId ORDER BY COALESCE(SentDateUtc,ScheduledDateUtc,CreatedDateUtc) DESC;";
+        const string landingSql = @"SELECT LandingPageId,TenantId,CampaignId,@CampaignName AS CampaignName,Name,Slug,TemplateName,Status,COALESCE(PublishedUrl,'') AS PublishedUrl,COALESCE(PrimaryCta,'') AS PrimaryCta,ViewCount,ConversionCount,ConversionRate,CreatedDateUtc,ModifiedDateUtc FROM Marketing.LandingPage WHERE TenantId=@TenantId AND IsDeleted=0 AND CampaignId=@CampaignId ORDER BY COALESCE(LastPublishedDateUtc,CreatedDateUtc) DESC;";
         var args = new { TenantId = tenantId, CampaignId = campaign.CampaignId, CampaignName = campaign.Name };
         return new CommunicationCampaignBuilderDataDto
         {
@@ -564,12 +565,12 @@ INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details
         };
     }
 
-    private static async Task SyncCampaignManagementRecordsAsync(System.Data.IDbConnection cn, Guid campaignId, CommunicationCampaignDto request, CancellationToken cancellationToken)
+    private static async Task SyncCampaignManagementRecordsAsync(System.Data.IDbConnection cn, Guid campaignId, CommunicationCampaignDto request, CancellationToken cancellationToken, System.Data.IDbTransaction? transaction = null)
     {
         const string sql = @"
 UPDATE Comms.CampaignAudience SET IsDeleted=1, ModifiedDateUtc=SYSUTCDATETIME() WHERE CampaignId=@CampaignId AND TenantId=@TenantId AND IsDeleted=0;
 INSERT INTO Comms.CampaignAudience (CampaignAudienceId,TenantId,CampaignId,SegmentName,EstimatedContacts,CreatedDateUtc,IsDeleted)
-VALUES (NEWID(),@TenantId,@CampaignId,@Segment,@Reached,SYSUTCDATETIME(),0);
+VALUES (NEWID(),@TenantId,@CampaignId,@Segment,COALESCE((SELECT MAX(ContactCount) FROM Marketing.Segment WHERE TenantId=@TenantId AND Name=@Segment AND IsDeleted=0),0),SYSUTCDATETIME(),0);
 
 UPDATE Comms.CampaignContent SET IsDeleted=1, ModifiedDateUtc=SYSUTCDATETIME() WHERE CampaignId=@CampaignId AND TenantId=@TenantId AND IsDeleted=0;
 INSERT INTO Comms.CampaignContent (CampaignContentId,TenantId,CampaignId,Channel,Subject,TemplateName,CtaLabel,BodyHtml,CreatedDateUtc,IsDeleted)
@@ -582,11 +583,11 @@ VALUES (NEWID(),@TenantId,@CampaignId,@SendMode,@Timezone,@FollowUpDays,@SendFol
 IF NOT EXISTS (SELECT 1 FROM Marketing.EmailBlast WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0)
 BEGIN
     INSERT INTO Marketing.EmailBlast (EmailBlastId,TenantId,CampaignId,Name,Subject,PreviewText,AudienceSegment,SenderName,SenderEmail,Status,ScheduledDateUtc,RecipientCount,SentCount,OpenCount,ClickCount,BounceCount,UnsubscribeCount,CreatedDateUtc,IsDeleted)
-    VALUES (NEWID(),@TenantId,@CampaignId,@Name,@Subject,@Description,@Segment,@SenderName,@ReplyToEmail,@Status,@ScheduledDateUtc,@Reached,0,0,0,0,0,SYSUTCDATETIME(),0);
+    VALUES (NEWID(),@TenantId,@CampaignId,@Name,@Subject,@Description,@Segment,@SenderName,@ReplyToEmail,'Draft',@ScheduledDateUtc,0,0,0,0,0,0,SYSUTCDATETIME(),0);
 END
 ELSE
 BEGIN
-    UPDATE Marketing.EmailBlast SET Name=@Name, Subject=@Subject, PreviewText=@Description, AudienceSegment=@Segment, SenderName=@SenderName, SenderEmail=@ReplyToEmail, Status=@Status, ScheduledDateUtc=@ScheduledDateUtc, RecipientCount=@Reached, ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0;
+    UPDATE Marketing.EmailBlast SET Name=@Name, Subject=@Subject, PreviewText=@Description, AudienceSegment=@Segment, SenderName=@SenderName, SenderEmail=@ReplyToEmail, ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0;
 END;
 
 IF @LandingPageSlug <> ''
@@ -594,11 +595,11 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM Marketing.LandingPage WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0)
     BEGIN
         INSERT INTO Marketing.LandingPage (LandingPageId,TenantId,CampaignId,Name,Slug,TemplateName,Status,PublishedUrl,PrimaryCta,ViewCount,ConversionCount,ConversionRate,CreatedDateUtc,IsDeleted)
-        VALUES (NEWID(),@TenantId,@CampaignId,@Name,@LandingPageSlug,@TemplateName,CASE WHEN @Status='Active' THEN 'Published' ELSE 'Draft' END,@LandingPageUrl,@CtaLabel,0,0,0,SYSUTCDATETIME(),0);
+        VALUES (NEWID(),@TenantId,@CampaignId,@Name,@LandingPageSlug,@TemplateName,'Draft',@LandingPageUrl,@CtaLabel,0,0,0,SYSUTCDATETIME(),0);
     END
     ELSE
     BEGIN
-        UPDATE Marketing.LandingPage SET Name=@Name, Slug=@LandingPageSlug, TemplateName=@TemplateName, Status=CASE WHEN @Status='Active' THEN 'Published' ELSE 'Draft' END, PublishedUrl=@LandingPageUrl, PrimaryCta=@CtaLabel, ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0;
+        UPDATE Marketing.LandingPage SET Name=@Name, Slug=@LandingPageSlug, TemplateName=@TemplateName, ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND CampaignId=@CampaignId AND IsDeleted=0;
     END;
 END;";
         await cn.ExecuteAsync(new CommandDefinition(sql, new
@@ -626,7 +627,20 @@ END;";
             request.LandingPageSlug,
             request.LandingPageUrl,
             request.Reached
-        }, cancellationToken: cancellationToken));
+        }, transaction, cancellationToken: cancellationToken));
+    }
+
+    private bool HasCampaignTenant(Guid tenantId)
+        => tenantId != Guid.Empty && AuthenticatedRequestContext.GetTenantId(User) == tenantId;
+
+    private static string? ValidateCampaign(CommunicationCampaignDto request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 200 || string.IsNullOrWhiteSpace(request.Segment) || request.Segment.Length > 150)
+            return "Campaign name (up to 200 characters) and audience segment (up to 150 characters) are required.";
+        if (request.EndDate < request.StartDate) return "Campaign end date must not precede its start date.";
+        if (request.FollowUpDays is < 0 or > 90) return "Follow-up days must be between 0 and 90.";
+        if (request.Status == "Scheduled" && !request.ScheduledDateUtc.HasValue) return "Scheduled campaigns require a scheduled date. Scheduling records intent, not delivery.";
+        return null;
     }
 
     [HttpGet("outreach")]

@@ -70,6 +70,7 @@ public sealed class PolicyEndorsementAccountingWorkerService : BackgroundService
 SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN;
 IF EXISTS(SELECT 1 FROM Finance.JournalEntry WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND SourceEventId=@AccountingWorkId AND EntryTypeCode=N'Endorsement' AND IsDeleted=0)
 BEGIN
+    EXEC Accounting.SynchronizeEndorsementPosting @TenantId=@TenantId,@AccountingWorkId=@AccountingWorkId;
     COMMIT;
     SELECT JournalEntryId FROM Finance.JournalEntry WHERE TenantId=@TenantId AND SourceEventId=@AccountingWorkId AND EntryTypeCode=N'Endorsement' AND IsDeleted=0;
     RETURN;
@@ -129,6 +130,7 @@ BEGIN
       AND NOT EXISTS(SELECT 1 FROM Commission.CommissionAccrualEntry existing WHERE existing.TenantId=transactionRow.TenantId AND existing.TransactionId=transactionRow.TransactionId AND existing.IsDeleted=0);
 END;
 EXEC Accounting.PostEndorsement @TenantId=@TenantId,@AccountingWorkId=@AccountingWorkId,@EndorsementId=@EndorsementId,@PolicyId=@PolicyId,@InvoiceId=@InvoiceId,@CurrencyCode=@CurrencyCode,@PremiumAmount=@PremiumAmount,@FeeAmount=@FeeAmount,@TaxAmount=@TaxAmount,@TotalAmount=@TotalAmount,@WorkTypeCode=@WorkTypeCode;
+EXEC Accounting.SynchronizeEndorsementPosting @TenantId=@TenantId,@AccountingWorkId=@AccountingWorkId;
 COMMIT;
 SELECT JournalEntryId FROM Finance.JournalEntry WHERE TenantId=@TenantId AND SourceEventId=@AccountingWorkId AND EntryTypeCode=N'Endorsement' AND IsDeleted=0;
 """;

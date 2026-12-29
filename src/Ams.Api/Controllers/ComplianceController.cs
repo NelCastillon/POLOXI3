@@ -1,5 +1,6 @@
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.Compliance;
+using Ams.Api.Security;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
@@ -41,6 +42,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPost("policies")]
     public async Task<IActionResult> Create([FromBody] CreatePolicyDocumentRequest request, CancellationToken ct)
     {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         var id = await _service.CreateAsync(request, ct);
         return CreatedAtAction(nameof(GetById), new { id }, new { id });
     }
@@ -48,6 +50,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPut("policies/{id:guid}")]
     public async Task<IActionResult> Update(Guid id, [FromBody] UpdatePolicyDocumentRequest request, CancellationToken ct)
     {
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateAsync(id, request, ct);
         return NoContent();
     }
@@ -55,6 +58,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPost("policies/{id:guid}/version")]
     public async Task<IActionResult> CreateVersion(Guid id, [FromBody] VersionPolicyDocumentRequest request, CancellationToken ct)
     {
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         var newId = await _service.CreateVersionAsync(id, request, ct);
         return CreatedAtAction(nameof(GetById), new { id = newId }, new { id = newId });
     }
@@ -62,14 +66,14 @@ public sealed class ComplianceController : ControllerBase
     [HttpPatch("policies/{id:guid}/publish")]
     public async Task<IActionResult> Publish(Guid id, [FromQuery] Guid? publishedByUserId, CancellationToken ct)
     {
-        await _service.PublishAsync(id, publishedByUserId, ct);
+        await _service.PublishAsync(id, AuthenticatedRequestContext.GetUserId(User), ct);
         return NoContent();
     }
 
     [HttpPatch("policies/{id:guid}/retire")]
     public async Task<IActionResult> Retire(Guid id, [FromQuery] Guid? retiredByUserId, CancellationToken ct)
     {
-        await _service.RetireAsync(id, retiredByUserId, ct);
+        await _service.RetireAsync(id, AuthenticatedRequestContext.GetUserId(User), ct);
         return NoContent();
     }
 
@@ -88,6 +92,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPost("policies/{id:guid}/audience")]
     public async Task<IActionResult> AddAudienceMember(Guid id, [FromBody] AddAudienceMemberRequest request, CancellationToken ct)
     {
+        request.AddedByUserId = AuthenticatedRequestContext.GetUserId(User);
         var newId = await _service.AddAudienceMemberAsync(id, request, ct);
         return Ok(new { id = newId });
     }
@@ -97,6 +102,16 @@ public sealed class ComplianceController : ControllerBase
     {
         await _service.RemoveAudienceMemberAsync(audienceId, ct);
         return NoContent();
+    }
+
+    [HttpPost("policies/{id:guid}/acknowledge")]
+    public async Task<IActionResult> Acknowledge(Guid id, CancellationToken ct)
+    {
+        var tenantId = AuthenticatedRequestContext.GetTenantId(User);
+        var userId = AuthenticatedRequestContext.GetUserId(User);
+        if (!tenantId.HasValue || tenantId == Guid.Empty || !userId.HasValue || userId == Guid.Empty) return Forbid();
+        var acknowledgementId = await _ackService.AcknowledgeAsync(tenantId.Value, id, userId.Value, HttpContext.Connection.RemoteIpAddress?.ToString(), ct);
+        return Ok(new { id = acknowledgementId });
     }
 
     // ── Acknowledgements ──────────────────────────────────────────────────────

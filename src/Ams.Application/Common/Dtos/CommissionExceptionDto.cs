@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class CommissionExceptionDto
@@ -20,8 +23,11 @@ public sealed class CommissionExceptionDto
     public string StatusCode { get; set; } = string.Empty;
     public string ResolutionNotes { get; set; } = string.Empty;
     public Guid? AssignedToUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? DueDateUtc { get; set; }
     public Guid? ResolvedByUserId { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ResolvedDateUtc { get; set; }
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

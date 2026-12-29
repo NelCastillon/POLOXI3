@@ -15,7 +15,9 @@ public sealed class TenantRepository : ITenantRepository
         TenantId, TenantCode, TenantName, StatusCode, PlanCode,
         RegionCode, IsolationMode, PrimaryDomain, ActiveUsers,
         IsActive, Locale, CurrencyCode,
-        TimeZoneId, CreatedDateUtc, GoLiveDateUtc";
+        TimeZoneId, CreatedDateUtc, GoLiveDateUtc,
+        (SELECT TOP(1) p.LegalName FROM Agency.Profile p
+         WHERE p.TenantId=Core.Tenant.TenantId AND p.IsDeleted=0 ORDER BY p.CreatedDateUtc DESC) AS LegalName";
 
     public async Task<TenantDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
@@ -35,6 +37,8 @@ public sealed class TenantRepository : ITenantRepository
            OR TenantName LIKE '%' + @SearchTerm + '%'
             OR TenantCode LIKE '%' + @SearchTerm + '%'
             OR PrimaryDomain LIKE '%' + @SearchTerm + '%'
+            OR CONVERT(nvarchar(36), TenantId) = @SearchTerm
+            OR EXISTS (SELECT 1 FROM Agency.Profile p WHERE p.TenantId=Core.Tenant.TenantId AND p.IsDeleted=0 AND p.LegalName LIKE '%' + @SearchTerm + '%')
             OR EXISTS (
                 SELECT 1
                 FROM Core.TenantDomain d
@@ -44,13 +48,15 @@ public sealed class TenantRepository : ITenantRepository
                   AND d.DomainName LIKE '%' + @SearchTerm + '%'
             ))
 )
-SELECT * FROM Cte ORDER BY CreatedDateUtc DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT * FROM Cte ORDER BY CreatedDateUtc DESC, TenantId OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 SELECT COUNT(1) FROM Core.Tenant
 WHERE IsDeleted = 0
   AND (@SearchTerm IS NULL OR @SearchTerm = ''
        OR TenantName LIKE '%' + @SearchTerm + '%'
         OR TenantCode LIKE '%' + @SearchTerm + '%'
         OR PrimaryDomain LIKE '%' + @SearchTerm + '%'
+        OR CONVERT(nvarchar(36), TenantId) = @SearchTerm
+        OR EXISTS (SELECT 1 FROM Agency.Profile p WHERE p.TenantId=Core.Tenant.TenantId AND p.IsDeleted=0 AND p.LegalName LIKE '%' + @SearchTerm + '%')
         OR EXISTS (
             SELECT 1
             FROM Core.TenantDomain d
@@ -109,8 +115,12 @@ COMMIT TRANSACTION;";
     private const string ReadinessSql = """
 SELECT N'Tenant is terminated and cannot be reactivated.' WHERE EXISTS
     (SELECT 1 FROM Core.Tenant WHERE TenantId=@Id AND StatusCode=N'Terminated')
-UNION ALL SELECT N'Approved onboarding template and administrator invitation workflow are not yet implemented.' WHERE EXISTS
-    (SELECT 1 FROM Core.Tenant WHERE TenantId=@Id AND StatusCode=N'Provisioning')
+UNION ALL SELECT N'Verified onboarding administrator invitation has not been accepted.' WHERE EXISTS
+    (SELECT 1 FROM Core.TenantOnboardingRequest WHERE ProvisionedTenantId=@Id AND IsDeleted=0)
+    AND NOT EXISTS(SELECT 1 FROM Core.TenantAdministratorInvitation i JOIN Core.TenantOnboardingRequest r
+        ON r.RequestId=i.RequestId AND r.ProvisionedTenantId=i.TenantId
+        WHERE i.TenantId=@Id AND i.AcceptedDateUtc IS NOT NULL AND i.AcceptedUserId IS NOT NULL
+        AND i.IsDeleted=0 AND r.IsDeleted=0 AND r.StatusCode=N'Approved' AND r.VerifiedDateUtc IS NOT NULL)
 UNION ALL SELECT N'Only shared-database tenancy is supported.' WHERE EXISTS
     (SELECT 1 FROM Core.Tenant WHERE TenantId=@Id AND IsolationMode<>N'Shared')
 UNION ALL SELECT N'Agency profile is missing.' WHERE NOT EXISTS
@@ -158,7 +168,8 @@ UPDATE Core.Tenant SET
     Locale        = @Locale,
     CurrencyCode  = @CurrencyCode,
     TimeZoneId    = @TimeZoneId,
-    GoLiveDateUtc = @GoLiveDateUtc
+    GoLiveDateUtc = @GoLiveDateUtc,
+    ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId
 WHERE TenantId = @Id AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new
@@ -173,6 +184,7 @@ WHERE TenantId = @Id AND IsDeleted = 0;";
             request.CurrencyCode,
             request.TimeZoneId,
             request.GoLiveDateUtc,
+            request.ModifiedByUserId,
         }, cancellationToken: cancellationToken));
     }
 
@@ -201,6 +213,7 @@ WHERE TenantId = @Id AND IsDeleted = 0;";
                 throw new System.ComponentModel.DataAnnotations.ValidationException($"Tenant activation blocked: {string.Join(" ", blockers)}");
         }
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, StatusCode = statusCode, ModifiedByUserId = modifiedByUserId }, transaction, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition("INSERT Audit.AuditLog(TenantId,EntityName,EntityId,EventTypeCode,ActionName,PerformedByUserId) VALUES(@Id,N'Tenant',@Id,N'Update',@Action,@Actor)", new { Id = id, Action = $"Tenant lifecycle {currentStatus} → {statusCode}", Actor = modifiedByUserId }, transaction, cancellationToken: cancellationToken));
         transaction.Commit();
     }
 }

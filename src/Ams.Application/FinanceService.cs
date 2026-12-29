@@ -60,6 +60,9 @@ public sealed class FinanceService : IFinanceService
     public Task UpdateJournalEntryAsync(Guid id, UpdateJournalEntryRequest request, CancellationToken cancellationToken = default)
         => _jeRepo.UpdateAsync(id, request, cancellationToken);
 
+    public Task<Guid> ReverseJournalEntryAsync(Guid id, ReverseJournalEntryRequest request, CancellationToken cancellationToken = default)
+        => _jeRepo.ReverseAsync(id, request, cancellationToken);
+
     // ── Vendors ──────────────────────────────────────────────────
     public Task<VendorDto?> GetVendorByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => _vendorRepo.GetByIdAsync(id, cancellationToken);

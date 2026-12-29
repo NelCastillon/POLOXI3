@@ -70,6 +70,7 @@ WHERE TenantId = @TenantId
         var id = Guid.NewGuid();
         var transactionId = await ResolveTransactionIdAsync(request.TenantId, request.TransactionId, cancellationToken);
         const string sql = @"
+IF @StatusCode<>N'Pending' THROW 51000,N'Create a pending accrual before posting an accounting journal.',1;
 INSERT INTO Commission.CommissionAccrualEntry (AccrualEntryId, TenantId, TransactionId, GLAccountId, AccrualDate, AccruedAmount, ReversalDate, ReversedAmount, JournalEntryId, StatusCode, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES (@Id, @TenantId, @TransactionId, @GLAccountId, @AccrualDate, @AccruedAmount, @ReversalDate, @ReversedAmount, @JournalEntryId, @StatusCode, SYSUTCDATETIME(), @CreatedByUserId, 0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -82,6 +83,12 @@ VALUES (@Id, @TenantId, @TransactionId, @GLAccountId, @AccrualDate, @AccruedAmou
         await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
         var transactionId = await ResolveTransactionIdAsync(request.TenantId, request.TransactionId, cancellationToken);
         const string sql = @"
+IF @StatusCode=N'Posted' AND NOT EXISTS(SELECT 1 FROM Finance.JournalEntry j WHERE j.TenantId=@TenantId AND j.JournalEntryId=@JournalEntryId AND j.IsDeleted=0 AND j.StatusCode=N'Posted' AND j.TotalDebit=j.TotalCredit AND j.TotalDebit=@AccruedAmount AND (j.SourceEventId=@TransactionId OR j.SourceEventId=@Id))
+    THROW 51000,N'Posting requires a balanced posted journal linked to this accrual or commission transaction with the same amount.',1;
+IF @GLAccountId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Finance.GLAccount WHERE TenantId=@TenantId AND GLAccountId=@GLAccountId AND IsDeleted=0 AND IsActive=1)
+    THROW 51000,N'Select an active GL account in this tenant.',1;
+IF @StatusCode=N'Reversed' AND (@ReversalDate IS NULL OR @ReversedAmount IS NULL OR @ReversedAmount<>@AccruedAmount OR NOT EXISTS(SELECT 1 FROM Finance.JournalEntry j WHERE j.TenantId=@TenantId AND j.SourceEventId=@Id AND j.EntryTypeCode=N'CommissionAccrualReversal' AND j.StatusCode=N'Posted' AND j.IsDeleted=0 AND j.TotalDebit=j.TotalCredit AND j.TotalDebit=@ReversedAmount))
+    THROW 51000,N'Reversal requires an explicit date, the full accrued amount, and a posted reversal journal linked to this accrual.',1;
 UPDATE Commission.CommissionAccrualEntry
 SET TransactionId = @TransactionId,
     GLAccountId = @GLAccountId,
@@ -93,7 +100,9 @@ SET TransactionId = @TransactionId,
     StatusCode = @StatusCode,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE AccrualEntryId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
+WHERE AccrualEntryId = @Id AND TenantId = @TenantId AND IsDeleted = 0
+  AND ((StatusCode=N'Pending' AND @StatusCode IN(N'Pending',N'Posted')) OR (StatusCode=N'Posted' AND @StatusCode=N'Reversed'));
+IF @@ROWCOUNT<>1 THROW 51000,N'The accrual was not found or this state transition is not allowed.',1;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, TransactionId = transactionId, request.GLAccountId, request.AccrualDate, request.AccruedAmount, request.ReversalDate, request.ReversedAmount, request.JournalEntryId, request.StatusCode, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
@@ -169,10 +178,12 @@ END;";
 
     private async Task<Guid> ResolveTransactionIdAsync(Guid tenantId, Guid? transactionId, CancellationToken cancellationToken)
     {
-        if (transactionId.HasValue && transactionId.Value != Guid.Empty) return transactionId.Value;
-        const string sql = "SELECT TOP 1 TransactionId FROM Commission.CommissionTransaction WHERE TenantId = @TenantId AND IsDeleted = 0 ORDER BY CreatedDateUtc;";
+        if (!transactionId.HasValue || transactionId.Value == Guid.Empty)
+            throw new InvalidOperationException("Select the commission transaction to accrue. An arbitrary transaction cannot be assigned.");
+        const string sql = "SELECT TransactionId FROM Commission.CommissionTransaction WHERE TenantId = @TenantId AND TransactionId=@TransactionId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteScalarAsync<Guid?>(new CommandDefinition(sql, new { TenantId = tenantId, TransactionId = transactionId }, cancellationToken: cancellationToken))
+            ?? throw new InvalidOperationException("The commission transaction was not found in this tenant.");
     }
 
     private const string SelectSql = @"

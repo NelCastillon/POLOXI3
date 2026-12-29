@@ -391,21 +391,23 @@ SELECT TOP 1
        o.OpportunityId,
        o.TenantId,
        lc.LeadConversionId,
-       COALESCE(lc.LeadId, o.LeadId) AS LeadId,
-       COALESCE(lc.AccountId, o.AccountId) AS AccountId,
-       lc.SubmissionId,
+       l.LeadId,
+       a.AccountId,
+       s.SubmissionId,
        COALESCE(lc.SourceLeadNumber, l.LeadNumber) AS SourceLeadNumber,
        COALESCE(a.AccountName, lc.AccountNameSnapshot) AS AccountName,
        COALESCE(o.OpportunityName, lc.OpportunityNameSnapshot) AS OpportunityName,
        o.OpportunityNumber,
-       lc.SubmissionNumber,
+       s.SubmissionNumber,
        lc.LineOfBusiness,
        COALESCE(lc.EstimatedAmount, o.EstimatedAmount) AS EstimatedAmount,
        lc.ConvertedDateUtc
 FROM CRM.Opportunity o
-LEFT JOIN CRM.LeadConversion lc ON lc.OpportunityId = o.OpportunityId AND lc.IsDeleted = 0
-LEFT JOIN CRM.Lead l ON l.LeadId = COALESCE(lc.LeadId, o.LeadId)
-LEFT JOIN Client.Account a ON a.AccountId = COALESCE(lc.AccountId, o.AccountId)
+LEFT JOIN CRM.LeadConversion lc ON lc.OpportunityId = o.OpportunityId AND lc.TenantId = o.TenantId AND lc.IsDeleted = 0
+LEFT JOIN CRM.Lead l ON l.LeadId = COALESCE(lc.LeadId, o.LeadId) AND l.TenantId = o.TenantId AND l.IsDeleted = 0
+LEFT JOIN Client.Account a ON a.AccountId = COALESCE(lc.AccountId, o.AccountId) AND a.TenantId = o.TenantId AND a.IsDeleted = 0
+LEFT JOIN Submissions.Submission s ON s.SubmissionId = lc.SubmissionId AND s.OpportunityId = o.OpportunityId
+    AND s.TenantId = o.TenantId AND s.AccountId = o.AccountId AND s.IsDeleted = 0
 WHERE o.OpportunityId = @OpportunityId AND o.IsDeleted = 0
 ORDER BY lc.ConvertedDateUtc DESC;
 
@@ -450,25 +452,35 @@ ORDER BY SortOrder, ActionTitle;";
     {
         const string sql = @"
 IF @StageName = N'Closed Won'
-   AND NOT EXISTS
-   (
+BEGIN
+    DECLARE @HasBoundPolicy BIT = 0;
+    IF EXISTS
+    (
        SELECT 1
        FROM CRM.Opportunity o
        INNER JOIN Submissions.Submission s ON s.OpportunityId = o.OpportunityId AND s.TenantId = o.TenantId AND s.IsDeleted = 0
        INNER JOIN Submissions.BoundPolicy p ON p.SubmissionId = s.SubmissionId AND p.TenantId = o.TenantId AND p.IsDeleted = 0
        WHERE o.OpportunityId = @OpportunityId
          AND o.IsDeleted = 0
-   )
-   AND NOT EXISTS
-   (
-       SELECT 1
-       FROM CRM.Opportunity o
-       INNER JOIN CRM.OpportunityBoundPolicy link ON link.OpportunityId = o.OpportunityId AND link.TenantId = o.TenantId AND link.IsDeleted = 0
-       INNER JOIN Submissions.BoundPolicy p ON p.PolicyId = link.PolicyId AND p.TenantId = o.TenantId AND p.IsDeleted = 0
-       WHERE o.OpportunityId = @OpportunityId
-         AND o.IsDeleted = 0
-   )
-    THROW 51005, 'Closed Won requires a bound policy. Select a quote, capture customer authorization, complete the bind request, and wait for carrier confirmation first.', 1;
+    )
+        SET @HasBoundPolicy = 1;
+
+    IF @HasBoundPolicy = 0 AND OBJECT_ID(N'CRM.OpportunityBoundPolicy', N'U') IS NOT NULL
+        EXEC sp_executesql N'
+            SELECT @HasBoundPolicy = CASE WHEN EXISTS
+            (
+                SELECT 1
+                FROM CRM.Opportunity o
+                INNER JOIN CRM.OpportunityBoundPolicy link ON link.OpportunityId = o.OpportunityId AND link.TenantId = o.TenantId AND link.IsDeleted = 0
+                INNER JOIN Submissions.BoundPolicy p ON p.PolicyId = link.PolicyId AND p.TenantId = o.TenantId AND p.IsDeleted = 0
+                WHERE o.OpportunityId = @OpportunityId AND o.IsDeleted = 0
+            ) THEN 1 ELSE 0 END;',
+            N'@OpportunityId UNIQUEIDENTIFIER, @HasBoundPolicy BIT OUTPUT',
+            @OpportunityId = @OpportunityId, @HasBoundPolicy = @HasBoundPolicy OUTPUT;
+
+    IF @HasBoundPolicy = 0
+        THROW 51005, 'Closed Won requires a bound policy. Select a quote, capture customer authorization, complete the bind request, and wait for carrier confirmation first.', 1;
+END;
 
 UPDATE CRM.Opportunity
 SET OpportunityName = @OpportunityName,

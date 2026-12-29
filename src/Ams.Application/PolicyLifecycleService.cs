@@ -61,6 +61,23 @@ public sealed class PolicyLifecycleService : IPolicyLifecycleService
         return _repository.CreateTransactionAsync(request, cancellationToken);
     }
 
+    public Task UpdateEvidenceAsync(Guid policyTransactionId, UpdatePolicyLifecycleEvidenceRequest request, CancellationToken cancellationToken = default)
+    {
+        if (policyTransactionId == Guid.Empty || request.TenantId == Guid.Empty || request.PolicyId == Guid.Empty || request.DocumentId == Guid.Empty || request.ModifiedByUserId is null || request.ModifiedByUserId == Guid.Empty)
+        {
+            throw new InvalidOperationException("Evidence requires a transaction, tenant, policy, document and authenticated actor.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.CarrierTransactionNumber) || request.CarrierTransactionNumber.Trim().Length > 160 || string.IsNullOrWhiteSpace(request.DocumentRoleCode) || request.DocumentRoleCode.Trim().Length > 80)
+        {
+            throw new InvalidOperationException("A carrier reference (up to 160 characters) and configured document role (up to 80 characters) are required.");
+        }
+
+        request.CarrierTransactionNumber = request.CarrierTransactionNumber.Trim();
+        request.DocumentRoleCode = request.DocumentRoleCode.Trim();
+        return _repository.UpdateEvidenceAsync(policyTransactionId, request, cancellationToken);
+    }
+
     public Task TransitionTransactionAsync(Guid policyTransactionId, TransitionPolicyLifecycleTransactionRequest request, CancellationToken cancellationToken = default)
     {
         if (policyTransactionId == Guid.Empty || request.TenantId == Guid.Empty)

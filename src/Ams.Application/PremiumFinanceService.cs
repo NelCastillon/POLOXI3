@@ -96,13 +96,12 @@ public sealed class PremiumFinanceService(
     {
         EnsureTenant(request.TenantId);
         var detail = await RequireDetailAsync(request.TenantId, request.PremiumFinanceRequestId, cancellationToken);
-        if (detail.Agreement is not null || IsTerminal(detail.Request.StatusCode)) throw new InvalidOperationException("Provider terms cannot be added after the request is completed.");
+        if (!PremiumFinanceRules.CanRecordOptions(detail)) throw new InvalidOperationException("Provider terms can only be recorded before option selection.");
         await RequireProviderAsync(request.TenantId, request.FinanceCompanyId, p => p.SupportsQuotes, cancellationToken, "Provider does not support quote recording.");
         if (Math.Abs(request.DownPaymentAmount + request.AmountFinanced - detail.Request.TotalCostAmount) > 0.02m)
             throw new InvalidOperationException("Down payment plus amount financed must equal total premium, taxes, and fees.");
         if (request.PaymentAmount <= 0) throw new InvalidOperationException("Payment amount must be greater than zero.");
-        if (request.FirstPaymentDate is not null && request.QuoteExpirationDate is not null && request.FirstPaymentDate < request.QuoteExpirationDate)
-            throw new InvalidOperationException("First payment date cannot precede quote expiration.");
+        if (request.QuoteExpirationDate < DateOnly.FromDateTime(DateTime.UtcNow)) throw new InvalidOperationException("Do not record an already expired financing option.");
         return await repository.AddQuoteOptionAsync(request with { OptionName = request.OptionName.Trim(), TermsSummary = Clean(request.TermsSummary) }, cancellationToken);
     }
 
@@ -110,8 +109,7 @@ public sealed class PremiumFinanceService(
     {
         EnsureTenant(request.TenantId);
         var detail = await RequireDetailAsync(request.TenantId, premiumFinanceRequestId, cancellationToken);
-        if (detail.Agreement is not null || IsTerminal(detail.Request.StatusCode)) throw new InvalidOperationException("A financing option cannot be selected for a completed request.");
-        if (!detail.QuoteOptions.Any(x => x.PremiumFinanceQuoteOptionId == request.PremiumFinanceQuoteOptionId && !x.IsSelected && x.StatusCode == "Received"))
+        if (!detail.QuoteOptions.Any(x => x.PremiumFinanceQuoteOptionId == request.PremiumFinanceQuoteOptionId && PremiumFinanceRules.CanSelectOption(detail,x)))
             throw new InvalidOperationException("Available financing option was not found for this request.");
         await repository.SelectQuoteOptionAsync(premiumFinanceRequestId, request, cancellationToken);
     }
@@ -120,11 +118,13 @@ public sealed class PremiumFinanceService(
     {
         EnsureTenant(request.TenantId);
         var detail = await RequireDetailAsync(request.TenantId, request.PremiumFinanceRequestId, cancellationToken);
-        if (detail.Agreement is not null) throw new InvalidOperationException("An agreement already exists for this request.");
+        if (!PremiumFinanceRules.CanSubmitApplication(detail)) throw new InvalidOperationException("Submit only an option-selected request with unexpired selected terms and no agreement.");
         var selected = detail.QuoteOptions.SingleOrDefault(x => x.IsSelected)
             ?? throw new InvalidOperationException("A financing option must be selected before application submission.");
         if (selected.FinanceCompanyId != request.FinanceCompanyId) throw new InvalidOperationException("Selected option does not match the submitted provider.");
         var provider = await RequireProviderAsync(request.TenantId, request.FinanceCompanyId, p => p.SupportsApplications && p.SupportsAgreements, cancellationToken, "Provider does not support application and agreement recording.");
+        if (provider.IntegrationLevelCode == "Manual" && string.IsNullOrWhiteSpace(request.ProviderApplicationReference))
+            throw new InvalidOperationException("Record the externally submitted application's provider reference before creating the agreement.");
         var adapter = providerResolver.Resolve(provider.ProviderKey);
         var normalized = request with { AgreementNumber = request.AgreementNumber.Trim(), ProviderApplicationReference = Clean(request.ProviderApplicationReference) };
         var result = await adapter.SubmitApplicationAsync(normalized, cancellationToken);
@@ -144,8 +144,8 @@ public sealed class PremiumFinanceService(
         if (request.AccountStatusCode is not null) await RequireReferenceCodeAsync(request.TenantId, "AccountStatus", request.AccountStatusCode, cancellationToken);
         if (request.StatusCode is not null) await RequireReferenceCodeAsync(request.TenantId, "AgreementStatus", request.StatusCode, cancellationToken);
         if (request.PayoffAmount is not null && request.PayoffGoodThroughDate is null) throw new InvalidOperationException("Payoff good-through date is required with a payoff amount.");
-        if (request.FundedDate is not null && request.FundingStatusCode is not null && request.FundingStatusCode != "Funded") throw new InvalidOperationException("Funded date requires Funded status.");
-        if (detail.Agreement?.StatusCode is "PaidOff" or "Cancelled") throw new InvalidOperationException("Terminal agreements cannot be modified.");
+        if (!PremiumFinanceRules.CanServiceAgreement(detail)) throw new InvalidOperationException("Terminal agreements cannot be modified.");
+        PremiumFinanceRules.ValidateAgreement(detail.Agreement!,request);
         await repository.UpdateAgreementAsync(request with { Notes = Clean(request.Notes) }, cancellationToken);
     }
 
@@ -154,11 +154,9 @@ public sealed class PremiumFinanceService(
         EnsureTenant(request.TenantId);
         var detail = await RequireAgreementDetailAsync(request.TenantId, request.FinanceAgreementId, cancellationToken);
         var agreement = detail.Agreement!;
+        if (!PremiumFinanceRules.CanServiceAgreement(detail)) throw new InvalidOperationException("Terminal financing records cannot change their payment schedule.");
         await RequireProviderAsync(request.TenantId, agreement.FinanceCompanyId, p => p.SupportsPaymentSchedules, cancellationToken, "Provider does not support payment schedule recording.");
-        if (request.Items.Select(x => x.InstallmentNumber).Distinct().Count() != request.Items.Count)
-            throw new InvalidOperationException("Payment schedule installment numbers must be unique.");
-        if (request.Items.Select(x => x.DueDate).Distinct().Count() != request.Items.Count) throw new InvalidOperationException("Payment schedule due dates must be unique.");
-        if (agreement.PaymentCount is not null && request.Items.Count != agreement.PaymentCount) throw new InvalidOperationException("Payment schedule count must match the selected financing option.");
+        PremiumFinanceRules.ValidateSchedule(agreement,detail.PaymentSchedule,request.Items);
         foreach (var item in request.Items)
         {
             await RequireReferenceCodeAsync(request.TenantId, "PaymentStatus", item.StatusCode, cancellationToken);
@@ -200,9 +198,9 @@ public sealed class PremiumFinanceService(
         EnsureTenant(request.TenantId);
         var detail = await repository.GetDetailAsync(request.TenantId, request.PremiumFinanceRequestId, cancellationToken)
             ?? throw new InvalidOperationException("Premium finance request was not found for the tenant.");
-        if (detail.Request.StatusCode is "Active" or "Cancelled" or "Declined") throw new InvalidOperationException("Premium finance request cannot be cancelled in its current status.");
+        if (!PremiumFinanceRules.CanCancel(detail)) throw new InvalidOperationException("Premium finance request cannot be cancelled in its current status.");
         var workspace = await repository.GetWorkbenchAsync(request.TenantId, cancellationToken);
-        var financeCompanyId = detail.Agreement?.FinanceCompanyId ?? detail.Request.PreferredFinanceCompanyId;
+        var financeCompanyId = detail.Agreement?.FinanceCompanyId ?? detail.QuoteOptions.SingleOrDefault(x=>x.IsSelected)?.FinanceCompanyId ?? detail.Request.PreferredFinanceCompanyId;
         var provider = financeCompanyId is null ? null : workspace.Providers.SingleOrDefault(x => x.FinanceCompanyId == financeCompanyId);
         var adapter = providerResolver.Resolve(provider?.ProviderKey);
         var result = await adapter.CancelRequestAsync(request, cancellationToken);
@@ -249,22 +247,8 @@ public sealed class PremiumFinanceService(
 
     private static void EnsureRequestTransition(string current, string target, PremiumFinanceDetailDto detail)
     {
-        if (current.Equals(target, StringComparison.OrdinalIgnoreCase)) return;
-        var allowed = current switch
-        {
-            "Draft" => new[] { "OptionsRequested", "Cancelled" },
-            "OptionsRequested" => new[] { "OptionsReceived", "Cancelled" },
-            "OptionsReceived" => new[] { "OptionSelected", "Cancelled" },
-            "OptionSelected" => new[] { "ApplicationSubmitted", "Cancelled" },
-            "ApplicationSubmitted" => new[] { "PendingSignature", "PendingApproval", "Approved", "Declined", "Cancelled" },
-            "PendingSignature" => new[] { "PendingApproval", "Declined", "Cancelled" },
-            "PendingApproval" => new[] { "Approved", "Declined", "Cancelled" },
-            "Approved" => new[] { "Active", "Cancelled" },
-            _ => Array.Empty<string>()
-        };
-        if (!allowed.Contains(target, StringComparer.OrdinalIgnoreCase)) throw new InvalidOperationException($"Status cannot change from {current} to {target}.");
-        if (target == "OptionSelected" && detail.Request.SelectedQuoteOptionId is null) throw new InvalidOperationException("Select a financing option before changing to Option Selected.");
-        if (target is "ApplicationSubmitted" or "PendingSignature" or "PendingApproval" or "Approved" or "Active" && detail.Agreement is null) throw new InvalidOperationException("An agreement is required for the selected status.");
+        if (!PremiumFinanceRules.ManualRequestStatuses(detail).Contains(target,StringComparer.Ordinal))
+            throw new InvalidOperationException($"Status cannot change from {current} to {target}. Use the dedicated option, application, agreement or cancellation action.");
     }
 
     private static UpdatePremiumFinanceRequest Normalize(UpdatePremiumFinanceRequest request) => request with { CustomerEmail = Clean(request.CustomerEmail), CustomerPhone = Clean(request.CustomerPhone), Notes = Clean(request.Notes) };

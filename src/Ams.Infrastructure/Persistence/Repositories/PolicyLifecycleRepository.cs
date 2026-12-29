@@ -253,8 +253,10 @@ WHERE thread.TenantId=@TenantId AND thread.PolicyId=@PolicyId AND thread.IsDelet
 ORDER BY thread.LastActivityAt DESC;
 
 SELECT task.TaskItemId AS TaskId, task.TenantId, task.RelatedEntityId AS PolicyId, task.TaskTypeCode, task.Title, task.StatusCode, task.PriorityCode,
-       CAST(task.DueDate AS DATETIME2) AS DueDateUtc, task.AssignedToUserId, CAST(NULL AS NVARCHAR(200)) AS AssignedToName
+       CAST(task.DueDate AS DATETIME2) AS DueDateUtc, task.AssignedToUserId,
+       COALESCE(NULLIF(CONCAT(assignee.FirstName, N' ', assignee.LastName), N' '), assignee.Email) AS AssignedToName
 FROM OPS.TaskItem task
+LEFT JOIN IAM.[User] assignee ON assignee.TenantId=task.TenantId AND assignee.UserId=task.AssignedToUserId AND assignee.IsDeleted=0
 WHERE task.TenantId=@TenantId AND task.RelatedEntityName=N'Policy' AND task.RelatedEntityId=@PolicyId AND task.IsDeleted=0
 ORDER BY task.DueDate, task.CreatedDateUtc DESC;
 
@@ -272,7 +274,17 @@ SELECT auditEvent.PolicyAuditEventId AS EntryId, auditEvent.TenantId, auditEvent
 FROM Policy.PolicyAuditEvent auditEvent
 LEFT JOIN IAM.[User] userRow ON userRow.TenantId=auditEvent.TenantId AND userRow.UserId=auditEvent.UserId AND userRow.IsDeleted=0
 WHERE auditEvent.TenantId=@TenantId AND auditEvent.PolicyId=@PolicyId AND auditEvent.IsDeleted=0
-ORDER BY auditEvent.CreatedDateUtc DESC;";
+ORDER BY auditEvent.CreatedDateUtc DESC;
+
+SELECT PolicyVehicleId, TenantId, PolicyId, Vin, ModelYear, Make, Model, UsageCode, GaragingAddress
+FROM Policy.PolicyVehicle
+WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0
+ORDER BY CreatedDateUtc, PolicyVehicleId;
+
+SELECT PolicyDriverId, TenantId, PolicyId, DriverName, LicenseNumber, LicenseState, BirthDate, IsExcluded
+FROM Policy.PolicyDriver
+WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0
+ORDER BY DriverName, PolicyDriverId;";
 
         using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var grid = await connection.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, PolicyId = policyId }, cancellationToken: cancellationToken));
@@ -283,13 +295,16 @@ ORDER BY auditEvent.CreatedDateUtc DESC;";
             Policy = lifecycle.Policy,
             Options = (await grid.ReadAsync<PolicyLifecycleOptionDto>()).AsList(),
             Transactions = lifecycle.Transactions,
+            TermHistory = lifecycle.TermHistory,
             Versions = lifecycle.Versions,
             StatusHistory = lifecycle.StatusHistory,
             Activities = (await grid.ReadAsync<PolicyServicingActivityDto>()).AsList(),
             Communications = (await grid.ReadAsync<PolicyServicingCommunicationDto>()).AsList(),
             Tasks = (await grid.ReadAsync<PolicyServicingTaskDto>()).AsList(),
             ComplianceDocuments = (await grid.ReadAsync<PolicyServicingComplianceDocumentDto>()).AsList(),
-            Timeline = (await grid.ReadAsync<PolicyServicingTimelineEntryDto>()).AsList()
+            Timeline = (await grid.ReadAsync<PolicyServicingTimelineEntryDto>()).AsList(),
+            Vehicles = (await grid.ReadAsync<PolicyServicingVehicleDto>()).AsList(),
+            Drivers = (await grid.ReadAsync<PolicyServicingDriverDto>()).AsList()
         };
     }
 
@@ -362,9 +377,24 @@ IF EXISTS (SELECT 1 FROM Policy.PolicyLifecycleOption WHERE TenantId = @TenantId
     THROW 52345, 'The selected transaction status requires linked documentation.', 1;
 
 SELECT @PolicyStatus = Status, @PolicyNumber = PolicyNumber
-FROM Submissions.BoundPolicy
+FROM Submissions.BoundPolicy WITH (UPDLOCK, HOLDLOCK)
 WHERE TenantId = @TenantId AND PolicyId = @PolicyId AND IsDeleted = 0;
 IF @PolicyStatus IS NULL THROW 52342, 'Policy was not found for the tenant.', 1;
+
+IF @RequestedPolicyTermId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Policy.PolicyTerm WHERE PolicyTermId = @RequestedPolicyTermId AND PolicyId = @PolicyId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 52342, 'Policy term does not belong to this policy.', 1;
+IF @TransactionStatusCode IN (N'Issued', N'Completed') AND @TransactionTypeCode IN (N'Cancellation', N'Reinstatement')
+BEGIN
+    IF @RequestedDocumentCount = 0 OR NULLIF(@CarrierTransactionNumber, N'') IS NULL
+        THROW 52345, 'Cancellation or reinstatement completion requires linked evidence and a carrier transaction reference.', 1;
+    IF @TransactionTypeCode = N'Reinstatement' AND @PolicyStatus <> N'Cancelled'
+        THROW 52345, 'Only a cancelled policy can be reinstated.', 1;
+END;
+IF @CancellationId IS NOT NULL
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM Policy.PolicyCancellation WITH (UPDLOCK, HOLDLOCK) WHERE CancellationId = @CancellationId AND TenantId = @TenantId AND PolicyId = @PolicyId AND RequestType = @TransactionTypeCode AND PolicyTransactionId IS NULL AND IsDeleted = 0)
+        THROW 52345, 'Cancellation request must match this policy and transaction type and must not already be linked.', 1;
+END;
 
 IF @PolicyTermId IS NULL
 BEGIN
@@ -373,6 +403,13 @@ BEGIN
     WHERE TenantId = @TenantId AND PolicyId = @PolicyId AND IsDeleted = 0
     ORDER BY TermNumber DESC, CreatedDateUtc DESC;
 END;
+
+IF @CancellationId IS NOT NULL
+    UPDATE Policy.PolicyCancellation
+    SET PolicyTransactionId = @PolicyTransactionId,
+        Status = CASE WHEN @TransactionStatusCode IN (N'Issued', N'Completed') THEN CASE WHEN @TransactionTypeCode = N'Cancellation' THEN N'Cancelled' ELSE N'Reinstated' END ELSE Status END,
+        ModifiedDateUtc = @Now, ModifiedByUserId = @RequestedByUserId
+    WHERE CancellationId = @CancellationId AND TenantId = @TenantId AND PolicyId = @PolicyId AND IsDeleted = 0;
 
 SELECT @TermStatus = TermStatusCode FROM Policy.PolicyTerm WHERE TenantId = @TenantId AND PolicyTermId = @PolicyTermId AND IsDeleted = 0;
 
@@ -453,10 +490,16 @@ VALUES
 IF NOT EXISTS (SELECT 1 FROM Policy.PolicyLifecycleOption WHERE TenantId = @TenantId AND OptionGroupCode = N'PolicyDocumentRole' AND OptionCode = @DocumentRoleCode AND IsActive = 1 AND IsDeleted = 0)
     THROW 52344, 'Policy transaction document role is not configured for this tenant.', 1;
 
+IF @DocumentId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM DMS.Document WHERE DocumentId = @DocumentId AND TenantId = @TenantId AND IsDeleted = 0 AND ((EntityName = N'Policy' AND EntityId = @PolicyId) OR (EntityName = N'PolicyTransaction' AND EntityId = @PolicyTransactionId)))
+    THROW 52344, 'The linked document must belong to this tenant and policy or transaction.', 1;
+
 INSERT INTO Policy.PolicyTransactionDocument
     (PolicyTransactionDocumentId, TenantId, PolicyTransactionId, PolicyId, DocumentId, DocumentRoleCode, DocumentTitle, DocumentNumber, FileName, StorageUri, LinkedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES
-    (NEWID(), @TenantId, @PolicyTransactionId, @PolicyId, @DocumentId, @DocumentRoleCode, @DocumentTitle, @DocumentNumber, @FileName, @StorageUri, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);";
+    (NEWID(), @TenantId, @PolicyTransactionId, @PolicyId, @DocumentId, @DocumentRoleCode, @DocumentTitle, @DocumentNumber, @FileName, @StorageUri, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);
+IF @DocumentId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Policy.PolicyDocumentLink WHERE TenantId = @TenantId AND PolicyId = @PolicyId AND DocumentId = @DocumentId AND SourceEntityName = N'PolicyTransaction' AND SourceEntityId = @PolicyTransactionId AND DocumentRoleCode = @DocumentRoleCode AND IsDeleted = 0)
+    INSERT INTO Policy.PolicyDocumentLink (PolicyDocumentLinkId, TenantId, PolicyId, DocumentId, DocumentRoleCode, SourceEntityName, SourceEntityId, CreatedDateUtc, CreatedByUserId, IsDeleted)
+    VALUES (NEWID(), @TenantId, @PolicyId, @DocumentId, @DocumentRoleCode, N'PolicyTransaction', @PolicyTransactionId, SYSUTCDATETIME(), @CreatedByUserId, 0);";
 
         const string updateDocumentCountSql = @"
 UPDATE Policy.PolicyTransaction
@@ -474,6 +517,7 @@ WHERE TenantId = @TenantId AND PolicyTransactionId = @PolicyTransactionId;";
             {
                 PolicyTransactionId = policyTransactionId,
                 request.TenantId,
+                request.CancellationId,
                 request.PolicyId,
                 RequestedPolicyTermId = request.PolicyTermId,
                 request.ParentPolicyTransactionId,
@@ -551,6 +595,113 @@ WHERE TenantId = @TenantId AND PolicyTransactionId = @PolicyTransactionId;";
         }
     }
 
+    public async Task UpdateEvidenceAsync(Guid policyTransactionId, UpdatePolicyLifecycleEvidenceRequest request, CancellationToken cancellationToken = default)
+    {
+        const string sql = @"
+DECLARE @Now DATETIME2 = SYSUTCDATETIME();
+DECLARE @CurrentStatusCode NVARCHAR(80);
+
+SELECT @CurrentStatusCode = TransactionStatusCode
+FROM Policy.PolicyTransaction WITH (UPDLOCK, HOLDLOCK)
+WHERE TenantId = @TenantId
+  AND PolicyId = @PolicyId
+  AND PolicyTransactionId = @PolicyTransactionId
+  AND IsDeleted = 0;
+
+IF @CurrentStatusCode IS NULL
+    THROW 52370, 'Policy lifecycle transaction was not found for the tenant and policy.', 1;
+IF @CurrentStatusCode <> N'Draft'
+    THROW 52371, 'Evidence can only be updated while the policy transaction is in Draft status.', 1;
+IF NOT EXISTS (SELECT 1 FROM Policy.PolicyLifecycleOption WHERE TenantId = @TenantId AND OptionGroupCode = N'PolicyDocumentRole' AND OptionCode = @DocumentRoleCode AND IsActive = 1 AND IsDeleted = 0)
+    THROW 52372, 'Policy document role is not configured for this tenant.', 1;
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM DMS.Document
+    WHERE DocumentId = @DocumentId
+      AND TenantId = @TenantId
+      AND IsDeleted = 0
+      AND ((EntityName = N'Policy' AND EntityId = @PolicyId) OR (EntityName = N'PolicyTransaction' AND EntityId = @PolicyTransactionId))
+)
+    THROW 52373, 'The evidence document must belong to this tenant and policy or transaction.', 1;
+
+UPDATE Policy.PolicyTransaction
+SET CarrierTransactionNumber = @CarrierTransactionNumber,
+    ModifiedDateUtc = @Now,
+    ModifiedByUserId = @ModifiedByUserId
+WHERE TenantId = @TenantId
+  AND PolicyId = @PolicyId
+  AND PolicyTransactionId = @PolicyTransactionId
+  AND IsDeleted = 0;
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM Policy.PolicyTransactionDocument
+    WHERE TenantId = @TenantId
+      AND PolicyId = @PolicyId
+      AND PolicyTransactionId = @PolicyTransactionId
+      AND DocumentId = @DocumentId
+      AND DocumentRoleCode = @DocumentRoleCode
+      AND IsDeleted = 0
+)
+BEGIN
+    INSERT INTO Policy.PolicyTransactionDocument
+        (PolicyTransactionDocumentId, TenantId, PolicyTransactionId, PolicyId, DocumentId, DocumentRoleCode, DocumentTitle, LinkedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
+    VALUES
+        (NEWID(), @TenantId, @PolicyTransactionId, @PolicyId, @DocumentId, @DocumentRoleCode, CONCAT(N'Document ', CONVERT(NVARCHAR(36), @DocumentId)), @Now, @Now, @ModifiedByUserId, 0);
+END;
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM Policy.PolicyDocumentLink
+    WHERE TenantId = @TenantId
+      AND PolicyId = @PolicyId
+      AND DocumentId = @DocumentId
+      AND SourceEntityName = N'PolicyTransaction'
+      AND SourceEntityId = @PolicyTransactionId
+      AND DocumentRoleCode = @DocumentRoleCode
+      AND IsDeleted = 0
+)
+BEGIN
+    INSERT INTO Policy.PolicyDocumentLink
+        (PolicyDocumentLinkId, TenantId, PolicyId, DocumentId, DocumentRoleCode, SourceEntityName, SourceEntityId, CreatedDateUtc, CreatedByUserId, IsDeleted)
+    VALUES
+        (NEWID(), @TenantId, @PolicyId, @DocumentId, @DocumentRoleCode, N'PolicyTransaction', @PolicyTransactionId, @Now, @ModifiedByUserId, 0);
+END;
+
+UPDATE Policy.PolicyTransaction
+SET DocumentCount = (SELECT COUNT(1) FROM Policy.PolicyTransactionDocument WHERE TenantId = @TenantId AND PolicyTransactionId = @PolicyTransactionId AND IsDeleted = 0),
+    ModifiedDateUtc = @Now,
+    ModifiedByUserId = @ModifiedByUserId
+WHERE TenantId = @TenantId
+  AND PolicyTransactionId = @PolicyTransactionId
+  AND IsDeleted = 0;";
+
+        using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        using var transaction = connection.BeginTransaction();
+        try
+        {
+            await connection.ExecuteAsync(new CommandDefinition(sql, new
+            {
+                PolicyTransactionId = policyTransactionId,
+                request.TenantId,
+                request.PolicyId,
+                CarrierTransactionNumber = request.CarrierTransactionNumber.Trim(),
+                request.DocumentId,
+                DocumentRoleCode = request.DocumentRoleCode.Trim(),
+                request.ModifiedByUserId
+            }, transaction, cancellationToken: cancellationToken));
+            transaction.Commit();
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
+        }
+    }
+
     public async Task TransitionTransactionAsync(Guid policyTransactionId, TransitionPolicyLifecycleTransactionRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
@@ -606,6 +757,14 @@ IF @RequiresApproval = 1 AND @ChangedByUserId IS NULL THROW 52351, 'This policy 
 
 SELECT @PolicyStatus = Status FROM Submissions.BoundPolicy WHERE TenantId = @TenantId AND PolicyId = @PolicyId AND IsDeleted = 0;
 IF @PolicyStatus IS NULL THROW 52352, 'Policy was not found for the tenant.', 1;
+
+IF @ToStatusCode IN (N'Issued', N'Completed') AND @TransactionTypeCode IN (N'Cancellation', N'Reinstatement')
+BEGIN
+    IF @DocumentCount = 0 OR NOT EXISTS (SELECT 1 FROM Policy.PolicyTransaction WHERE PolicyTransactionId = @PolicyTransactionId AND NULLIF(CarrierTransactionNumber, N'') IS NOT NULL)
+        THROW 52350, 'Cancellation or reinstatement completion requires linked evidence and a carrier transaction reference.', 1;
+    IF @TransactionTypeCode = N'Reinstatement' AND @PolicyStatus <> N'Cancelled'
+        THROW 52350, 'Only a cancelled policy can be reinstated.', 1;
+END;
 
 IF @TransactionTypeCode = N'Renewal' AND @ToStatusCode = N'Completed'
 BEGIN
@@ -763,7 +922,18 @@ INSERT INTO Policy.PolicyAuditEvent
 VALUES
     (NEWID(), @TenantId, N'PolicyTransaction', @PolicyTransactionId, @PolicyId, @PolicyTermId, @PolicyTransactionId, N'StatusTransition', N'PolicyLifecycle', @ReasonCode, @ChangedByUserId,
      JSON_OBJECT(N'TransactionStatusCode': @FromStatusCode, N'PolicyStatus': @PolicyStatus),
-     JSON_OBJECT(N'TransactionStatusCode': @ToStatusCode, N'PolicyStatus': @NewPolicyStatus), @Now, @ChangedByUserId, 0);";
+     JSON_OBJECT(N'TransactionStatusCode': @ToStatusCode, N'PolicyStatus': @NewPolicyStatus), @Now, @ChangedByUserId, 0);
+
+IF @ToStatusCode IN (N'Issued', N'Completed') AND @TransactionTypeCode IN (N'Cancellation', N'Reinstatement')
+BEGIN
+    UPDATE Policy.PolicyCancellation
+    SET Status = CASE WHEN @TransactionTypeCode = N'Cancellation' THEN N'Cancelled' ELSE N'Reinstated' END,
+        WorkflowStage = CASE WHEN @TransactionTypeCode = N'Cancellation' THEN N'Cancelled Policy' ELSE N'Policy Reinstated' END,
+        CancellationDate = CASE WHEN @TransactionTypeCode = N'Cancellation' THEN @EffectiveDate ELSE CancellationDate END,
+        ReinstatementDate = CASE WHEN @TransactionTypeCode = N'Reinstatement' THEN @EffectiveDate ELSE ReinstatementDate END,
+        ModifiedDateUtc = @Now, ModifiedByUserId = @ChangedByUserId
+    WHERE PolicyTransactionId = @PolicyTransactionId AND PolicyId = @PolicyId AND TenantId = @TenantId AND IsDeleted = 0;
+END;";
 
         using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var transaction = connection.BeginTransaction();

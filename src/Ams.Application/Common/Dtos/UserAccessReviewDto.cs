@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Ams.Application.Common.Time;
+
 namespace Ams.Application.Common.Dtos;
 
 public sealed class UserAccessReviewDto
@@ -13,8 +16,10 @@ public sealed class UserAccessReviewDto
     public string? RoleName { get; set; }
     public string DecisionCode { get; set; } = string.Empty;
     public string? DecisionNotes { get; set; }
+    [JsonConverter(typeof(NullableStoredUtcJsonConverter))]
     public DateTime? ReviewedDateUtc { get; set; }
     public DateTime DueByDateUtc { get; set; }
     public string StatusCode { get; set; } = string.Empty;
+    [JsonConverter(typeof(StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

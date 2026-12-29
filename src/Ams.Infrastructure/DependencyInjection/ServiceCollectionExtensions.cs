@@ -77,6 +77,8 @@ public static class ServiceCollectionExtensions
         // ── New repositories ─────────────────────────────────────────
         services.AddScoped<ITenantRepository, TenantRepository>();
         services.AddScoped<Ams.Application.Features.Tenants.ITenantOnboardingService, TenantOnboardingService>();
+        services.AddScoped<Ams.Application.Features.Tenants.ITenantProvisioningService, TenantProvisioningService>();
+        services.AddScoped<Ams.Application.Features.Iam.IUserManagementWorkflowService, UserManagementWorkflowService>();
         services.AddScoped<IAuthRepository, AuthRepository>();
         services.AddScoped<IBranchRepository, BranchRepository>();
         services.AddScoped<IAgencyBusinessHoursRepository, AgencyBusinessHoursRepository>();
@@ -173,6 +175,7 @@ public static class ServiceCollectionExtensions
         // ── Platform Core engines ────────────────────────────────────
         services.AddScoped<ITenantDomainRepository, TenantDomainRepository>();
         services.AddScoped<ITenantDomainService, TenantDomainService>();
+        services.AddHttpClient<ITenantDomainHosting, AzureTenantDomainHosting>(client => client.Timeout = TimeSpan.FromSeconds(30));
 
         services.AddScoped<IPlanRepository, PlanRepository>();
         services.AddScoped<IPlanService, PlanService>();
@@ -290,6 +293,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<Ams.Application.Features.Billing.IEndorsementAccountingRepository, EndorsementAccountingRepository>();
         services.AddScoped<IAccountingWorkbenchService, AccountingWorkbenchService>();
         services.AddScoped<IPolicyAccountingService, PolicyAccountingService>();
+        services.AddScoped<IAgencyBillRepository, AgencyBillRepository>();
+        services.AddScoped<IAgencyBillService, AgencyBillService>();
         services.AddScoped<IMarketingWorkbenchRepository, MarketingWorkbenchRepository>();
         services.AddScoped<IMarketingWorkbenchService, MarketingWorkbenchService>();
         services.AddScoped<IOperationsWorkbenchRepository, OperationsWorkbenchRepository>();
@@ -406,6 +411,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICommissionPayoutStatementRepository, CommissionPayoutStatementRepository>();
         services.AddScoped<ICommissionAccrualEntryRepository, CommissionAccrualEntryRepository>();
         services.AddScoped<ICommissionAccountingRepository, CommissionAccountingRepository>();
+        services.AddScoped<ICommissionFinanceRepository, CommissionFinanceRepository>();
 
         services.AddScoped<ICommissionPlanVersionService, CommissionPlanVersionService>();
         services.AddScoped<ICommissionSplitRuleService, CommissionSplitRuleService>();
@@ -491,6 +497,7 @@ public static class ServiceCollectionExtensions
         // ── Policy Lifecycle Servicing ───────────────────────────────
         services.AddScoped<IPolicyLifecycleRepository, PolicyLifecycleRepository>();
         services.AddScoped<IPolicyLifecycleService, PolicyLifecycleService>();
+        services.AddScoped<IPolicyScheduleRepository, PolicyScheduleRepository>();
 
         // ── Policy Cancellations Workflow ────────────────────────────
         services.AddScoped<IPolicyCancellationRepository, PolicyCancellationRepository>();
@@ -507,6 +514,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IPolicyCertificateService, PolicyCertificateService>();
         services.AddScoped<ICertificateWorkflowRepository, CertificateWorkflowRepository>();
         services.AddScoped<ICertificateWorkflowService, CertificateWorkflowService>();
+        services.AddScoped<ICertificatePdfRenderer, CertificatePdfRenderer>();
 
         // ── Documents — E-Sign (Epic 11) ─────────────────────────────
         services.AddScoped<IESignRepository, ESignRepository>();

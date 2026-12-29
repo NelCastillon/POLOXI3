@@ -10,5 +10,6 @@ public sealed class CommissionPayeeDto
     public decimal SplitPercentage { get; set; }
     public DateOnly EffectiveDate { get; set; }
     public string StatusCode { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonConverter(typeof(Ams.Application.Common.Time.StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

@@ -37,17 +37,19 @@ SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN;
 DECLARE @PolicyId UNIQUEIDENTIFIER,@PolicyTermId UNIQUEIDENTIFIER,@ReceivableId UNIQUEIDENTIFIER,@PayableBalance DECIMAL(18,2),@TrustBalance DECIMAL(18,2),@TrustRequired BIT,@TrustAccount UNIQUEIDENTIFIER,@PayableAccount UNIQUEIDENTIFIER,@JournalEntryId UNIQUEIDENTIFIER=NEWID(),@ExistingJournalEntryId UNIQUEIDENTIFIER,@Now DATETIME2=SYSUTCDATETIME();
 SELECT @ExistingJournalEntryId=JournalEntryId FROM Finance.JournalEntry WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND SourceEventId=@CarrierPayableId AND EntryTypeCode=N'CarrierRemittance' AND IsDeleted=0;
 IF @ExistingJournalEntryId IS NOT NULL BEGIN COMMIT; SELECT @ExistingJournalEntryId; RETURN; END;
+IF EXISTS(SELECT 1 FROM Finance.AccountingPeriod WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IsDeleted=0 AND @RemittanceDate BETWEEN StartDate AND EndDate AND StatusCode IN(N'Closed',N'Locked'))
+    THROW 52622,N'Carrier remittance cannot post in a closed or locked accounting period.',1;
 SELECT @PolicyId=PolicyId,@PolicyTermId=PolicyTermId,@PayableBalance=PayableAmount-PaidAmount,@TrustRequired=TrustRequired FROM Accounting.CarrierPayable WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND CarrierPayableId=@CarrierPayableId AND IsDeleted=0 AND StatusCode<>N'Remitted';
 IF @PolicyId IS NULL OR @Amount<>@PayableBalance THROW 52310,N'Open carrier payable was not found or the remittance must equal its remaining balance.',1;
 SELECT @ReceivableId=AgencyBillReceivableId FROM Billing.AgencyBillReceivable WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND PolicyTermId=@PolicyTermId AND IsDeleted=0;
 SELECT @TrustBalance=COALESCE(SUM(CASE WHEN DirectionCode=N'Credit' THEN Amount ELSE -Amount END),0) FROM Billing.PremiumTrustTransaction WHERE TenantId=@TenantId AND AgencyBillReceivableId=@ReceivableId AND StatusCode=N'Posted' AND IsDeleted=0;
 IF @TrustRequired=1 AND @Amount>@TrustBalance THROW 52311,N'Carrier remittance exceeds cleared premium trust funds.',1;
-SELECT @TrustAccount=MAX(CASE WHEN o.OptionCode=N'PremiumTrustCash' THEN a.GLAccountId END),@PayableAccount=MAX(CASE WHEN o.OptionCode=N'PremiumPayable' THEN a.GLAccountId END) FROM Accounting.PolicyAccountingOption o JOIN Finance.GLAccount a ON a.TenantId=o.TenantId AND a.AccountCode=o.TextValue AND a.IsDeleted=0 AND a.IsActive=1 WHERE o.TenantId=@TenantId AND o.OptionGroupCode=N'GLAccount' AND o.IsActive=1 AND o.IsDeleted=0;
+SELECT @TrustAccount=MAX(CASE WHEN o.OptionCode=N'PremiumTrustCash' THEN a.ChartOfAccountId END),@PayableAccount=MAX(CASE WHEN o.OptionCode=N'PremiumPayable' THEN a.ChartOfAccountId END) FROM Accounting.PolicyAccountingOption o JOIN Finance.ChartOfAccount a ON a.TenantId=o.TenantId AND a.AccountCode=o.TextValue AND a.IsDeleted=0 AND a.IsActive=1 AND a.IsPostable=1 WHERE o.TenantId=@TenantId AND o.OptionGroupCode=N'GLAccount' AND o.IsActive=1 AND o.IsDeleted=0;
 IF @TrustAccount IS NULL OR @PayableAccount IS NULL THROW 52312,N'Required remittance GL account mapping is missing.',1;
 UPDATE Accounting.CarrierPayable SET PaidAmount=PaidAmount+@Amount,StatusCode=CASE WHEN PaidAmount+@Amount>=PayableAmount THEN N'Remitted' ELSE N'PartiallyRemitted' END,RemittedDateUtc=CASE WHEN PaidAmount+@Amount>=PayableAmount THEN @Now ELSE NULL END,ModifiedDateUtc=@Now,ModifiedByUserId=@UserId WHERE TenantId=@TenantId AND CarrierPayableId=@CarrierPayableId;
 INSERT Billing.PremiumTrustTransaction(PremiumTrustTransactionId,TenantId,TrustAccountCode,TransactionTypeCode,AgencyBillReceivableId,TransactionDate,Amount,DirectionCode,ReferenceNumber,StatusCode,CreatedDateUtc,CreatedByUserId,IsDeleted) VALUES(NEWID(),@TenantId,N'PREMIUM_TRUST',N'CarrierRemittance',@ReceivableId,@RemittanceDate,@Amount,N'Debit',@ReferenceNumber,N'Posted',@Now,@UserId,0);
 INSERT Finance.JournalEntry(JournalEntryId,TenantId,EntryNumber,EntryDate,Description,TotalDebit,TotalCredit,StatusCode,CreatedDateUtc,CreatedByUserId,IsDeleted,PolicyId,PolicyTermId,SourceEventId,EntryTypeCode) VALUES(@JournalEntryId,@TenantId,CONCAT(N'JE-REM-',RIGHT(REPLACE(CONVERT(NVARCHAR(36),@JournalEntryId),N'-',N''),12)),@RemittanceDate,N'Carrier premium remittance',@Amount,@Amount,N'Posted',@Now,@UserId,0,@PolicyId,@PolicyTermId,@CarrierPayableId,N'CarrierRemittance');
-INSERT Finance.JournalEntryLine(LineId,JournalEntryId,GLAccountId,DebitAmount,CreditAmount,Description,LineOrder,TenantId,PolicyId,AccountingCategoryCode) VALUES(NEWID(),@JournalEntryId,@PayableAccount,@Amount,0,N'Reduce carrier premium payable',1,@TenantId,@PolicyId,N'PremiumPayable'),(NEWID(),@JournalEntryId,@TrustAccount,0,@Amount,N'Premium trust cash remitted',2,@TenantId,@PolicyId,N'PremiumTrustCash');
+INSERT Finance.JournalEntryLine(JournalEntryLineId,JournalEntryId,ChartOfAccountId,DebitAmount,CreditAmount,Memo,[LineNo],TenantId,PolicyId,AccountingCategoryCode) VALUES(NEWID(),@JournalEntryId,@PayableAccount,@Amount,0,N'Reduce carrier premium payable',1,@TenantId,@PolicyId,N'PremiumPayable'),(NEWID(),@JournalEntryId,@TrustAccount,0,@Amount,N'Premium trust cash remitted',2,@TenantId,@PolicyId,N'PremiumTrustCash');
 INSERT Accounting.PolicyAccountingAuditEvent(PolicyAccountingAuditEventId,TenantId,PolicyId,PolicyCreatedEventId,EventTypeCode,EventDescription,DataJson,ActorUserId,CreatedDateUtc) SELECT NEWID(),@TenantId,@PolicyId,PolicyCreatedEventId,N'CarrierRemitted',N'Carrier payable remittance posted.',JSON_OBJECT(N'CarrierPayableId':@CarrierPayableId,N'Amount':@Amount,N'ReferenceNumber':@ReferenceNumber),@UserId,@Now FROM Accounting.CarrierPayable WHERE TenantId=@TenantId AND CarrierPayableId=@CarrierPayableId;
 COMMIT; SELECT @JournalEntryId;
 """;
@@ -79,11 +81,12 @@ IF EXISTS(SELECT 1 FROM Accounting.PolicyAccountingState WHERE TenantId=@TenantI
 
 SELECT @PolicyNumber=bp.PolicyNumber,@AccountId=bp.AccountId,@CarrierId=bp.CarrierId,
        @EffectiveDate=pt.EffectiveDate,@ExpirationDate=pt.ExpirationDate,@Premium=COALESCE(pt.WrittenPremium,pt.AnnualizedPremium,0),
-       @Fees=COALESCE(pt.Fees,0),@Taxes=COALESCE(pt.Taxes,0),@BillingTypeCode=COALESCE(NULLIF(pt.BillingTypeCode,N''),N'AgencyBill')
+       @Fees=COALESCE(pt.Fees,0),@Taxes=COALESCE(pt.Taxes,0),@BillingTypeCode=NULLIF(REPLACE(LTRIM(RTRIM(pt.BillingTypeCode)),N' ',N''),N'')
 FROM Policy.PolicyTerm pt
 JOIN Submissions.BoundPolicy bp ON bp.PolicyId=pt.PolicyId AND bp.TenantId=pt.TenantId AND bp.IsDeleted=0
 WHERE pt.TenantId=@TenantId AND pt.PolicyId=@PolicyId AND pt.PolicyTermId=@PolicyTermId AND pt.IsDeleted=0;
 IF @PolicyNumber IS NULL THROW 52301,N'Authoritative policy term was not found.',1;
+IF @BillingTypeCode IS NULL OR @BillingTypeCode NOT IN(N'AgencyBill',N'DirectBill') THROW 52305,N'Configure the authoritative policy term billing type as agency bill or direct bill before accounting can post.',1;
 
 SELECT @PaymentPlan=br.PaymentPlan,@CommissionRate=COALESCE(br.CommissionPercent,pbt.CommissionRatePct,0),
        @CommissionAmount=COALESCE(pbt.EstimatedGrossCommission,ROUND(@Premium*COALESCE(br.CommissionPercent,pbt.CommissionRatePct,0)/100,2)),
@@ -155,6 +158,8 @@ IF (@BillingTypeCode=N'AgencyBill' AND (@ArAccount IS NULL OR @PremiumPayableAcc
 SELECT @JournalEntryId=JournalEntryId FROM Finance.JournalEntry WHERE TenantId=@TenantId AND SourceEventId=@EventId AND EntryTypeCode=N'PolicyCreated' AND IsDeleted=0;
 IF @JournalEntryId IS NULL
 BEGIN
+    IF EXISTS(SELECT 1 FROM Finance.AccountingPeriod WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IsDeleted=0 AND @EffectiveDate BETWEEN StartDate AND EndDate AND StatusCode IN(N'Closed',N'Locked'))
+        THROW 52623,N'Policy accounting cannot post in a closed or locked accounting period.',1;
     SET @JournalEntryId=NEWID();
     INSERT Finance.JournalEntry(JournalEntryId,TenantId,EntryNumber,EntryDate,Description,TotalDebit,TotalCredit,StatusCode,CreatedDateUtc,CreatedByUserId,IsDeleted,PolicyId,PolicyTermId,SourceEventId,EntryTypeCode) VALUES(@JournalEntryId,@TenantId,CONCAT(N'JE-POL-',RIGHT(REPLACE(CONVERT(NVARCHAR(36),@PolicyId),N'-',N''),12)),@EffectiveDate,CONCAT(N'Policy created accounting - ',@PolicyNumber),CASE WHEN @BillingTypeCode=N'AgencyBill' THEN @InvoiceTotal ELSE @CommissionAmount END,CASE WHEN @BillingTypeCode=N'AgencyBill' THEN @InvoiceTotal ELSE @CommissionAmount END,N'Posted',@Now,@CreatedByUserId,0,@PolicyId,@PolicyTermId,@EventId,N'PolicyCreated');
     IF @BillingTypeCode=N'AgencyBill'

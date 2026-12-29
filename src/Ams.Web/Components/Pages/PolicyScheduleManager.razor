@@ -1,0 +1,216 @@
+@page "/policies/{PolicyId:guid}/schedules/locations"
+@page "/policies/{PolicyId:guid}/schedules/reinsurance"
+@using Ams.Application.Features.PolicyLifecycle
+@using Ams.Application.Common.Dtos
+@using Microsoft.AspNetCore.Components.Forms
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+@inject NavigationManager Nav
+
+<PageTitle>@Title</PageTitle>
+<div class="container-fluid">
+    <AppPageHeader Icon="bi-layers" Title="@Title" Subtitle="Policy-owned records with audited changes and verified document provenance." />
+    <div class="d-flex gap-2 mb-3">
+        <a class="um-btn um-btn-ghost" href="@($"/policies/{PolicyId}")">Back to Policy</a>
+        <button class="um-btn um-btn-primary" disabled="@(_loading || _busy || _data is null)" @onclick="() => Open(null)">Add record</button>
+        <button class="um-btn um-btn-ghost" disabled="@(_loading || _busy)" @onclick="LoadAsync">Refresh</button>
+        <button class="um-btn um-btn-ghost" disabled="@(_loading || _busy || _data is null)" @onclick="OpenImport">Import CSV / JSON</button>
+    </div>
+    @if (_loadError is not null)
+    {
+        <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+    }
+    @if (_loading) { <p role="status">Loading schedule…</p> }
+    else if (_data is not null)
+    {
+        <div class="table-responsive">
+            <table class="table">
+                <thead><tr><th>Reference</th><th>@(IsReinsurance ? "Reinsurer / term" : "Address")</th><th>Source</th><th>Actions</th></tr></thead>
+                <tbody>
+                    @foreach (var record in Records)
+                    {
+                        <tr @key="Id(record)" @onclick="() => Open(record)">
+                            <td>@Reference(record)</td><td>@Description(record)</td>
+                            <td>@(record.SourceDocumentId.HasValue ? record.SourceReference : "Manual entry")</td>
+                            <td><button class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => Open(record)" @onclick:stopPropagation="true">Edit</button><button class="um-btn um-btn-danger um-btn-sm" disabled="@_busy" @onclick="() => _pendingDelete = record" @onclick:stopPropagation="true">Remove</button></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (!Records.Any()) { <p>No policy-linked records have been recorded.</p> }
+    }
+</div>
+@if (_showForm)
+{
+    <div class="mt-modal-backdrop">
+        <div class="mt-modal" role="dialog" aria-modal="true" aria-labelledby="schedule-title">
+            <div class="um-modal-header"><i class="bi bi-layers"></i><span id="schedule-title">@(Id(_form) == Guid.Empty ? "Add" : "Edit") @Title</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" disabled="@_busy" @onclick="() => _showForm = false"><i class="bi bi-x-lg"></i></button></div>
+            <EditForm Model="_form" OnValidSubmit="SaveAsync">
+                <DataAnnotationsValidator />
+                <ValidationSummary class="text-danger" />
+                <div class="um-modal-body"><div class="um-form-grid">
+                    @if (_form is PolicyLocationRecord location)
+                    {
+                        <label>Location number<InputText class="form-control" @bind-Value="location.LocationNumber" /></label>
+                        <label>Description<InputText class="form-control" @bind-Value="location.Description" /><ValidationMessage For="() => location.Description" class="text-danger" /></label>
+                        <label>Address line 1<InputText class="form-control" @bind-Value="location.AddressLine1" /></label>
+                        <label>Address line 2<InputText class="form-control" @bind-Value="location.AddressLine2" /><ValidationMessage For="() => location.AddressLine2" class="text-danger" /></label>
+                        <label>City<InputText class="form-control" @bind-Value="location.City" /></label>
+                        <label>State / province<InputText class="form-control" @bind-Value="location.StateProvince" /></label>
+                        <label>Postal code<InputText class="form-control" @bind-Value="location.PostalCode" /></label>
+                        <label>Country<InputSelect class="form-select" @bind-Value="location.CountryCode"><option value="">Select country</option>@foreach (var option in _data!.Countries) { <option value="@option.Code">@option.Name</option> }</InputSelect></label>
+                    }
+                    else if (_form is PolicyReinsuranceRecord reinsurance)
+                    {
+                        <label>Agreement reference<InputText class="form-control" @bind-Value="reinsurance.AgreementReference" /></label>
+                        <label>Reinsurer<InputText class="form-control" @bind-Value="reinsurance.ReinsurerName" /></label>
+                        <label>Effective date<InputDate class="form-control" @bind-Value="reinsurance.EffectiveDate" /></label>
+                        <label>Expiration date<InputDate class="form-control" @bind-Value="reinsurance.ExpirationDate" /><ValidationMessage For="() => reinsurance.ExpirationDate" class="text-danger" /></label>
+                        <label>Currency<InputSelect class="form-select" @bind-Value="reinsurance.CurrencyCode"><option value="">Select currency</option>@foreach (var option in _data!.Currencies) { <option value="@option.Code">@option.Code — @option.Name</option> }</InputSelect></label>
+                        <label>Ceded share (%)<InputNumber class="form-control" @bind-Value="reinsurance.CededSharePercent" /><ValidationMessage For="() => reinsurance.CededSharePercent" class="text-danger" /></label>
+                        <label>Ceded premium<InputNumber class="form-control" @bind-Value="reinsurance.CededPremium" /><ValidationMessage For="() => reinsurance.CededPremium" class="text-danger" /></label>
+                        <label>Attachment<InputNumber class="form-control" @bind-Value="reinsurance.AttachmentAmount" /><ValidationMessage For="() => reinsurance.AttachmentAmount" class="text-danger" /></label>
+                        <label>Limit<InputNumber class="form-control" @bind-Value="reinsurance.LimitAmount" /><ValidationMessage For="() => reinsurance.LimitAmount" class="text-danger" /></label>
+                        <label>Notes<InputTextArea class="form-control" @bind-Value="reinsurance.Notes" /><ValidationMessage For="() => reinsurance.Notes" class="text-danger" /></label>
+                    }
+                    <label>Verified import source (optional)<InputSelect class="form-select" @bind-Value="_form.SourceDocumentId"><option value="">Manual entry</option>@foreach (var document in _documents) { <option value="@document.DocumentId">@document.FileName</option> }</InputSelect></label>
+                    @if (_form.SourceDocumentId.HasValue)
+                    {
+                        <label>Source reference / page<InputText class="form-control" @bind-Value="_form.SourceReference" /><ValidationMessage For="() => _form.SourceReference" class="text-danger" /></label>
+                        <label><InputCheckbox @bind-Value="_form.ConfirmVerifiedSource" /> I verified every entered value against this policy document.</label>
+                    }
+                </div></div>
+                <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="() => _showForm = false">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_busy">Save</button></div>
+            </EditForm>
+        </div>
+    </div>
+}
+@if (_pendingDelete is not null)
+{
+    <div class="mt-modal-backdrop"><div class="mt-modal um-confirm-dialog" role="dialog" aria-modal="true"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-exclamation-triangle"></i></div><h3>Remove @Reference(_pendingDelete)?</h3><p>The record will be removed from this policy schedule. Its audit history is retained.</p><div class="um-modal-footer"><button class="um-btn um-btn-ghost" disabled="@_busy" @onclick="() => _pendingDelete = null">Cancel</button><button class="um-btn um-btn-danger" disabled="@_busy" @onclick="RemoveAsync">Confirm removal</button></div></div></div>
+}
+@if (_message is not null)
+{
+    <div class="um-toast @(_error ? "um-toast-danger" : "um-toast-success")" role="status"><i class="bi @(_error ? "bi-exclamation-circle" : "bi-check-circle")"></i><span>@_message</span><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => _message = null" aria-label="Dismiss notification"><i class="bi bi-x-lg"></i></button></div>
+}
+
+@if (_showImport)
+{
+    <div class="mt-modal-backdrop"><div class="mt-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
+        <div class="um-modal-header"><i class="bi bi-file-earmark-arrow-up"></i><span id="import-title">Preview and approve @Title import</span><button class="um-btn um-btn-ghost um-btn-sm ms-auto" disabled="@_busy" @onclick="() => _showImport = false"><i class="bi bi-x-lg"></i></button></div>
+        <div class="um-modal-body"><div class="um-form-grid">
+            <label>CSV / JSON file (maximum 2 MB)<InputFile accept=".csv,.json" OnChange="ReadImportAsync" disabled="@_busy" /></label>
+            <label>Verified policy source document<select class="form-select" value="@_import.SourceDocumentId" @onchange="ImportDocumentChanged"><option value="">Select source document</option>@foreach (var document in _documents) { <option value="@document.DocumentId">@document.FileName</option> }</select></label>
+            <label>Source reference / page<input class="form-control" value="@_import.SourceReference" @oninput="ImportReferenceChanged" /></label>
+        </div>
+        <p>Use exact record property names as CSV headers or JSON object keys. Dates use yyyy-MM-dd. Existing IDs are not permitted. No records are saved until approval.</p>
+        @if (_preview.Count > 0)
+        {
+            <div class="table-responsive"><table class="table"><thead><tr><th>Reference</th><th>Record</th></tr></thead><tbody>@foreach (var row in _preview) { <tr><td>@Reference(row)</td><td>@Description(row)</td></tr> }</tbody></table></div>
+            <label><input type="checkbox" @bind="_import.ConfirmVerifiedSource" /> I verified all @_preview.Count records against the selected policy document and approve importing them.</label>
+        }
+        </div>
+        <div class="um-modal-footer"><button class="um-btn um-btn-ghost" disabled="@_busy" @onclick="PreviewImport">Preview</button><button class="um-btn um-btn-primary" disabled="@(_busy || _preview.Count == 0 || !_import.ConfirmVerifiedSource)" @onclick="CommitImportAsync">Approve and import</button></div>
+    </div></div>
+}
+
+@code {
+    private bool _showImport;
+    private PolicyScheduleImportRequest _import = new();
+    private IReadOnlyList<PolicyScheduleRecord> _preview = [];
+    private void OpenImport()
+    {
+        _import = new() { TenantId = _tenantId, PolicyId = PolicyId, Reinsurance = IsReinsurance };
+        _preview = []; _showImport = true;
+    }
+    private void InvalidatePreview() { _preview = []; _import.ConfirmVerifiedSource = false; }
+    private void ImportDocumentChanged(ChangeEventArgs args) { _import.SourceDocumentId = Guid.TryParse(args.Value?.ToString(), out var id) ? id : Guid.Empty; InvalidatePreview(); }
+    private void ImportReferenceChanged(ChangeEventArgs args) { _import.SourceReference = args.Value?.ToString() ?? string.Empty; InvalidatePreview(); }
+    private async Task ReadImportAsync(InputFileChangeEventArgs args)
+    {
+        InvalidatePreview();
+        try
+        {
+            var policyId = PolicyId;
+            var extension = System.IO.Path.GetExtension(args.File.Name).TrimStart('.').ToLowerInvariant();
+            if (extension is not ("csv" or "json")) throw new InvalidOperationException("Select a CSV or JSON file.");
+            await using var stream = args.File.OpenReadStream(2_000_000);
+            using var reader = new System.IO.StreamReader(stream);
+            var content = await reader.ReadToEndAsync();
+            if (policyId != PolicyId) return;
+            _import.Format = extension; _import.Content = content;
+        }
+        catch (Exception ex) { _message = $"Import file failed: {ex.Message}"; _error = true; }
+    }
+    private void PreviewImport()
+    {
+        InvalidatePreview();
+        try { _preview = PolicyScheduleImport.Parse(_import); }
+        catch (Exception ex) { _message = $"Import preview failed: {ex.Message}"; _error = true; }
+    }
+    private async Task CommitImportAsync()
+    {
+        if (_busy || _loading || !_import.ConfirmVerifiedSource || _preview.Count == 0 || _import.PolicyId != PolicyId) return;
+        _busy = true;
+        try { await Api.ImportPolicySchedulesAsync(_import); _showImport = false; await LoadAsync(); _message = "Verified schedule import completed."; _error = false; }
+        catch (Exception ex) { _message = $"Import failed: {ex.Message}"; _error = true; }
+        finally { _busy = false; }
+    }
+    [Parameter] public Guid PolicyId { get; set; }
+    private Guid _tenantId;
+    private bool _loading, _busy, _showForm, _error;
+    private string? _loadError, _message;
+    private int _loadVersion;
+    private PolicySchedulesDto? _data;
+    private IReadOnlyList<DocumentDto> _documents = [];
+    private PolicyScheduleRecord _form = new PolicyLocationRecord();
+    private PolicyScheduleRecord? _pendingDelete;
+    private bool IsReinsurance => Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].EndsWith("/reinsurance", StringComparison.Ordinal);
+    private string Title => IsReinsurance ? "Policy Reinsurance" : "Policy Locations";
+    private IEnumerable<PolicyScheduleRecord> Records => IsReinsurance ? _data?.Reinsurance ?? [] : (_data?.Locations ?? []).Cast<PolicyScheduleRecord>();
+    private static Guid Id(PolicyScheduleRecord record) => record is PolicyReinsuranceRecord r ? r.PolicyReinsuranceId : ((PolicyLocationRecord)record).PolicyLocationId;
+    private static string Reference(PolicyScheduleRecord record) => record is PolicyReinsuranceRecord r ? r.AgreementReference : ((PolicyLocationRecord)record).LocationNumber;
+    private static string Description(PolicyScheduleRecord record) => record is PolicyReinsuranceRecord r ? $"{r.ReinsurerName} · {r.EffectiveDate:d} – {r.ExpirationDate:d}" : $"{((PolicyLocationRecord)record).AddressLine1}, {((PolicyLocationRecord)record).City}, {((PolicyLocationRecord)record).StateProvince}";
+    protected override Task OnParametersSetAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        var version = ++_loadVersion;
+        var policyId = PolicyId;
+        _loading = true; _loadError = null; _data = null; _showForm = false; _pendingDelete = null;
+        _showImport = false; InvalidatePreview();
+        try
+        {
+            var user = await CurrentUser.RequireAsync();
+            if (user.TenantId == Guid.Empty) throw new InvalidOperationException("A valid tenant is required.");
+            var data = await Api.GetPolicySchedulesAsync(user.TenantId, policyId) ?? throw new InvalidOperationException("Policy not found.");
+            var documents = await Api.GetDocumentsByEntityAsync(user.TenantId, "Policy", policyId);
+            if (version != _loadVersion) return;
+            _tenantId = user.TenantId; _data = data; _documents = documents ?? [];
+        }
+        catch (Exception ex) { if (version == _loadVersion) _loadError = $"Schedule load failed: {ex.Message}"; }
+        finally { if (version == _loadVersion) _loading = false; }
+    }
+    private void Open(PolicyScheduleRecord? record)
+    {
+        if (_loading || _busy || _data is null) return;
+        _form = record is null ? IsReinsurance ? new PolicyReinsuranceRecord() : new PolicyLocationRecord() : record is PolicyReinsuranceRecord r ? System.Text.Json.JsonSerializer.Deserialize<PolicyReinsuranceRecord>(System.Text.Json.JsonSerializer.Serialize(r))! : System.Text.Json.JsonSerializer.Deserialize<PolicyLocationRecord>(System.Text.Json.JsonSerializer.Serialize((PolicyLocationRecord)record))!;
+        _form.TenantId = _tenantId; _form.PolicyId = PolicyId; _form.ConfirmVerifiedSource = false; _showForm = true;
+    }
+    private async Task SaveAsync()
+    {
+        if (_busy || _loading || _form.PolicyId != PolicyId) return;
+        _busy = true;
+        try { await Api.SavePolicyScheduleAsync(_form); await LoadAsync(); _message = "Schedule saved."; _error = false; }
+        catch (Exception ex) { _message = $"Save failed: {ex.Message}"; _error = true; }
+        finally { _busy = false; }
+    }
+    private async Task RemoveAsync()
+    {
+        if (_busy || _loading || _pendingDelete is not { } record || record.PolicyId != PolicyId) return;
+        _busy = true;
+        try { await Api.RemovePolicyScheduleAsync(Id(record), record is PolicyReinsuranceRecord, new() { TenantId = _tenantId, PolicyId = PolicyId, RowVersion = record.RowVersion, ConfirmRemoval = true }); await LoadAsync(); _message = "Schedule record removed."; _error = false; }
+        catch (Exception ex) { _message = $"Remove failed: {ex.Message}"; _error = true; }
+        finally { _busy = false; }
+    }
+}

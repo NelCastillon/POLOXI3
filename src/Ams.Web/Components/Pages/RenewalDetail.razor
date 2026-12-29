@@ -50,7 +50,7 @@
                     </div>
                     <p>Enterprise renewal command page for premium protection, carrier marketing, risk changes, retention playbooks, tasks, communications, and quote decisions.</p>
                     <div class="rdf-sub-row">
-                        <button type="button" @onclick='() => Nav.NavigateTo($"/policies/{_renewal.PolicyId}")'><i class="bi bi-shield" aria-hidden="true"></i> Policy</button>
+                        <button type="button" disabled="@(_renewal.PolicyId == Guid.Empty)" @onclick='() => Nav.NavigateTo($"/policies/{_renewal.PolicyId}")'><i class="bi bi-shield" aria-hidden="true"></i> Policy</button>
                         <span><i class="bi bi-building-fill" aria-hidden="true"></i> @_renewal.Carrier</span>
                         <span class="rdf-exp-chip rdf-exp-@ExpChipCss(_renewal.DaysToExpiry)"><i class="bi bi-clock" aria-hidden="true"></i> @DaysLabel(_renewal.DaysToExpiry)</span>
                         <span><i class="bi bi-person-badge" aria-hidden="true"></i> @_renewal.Producer</span>
@@ -64,7 +64,7 @@
                 <button type="button" class="um-btn um-btn-ghost" @onclick="OpenRemarket"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> Remarket</button>
                 <button type="button" class="um-btn um-btn-ghost" @onclick='() => SetTab("quotes")'><i class="bi bi-quote" aria-hidden="true"></i> Quotes</button>
                 <button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo($"/premium-finance?sourceType=Renewal&sourceId={RenewalId}")'><i class="bi bi-bank2" aria-hidden="true"></i> Renew Financing</button>
-                <button type="button" class="um-btn um-btn-primary" @onclick='() => SetStage("Renewed")' disabled='@(_renewal.Stage == "Renewed")'><i class="bi bi-check-circle" aria-hidden="true"></i> Mark Renewed</button>
+                <button type="button" class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/renewals/retention-center")'><i class="bi bi-check-circle" aria-hidden="true"></i> Manage renewal stage</button>
             </div>
         </section>
 
@@ -171,7 +171,7 @@
                 {
                     <section class="rdf-tab-body">
                         <div class="rdf-section-head"><div><h2>Communication log</h2><p>@_comms.Count client, carrier, and internal renewal touchpoint(s).</p></div><div class="rdf-head-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NewMessage">New Message</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="LogCall">Log Call</button></div></div>
-                        <div class="rdf-timeline">@foreach (var c in _comms.OrderByDescending(c => c.SentAt)) { <article class="rdf-timeline-item"><span class="rdf-timeline-dot rdf-comm-@Slug(c.Channel)"><i class="bi @CommIcon(c.Channel)" aria-hidden="true"></i></span><div><header><strong>@c.Subject</strong><span>@c.SentAt.ToString("MM/dd/yyyy hh:mm tt", CultureInfo.CurrentCulture)</span></header><p><span class="rdf-status rdf-status-@Slug(c.Channel)">@c.Channel</span> <span class="rdf-status rdf-status-@Slug(c.Direction)">@c.Direction</span> <span class="rdf-status rdf-status-@Slug(c.Status)">@c.Status</span></p><small>From @c.From to @c.To - by @c.CreatedBy</small>@if (!string.IsNullOrWhiteSpace(c.Notes)) { <p>@c.Notes</p> }</div></article> }</div>
+                        <div class="rdf-timeline">@foreach (var c in _comms.OrderByDescending(c => c.SentAt)) { <article class="rdf-timeline-item"><span class="rdf-timeline-dot rdf-comm-@Slug(c.Channel)"><i class="bi @CommIcon(c.Channel)" aria-hidden="true"></i></span><div><header><strong>@c.Subject</strong><span>@Temporal.Format(c.SentAt)</span></header><p><span class="rdf-status rdf-status-@Slug(c.Channel)">@c.Channel</span> <span class="rdf-status rdf-status-@Slug(c.Direction)">@c.Direction</span> <span class="rdf-status rdf-status-@Slug(c.Status)">@c.Status</span></p><small>From @c.From to @c.To - by @c.CreatedBy</small>@if (!string.IsNullOrWhiteSpace(c.Notes)) { <p>@c.Notes</p> }</div></article> }</div>
                     </section>
                 }
                 else
@@ -244,6 +244,7 @@
 
     private readonly TabOption[] _tabs = [new("snapshot", "Snapshot", "bi-clipboard-data"), new("riskchanges", "Risk Changes", "bi-exclamation-triangle"), new("premium", "Premium", "bi-graph-up"), new("claims", "Claims", "bi-exclamation-circle"), new("marketing", "Marketing", "bi-send"), new("risk", "Retention", "bi-shield-exclamation"), new("tasks", "Tasks", "bi-list-check"), new("communications", "Comms", "bi-envelope"), new("quotes", "Quotes", "bi-quote")];
     private readonly string[] _stageOptions = ["Not Started", "In Progress", "Quoted", "Renewed", "Lost", "Non-Renewed"];
+    private RenewalRetentionCaseDto? _case;
 
     private int RetentionProb => _renewal is null ? 0 : Math.Clamp(100 - _renewal.RetentionRiskScore, 0, 100);
     private int OpenTaskCount => _tasks.Count(t => !t.Complete);
@@ -251,7 +252,7 @@
     private int OverdueTaskCount => _tasks.Count(t => t.IsDue);
     private int TaskProgress => _tasks.Count == 0 ? 0 : CompletedTaskCount * 100 / _tasks.Count;
     private string ToastIcon => _toastKind switch { "danger" => "bi-exclamation-triangle-fill", "warning" => "bi-exclamation-circle-fill", _ => "bi-check-circle-fill" };
-    private string LastTouchLabel => _comms.Count == 0 ? "none" : _comms.Max(c => c.SentAt).ToString("MMM d", CultureInfo.CurrentCulture);
+    private string LastTouchLabel => _comms.Count == 0 ? "none" : Temporal.Format(_comms.Max(c => c.SentAt), "MMM d");
     private string PremiumDelta => _renewal?.ProjectedPremium.HasValue == true ? SignedMoney(_renewal.ProjectedPremium.Value - _renewal.CurrentPremium) : "-";
     private string NextBestAction => OverdueTaskCount > 0 ? "Clear overdue renewal tasks before proposal delivery." : _renewal?.RetentionRiskScore >= 70 ? "Schedule executive retention outreach and compare competitive coverage." : _quotes.Any(q => q.IsRecommended) ? "Review the recommended quote and build the client proposal." : "Continue monitoring carrier responses and client sentiment.";
 
@@ -267,7 +268,7 @@
         new("quotes", _quotes.Count(q => q.Status == "Quoted").ToString("N0", CultureInfo.CurrentCulture), "Quotes", "Quotes received", "bi-quote", "rdf-kpi-purple")
     ];
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
         var context = await CurrentUser.RequireAsync();
         _tenantId = context.TenantId;
@@ -284,6 +285,7 @@
         _loadError = null;
         try
         {
+            await Temporal.InitializeAsync();
             ClearDetailCollections();
             var detail = await Api.GetRenewalRetentionDetailAsync(RenewalId);
             if (detail is not null && detail.Case.RetentionCaseId != Guid.Empty)
@@ -310,9 +312,10 @@
     private void ApplyRetentionDetail(RenewalRetentionDetailDto detail)
     {
         var c = detail.Case;
+        _case = c;
         _renewal ??= new RenewalModel();
         _renewal.RenewalId = c.RetentionCaseId;
-        _renewal.PolicyId = c.PolicyId ?? c.RetentionCaseId;
+        _renewal.PolicyId = c.PolicyId ?? Guid.Empty;
         _renewal.AccountName = c.AccountName;
         _renewal.PolicyNumber = c.PolicyNumber;
         _renewal.Lob = c.LineOfBusiness;
@@ -331,17 +334,10 @@
         {
             if (_comms.All(x => x.Subject != activity.Subject))
             {
-                _comms.Add(new CommRow { Channel = activity.ActivityType, Direction = "Internal", Subject = activity.Subject, From = activity.CreatedByName, To = c.AccountName, Status = activity.Outcome, SentAt = activity.ActivityDateUtc.ToLocalTime(), CreatedBy = activity.CreatedByName, Notes = activity.Notes ?? string.Empty });
+            _comms.Add(new CommRow { Channel = activity.ActivityType, Direction = "Internal", Subject = activity.Subject, From = activity.CreatedByName, To = c.AccountName, Status = activity.Outcome, SentAt = activity.ActivityDateUtc, CreatedBy = activity.CreatedByName, Notes = activity.Notes ?? string.Empty });
             }
         }
 
-        foreach (var offer in detail.Offers)
-        {
-            if (_quotes.All(q => q.QuoteNumber != offer.RetentionOfferId.ToString()))
-            {
-                _quotes.Add(new QuoteOption { Carrier = offer.OfferName, QuoteNumber = offer.RetentionOfferId.ToString()[..8].ToUpperInvariant(), Status = offer.Status, QuotedPremium = c.CurrentPremium + offer.PremiumImpact, ExpiryDate = offer.PresentedDateUtc?.AddDays(30), Notes = offer.Notes ?? offer.OfferType, Features = [offer.OfferType, $"Retention lift {offer.RetentionLift}%"] });
-            }
-        }
     }
 
     private void SetTab(string tab) => _tab = tab;
@@ -350,22 +346,36 @@
 
     private void SetStage(string stage)
     {
-        if (_renewal is null) return;
-        _renewal.Stage = stage;
-        ShowToast($"{_renewal.AccountName} moved to {stage}.", "success");
+        Nav.NavigateTo("/renewals/retention-center");
     }
 
-    private void OpenRemarket() => Nav.NavigateTo($"/submissions/{_renewal!.PolicyId}/markets");
-    private void LogClaimReview() => ShowToast("Claim review logged to renewal workflow.", "success");
+    private async Task OpenRemarket()
+    {
+        try
+        {
+            await Api.LaunchRenewalPlacementAsync(RenewalId, new Ams.Application.Features.RenewalRetention.LaunchRenewalPlacementRequest(_tenantId, _userId));
+            var detail = await Api.GetRenewalRetentionDetailAsync(RenewalId);
+            if (detail?.Case.RenewalSubmissionId is not { } submissionId)
+                throw new InvalidOperationException("Renewal placement did not return a linked submission.");
+            Nav.NavigateTo($"/submissions/{submissionId}/markets");
+        }
+        catch (Exception ex) { ShowToast($"Renewal placement failed: {ex.Message}", "danger"); }
+    }
+    private void LogClaimReview() => ShowToast("Claim review has not been recorded. Log a renewal activity in the retention center.", "info");
     private void AddRiskChange() => ShowToast("Add renewal risk changes from the DB-backed renewal workflow source.", "info");
-    private void AddMarket() => Nav.NavigateTo($"/submissions/{_renewal!.PolicyId}/markets");
+    private Task AddMarket() => OpenRemarket();
     private void AddTask() => Nav.NavigateTo("/workbench/tasks");
     private void NewMessage() => Nav.NavigateTo("/communications/outreach");
     private void LogCall() => Nav.NavigateTo("/communications/outreach");
-    private void ToggleRiskChange(RiskChangeRow row) { row.IsResolved = !row.IsResolved; ShowToast(row.IsResolved ? "Risk change resolved." : "Risk change reopened.", "success"); }
-    private void CompletePriorityActions() { foreach (var action in _retentionActions.Where(a => a.IsPriority)) action.IsComplete = true; ShowToast("Priority retention actions completed.", "success"); }
-    private void SelectQuote(MarketActionRow m) { ShowToast($"{m.Carrier} {m.QuotedPremium!.Value.ToString("C0", CultureInfo.CurrentCulture)} selected for binding.", "success"); SetTab("quotes"); }
-    private void SelectRenewalQuote(QuoteOption q) { foreach (var item in _quotes) item.IsSelected = false; q.IsSelected = true; ShowToast($"{q.Carrier} selected as renewal quote.", "success"); }
+    private void ToggleRiskChange(RiskChangeRow row) => ShowToast("Risk changes require a persisted underwriting update; no change was saved.", "info");
+    private void CompletePriorityActions() => ShowToast("Complete persisted renewal tasks in the task workbench; no tasks were changed here.", "info");
+    private void SelectQuote(MarketActionRow m) => OpenLinkedQuotes();
+    private void SelectRenewalQuote(QuoteOption q) => OpenLinkedQuotes();
+    private void OpenLinkedQuotes()
+    {
+        if (_case?.RenewalSubmissionId is { } submissionId) Nav.NavigateTo($"/submissions/{submissionId}?tab=quotes");
+        else ShowToast("Launch renewal placement before reviewing market quotes.", "info");
+    }
 
     private string TabClass(string id) => $"rdf-tab-btn {(id == _tab ? "rdf-tab-active" : string.Empty)}";
     private string MetricClass(Metric metric) => $"rdf-kpi-card {metric.Tone} {(metric.Tab == _tab ? "rdf-kpi-card-active" : string.Empty)}";

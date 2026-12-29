@@ -14,5 +14,6 @@ public sealed class CommissionPlanDto
     public bool AllowSplit { get; set; }
     public bool HouseAccountRules { get; set; }
     public bool BranchOverrideEligible { get; set; }
+    [System.Text.Json.Serialization.JsonConverter(typeof(Ams.Application.Common.Time.StoredUtcJsonConverter))]
     public DateTime CreatedDateUtc { get; set; }
 }

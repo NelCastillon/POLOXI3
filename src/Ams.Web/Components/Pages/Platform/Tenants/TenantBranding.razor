@@ -30,6 +30,13 @@
     </Actions>
 </AppPageHeader>
 
+@if (!string.IsNullOrEmpty(_loadError))
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">
+        <strong>Error:</strong> @_loadError
+    </div>
+}
+
 @if (_loading)
 {
     <div class="um-loading-overlay" aria-live="polite">
@@ -192,9 +199,10 @@ else
     private bool _saving;
     private bool _showResetDialog;
     private string _tenantName = "";
+    private string? _loadError;
     private BrandingForm _form = new();
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
         await EnsureTenantContextAsync();
         Breadcrumbs.SetCrumbs(
@@ -207,6 +215,7 @@ else
 
     private async Task LoadAsync()
     {
+        _loadError = null;
         _loading = true;
         StateHasChanged();
         try
@@ -214,7 +223,7 @@ else
             var tenant = await Api.GetTenantByIdAsync(TenantId);
             _tenantName = tenant?.TenantName ?? "Unknown Tenant";
 
-            var branding = await Api.GetTenantBrandingAsync(TenantId);
+            var branding = await Api.GetPlatformTenantBrandingAsync(TenantId);
             if (branding is not null)
             {
                 _form = new BrandingForm
@@ -236,9 +245,9 @@ else
                 _form = new BrandingForm();
             }
         }
-        catch
+        catch (Exception ex)
         {
-            _tenantName = "Error loading tenant";
+            _loadError = $"Branding load failed: {ex.Message}";
             _form = new BrandingForm();
         }
         finally
@@ -250,10 +259,11 @@ else
 
     private async Task SaveBrandingAsync()
     {
+        if (_saving) return;
         _saving = true;
         try
         {
-            await Api.UpdateTenantBrandingAsync(TenantId, new UpdateTenantBrandingRequest
+            await Api.UpdatePlatformTenantBrandingAsync(TenantId, new UpdateTenantBrandingRequest
             {
                 WhiteLabelName = NullIfEmpty(_form.WhiteLabelName),
                 LogoUrl        = NullIfEmpty(_form.LogoUrl),
@@ -267,10 +277,11 @@ else
                 FooterText     = NullIfEmpty(_form.FooterText),
             });
             await ShowToast("Branding Saved", "All branding settings have been saved.", "enterprise-toast-success");
+            await LoadAsync();
         }
-        catch
+        catch (Exception ex)
         {
-            await ShowToast("Save Failed", "Could not save branding settings.", "enterprise-toast-danger");
+            await ShowToast("Save Failed", $"Could not save branding settings: {ex.Message}", "enterprise-toast-danger");
         }
         finally { _saving = false; }
     }
@@ -279,17 +290,18 @@ else
 
     private async Task ConfirmResetAsync()
     {
+        if (_saving) return;
         _saving = true;
         try
         {
-            await Api.ResetTenantBrandingToDefaultsAsync(TenantId);
+            await Api.ResetPlatformTenantBrandingAsync(TenantId);
             _showResetDialog = false;
             await ShowToast("Branding Reset", "All settings have been reset to plan defaults.", "enterprise-toast-warning");
             await LoadAsync();
         }
-        catch
+        catch (Exception ex)
         {
-            await ShowToast("Reset Failed", "Could not reset branding settings.", "enterprise-toast-danger");
+            await ShowToast("Reset Failed", $"Could not reset branding settings: {ex.Message}", "enterprise-toast-danger");
         }
         finally { _saving = false; }
     }

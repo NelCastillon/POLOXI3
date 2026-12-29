@@ -22,6 +22,9 @@ public sealed class LeadDto
     public DateTime? QualifiedDate { get; set; }
     public int StatusCode { get; set; }
     public string? StatusName { get; set; }
+    public bool HasConversion { get; set; }
+    public string? WorkflowStatusCode { get; set; }
+    public string? ConversionBlockedReason => Features.Leads.LeadStatusCode.ConversionBlockedReason(HasConversion, WorkflowStatusCode ?? StatusName, NurturingStageCode);
     public Guid? AssignedToUserId { get; set; }
     public string PhoneComplianceStatusCode { get; set; } = "Unknown";
     public bool IsCallAllowed { get; set; }

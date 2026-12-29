@@ -1,3 +1,4 @@
+@page "/policies/lifecycle"
 @namespace Ams.Web.Components.Shared
 @using Ams.Application.Common.Dtos
 @using Ams.Application.Features.PolicyLifecycle
@@ -15,7 +16,7 @@
         <a class="um-btn um-btn-ghost" href="/policies"><i class="bi bi-shield-check"></i> Policies</a>
         <a class="um-btn um-btn-ghost" href="/policies/documents"><i class="bi bi-folder2"></i> Documents</a>
         <button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise @(_loading ? "ad-spin" : "")"></i> Refresh</button>
-        <button class="um-btn um-btn-primary" @onclick="PrimaryActionAsync"><i class="bi @PrimaryIcon"></i> @PrimaryText</button>
+        <a class="um-btn um-btn-primary" href="/policies/cancellations"><i class="bi bi-x-circle"></i> Cancellation requests</a>
     </Actions>
 </AppPageHeader>
 
@@ -92,6 +93,10 @@
                         <button class="um-btn um-btn-ghost um-btn-xs" title="Review lifecycle history" @onclick="() => Review(row)"><i class="bi bi-eye"></i></button>
                         <button class="um-btn um-btn-ghost um-btn-xs" title="@AdvanceTitle(row)" disabled="@(row.PolicyTransactionId is null || string.IsNullOrWhiteSpace(row.NextStatusCode))" @onclick="() => AdvanceAsync(row)"><i class="bi @AdvanceIcon(row)"></i></button>
                         <button class="um-btn um-btn-ghost um-btn-xs" title="Document" @onclick="() => DocumentAsync(row)"><i class="bi bi-folder2"></i></button>
+                        @if (row.PolicyTransactionId.HasValue && row.Status == "Draft")
+                        {
+                            <button class="um-btn um-btn-ghost um-btn-xs" title="Edit carrier reference and evidence" @onclick="() => OpenEvidenceAsync(row)"><i class="bi bi-paperclip"></i> Evidence</button>
+                        }
                     </div>
                 </article>
             }
@@ -131,8 +136,39 @@
     }
 </div>
 
+@if (_showEvidence)
+{
+    <div class="mt-modal-backdrop">
+        <div class="mt-modal" role="dialog" aria-modal="true" aria-labelledby="lifecycle-evidence-title">
+            <div class="um-modal-header">
+                <i class="bi bi-paperclip"></i><span id="lifecycle-evidence-title">Draft carrier reference &amp; evidence</span>
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" disabled="@_savingEvidence" @onclick="() => _showEvidence = false"><i class="bi bi-x-lg"></i></button>
+            </div>
+            <EditForm Model="_evidenceForm" OnValidSubmit="SaveEvidenceAsync">
+                <DataAnnotationsValidator />
+                <div class="um-modal-body">
+                    <p>Link an uploaded policy document. Saving does not advance the transaction or change coverage.</p>
+                    @if (_evidenceError is not null)
+                    {
+                        <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_evidenceError</div>
+                    }
+                    <div class="um-form-grid">
+                        <div><label for="evidence-carrier-reference">Carrier transaction reference</label><InputText id="evidence-carrier-reference" class="form-control" @bind-Value="_evidenceForm.CarrierTransactionNumber" maxlength="160" /></div>
+                        <div><label for="evidence-document">Uploaded document</label><InputSelect id="evidence-document" class="form-select" @bind-Value="_evidenceForm.DocumentId"><option value="">Select a document</option>@foreach (var document in _evidenceDocuments) { <option value="@document.DocumentId">@document.FileName</option> }</InputSelect></div>
+                        <div><label for="evidence-role">Document role</label><InputSelect id="evidence-role" class="form-select" @bind-Value="_evidenceForm.DocumentRoleCode"><option value="">Select a role</option>@foreach (var role in _evidenceRoles) { <option value="@role.OptionCode">@role.DisplayName</option> }</InputSelect></div>
+                    </div>
+                    @if (_evidenceDocuments.Count == 0) { <p>No uploaded documents are linked to this policy or transaction. Upload one in the document library first.</p> }
+                </div>
+                <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" disabled="@_savingEvidence" @onclick="() => _showEvidence = false">Close</button><button type="submit" class="um-btn um-btn-primary" disabled="@(_savingEvidence || _evidenceDocuments.Count == 0 || _evidenceRoles.Count == 0)">Save evidence</button></div>
+            </EditForm>
+        </div>
+    </div>
+}
+
 @code {
     [Parameter] public string Mode { get; set; } = "policies";
+    [SupplyParameterFromQuery(Name = "mode")] public string? QueryMode { get; set; }
+    [SupplyParameterFromQuery(Name = "policyId")] public Guid? PolicyId { get; set; }
 
     EnterpriseToast? _toast;
     Guid _tenantId;
@@ -145,8 +181,63 @@
     string _activeFilter = string.Empty;
     PolicyWorkRow? _selected;
     readonly List<PolicyWorkRow> _rows = [];
+    bool _showEvidence, _savingEvidence;
+    string? _evidenceError;
+    PolicyWorkRow? _evidenceRow;
+    EvidenceForm _evidenceForm = new();
+    List<DocumentDto> _evidenceDocuments = [];
+    List<PolicyLifecycleOptionDto> _evidenceRoles = [];
 
-    IEnumerable<PolicyWorkRow> FilterSource => _rows.Where(x => x.Mode == ModeKey);
+    async Task OpenEvidenceAsync(PolicyWorkRow row)
+    {
+        _evidenceRow = row;
+        _evidenceForm = new();
+        _evidenceError = null;
+        _evidenceDocuments.Clear();
+        _evidenceRoles.Clear();
+        _showEvidence = true;
+        _savingEvidence = true;
+        try
+        {
+            var policyDocuments = await Api.GetDocumentsByEntityAsync(_tenantId, "Policy", row.PolicyId);
+            var transactionDocuments = await Api.GetDocumentsByEntityAsync(_tenantId, "PolicyTransaction", row.PolicyTransactionId!.Value);
+            _evidenceDocuments = (policyDocuments ?? []).Concat(transactionDocuments ?? []).DistinctBy(x => x.DocumentId).ToList();
+            _evidenceRoles = (await Api.GetPolicyLifecycleOptionsAsync(_tenantId) ?? []).Where(x => x.OptionGroupCode == "PolicyDocumentRole").OrderBy(x => x.SortOrder).ToList();
+            var detail = await Api.GetPolicyLifecycleDetailAsync(_tenantId, row.PolicyId);
+            _evidenceForm.CarrierTransactionNumber = detail?.Transactions.FirstOrDefault(x => x.PolicyTransactionId == row.PolicyTransactionId)?.CarrierTransactionNumber ?? string.Empty;
+        }
+        catch (Exception ex) { _evidenceError = $"Evidence load failed: {ex.Message}"; }
+        finally { _savingEvidence = false; }
+    }
+
+    async Task SaveEvidenceAsync()
+    {
+        _savingEvidence = true;
+        _evidenceError = null;
+        try
+        {
+            if (_evidenceRow?.PolicyTransactionId is not { } transactionId || _evidenceForm.DocumentId is not { } documentId)
+                throw new InvalidOperationException("Select a draft transaction and document.");
+            await Api.UpdatePolicyLifecycleEvidenceAsync(transactionId, new UpdatePolicyLifecycleEvidenceRequest { TenantId = _tenantId, PolicyId = _evidenceRow.PolicyId, DocumentId = documentId, DocumentRoleCode = _evidenceForm.DocumentRoleCode, CarrierTransactionNumber = _evidenceForm.CarrierTransactionNumber });
+            _showEvidence = false;
+            await LoadAsync();
+            await ToastAsync("Draft evidence saved. Coverage and transaction status are unchanged.");
+        }
+        catch (Exception ex) { _evidenceError = $"Evidence save failed: {ex.Message}"; }
+        finally { _savingEvidence = false; }
+    }
+
+    sealed class EvidenceForm
+    {
+        [System.ComponentModel.DataAnnotations.Required, System.ComponentModel.DataAnnotations.StringLength(160)]
+        public string CarrierTransactionNumber { get; set; } = string.Empty;
+        [System.ComponentModel.DataAnnotations.Required]
+        public Guid? DocumentId { get; set; }
+        [System.ComponentModel.DataAnnotations.Required, System.ComponentModel.DataAnnotations.StringLength(80)]
+        public string DocumentRoleCode { get; set; } = string.Empty;
+    }
+
+    IEnumerable<PolicyWorkRow> FilterSource => _rows.Where(x => (!PolicyId.HasValue || x.PolicyId == PolicyId) && (ModeKey == "policies" || x.Mode == ModeKey));
     IEnumerable<PolicyWorkRow> Filtered => FilterSource.Where(x => MatchesKpi(x)
         && (string.IsNullOrEmpty(_statusFilter) || x.Status == _statusFilter)
         && (string.IsNullOrEmpty(_typeFilter) || x.Type == _typeFilter)
@@ -157,7 +248,7 @@
     string[] TypeValues => FilterSource.Select(x => x.Type).Distinct().Order().ToArray();
     string[] OwnerValues => FilterSource.Select(x => x.Owner).Distinct().Order().ToArray();
 
-    string ModeKey => Mode.Trim().ToLowerInvariant();
+    string ModeKey => (QueryMode ?? Mode).Trim().ToLowerInvariant();
     string Title => ModeKey switch { "endorsements" => "Endorsement Workbench", "cancellations" => "Cancellation Center", "policy-documents" => "Policy Documents", "compliance-policies" => "Compliance Policies", "acknowledgements" => "Policy Acknowledgements", _ => "Policies Workbench" };
     string Subtitle => ModeKey switch { "endorsements" => "Review, approve, issue, and track policy change requests", "cancellations" => "Manage cancellations, reinstatements, return premium, and rescission", "policy-documents" => "Manage policy forms, endorsements, binders, certificates, and declarations", "compliance-policies" => "Create, publish, retire, and govern compliance policy documents", "acknowledgements" => "Track pending, overdue, and completed policy acknowledgements", _ => "Complete policy lifecycle workbench for active, expiring, renewal, and premium activity" };
     string Icon => ModeKey switch { "endorsements" => "bi-pen-fill", "cancellations" => "bi-x-circle-fill", "policy-documents" => "bi-folder2-open", "compliance-policies" => "bi-patch-check-fill", "acknowledgements" => "bi-check2-circle", _ => "bi-shield-check-fill" };
@@ -183,14 +274,14 @@
     string Kpi3Title => "Closed or exception state";
     string Kpi3Icon => ModeKey switch { "cancellations" => "bi-arrow-counterclockwise", "acknowledgements" => "bi-check2-circle", "compliance-policies" => "bi-archive", _ => "bi-exclamation-triangle" };
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
         await ResolveCurrentUserContextAsync();
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Policies", "/policies"), new(Title, CurrentUrl));
         await LoadAsync();
     }
 
-    string CurrentUrl => ModeKey switch { "endorsements" => "/policies/endorsements", "cancellations" => "/policies/cancellations", "policy-documents" => "/policies/documents", "compliance-policies" => "/compliance/policies", "acknowledgements" => "/compliance/acknowledgements", _ => "/policies" };
+    string CurrentUrl => "/policies/lifecycle";
 
     async Task LoadAsync()
     {
@@ -203,7 +294,7 @@
                 await ResolveCurrentUserContextAsync();
             }
 
-            var rows = await Api.GetPolicyLifecycleWorkbenchAsync(_tenantId, ModeKey) ?? [];
+            var rows = await Api.GetPolicyLifecycleWorkbenchAsync(_tenantId, ModeKey == "policies" ? null : ModeKey) ?? [];
             _rows.Clear();
             _rows.AddRange(rows.Select(ToWorkRow));
             _selected = _selected is null ? Filtered.FirstOrDefault() : Filtered.FirstOrDefault(x => x.Id == _selected.Id) ?? Filtered.FirstOrDefault();

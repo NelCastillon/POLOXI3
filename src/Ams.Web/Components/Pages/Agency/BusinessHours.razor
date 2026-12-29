@@ -197,6 +197,10 @@
                         <div class="bh-timezone-panel">
                             <label class="bh-field-label" for="timezone-select">Agency Time Zone</label>
                             <select id="timezone-select" class="um-input bh-select" @bind="_model.TimeZoneId">
+                                @if (!string.IsNullOrWhiteSpace(_model.TimeZoneId) && !Timezones.Any(t => t.Value == _model.TimeZoneId))
+                                {
+                                    <option value="@_model.TimeZoneId">@_model.TimeZoneId (current setting)</option>
+                                }
                                 @foreach (var timezone in Timezones)
                                 {
                                     <option value="@timezone.Value">@timezone.Label</option>
@@ -319,7 +323,7 @@
     private double TotalWeeklyHours => _model.WeeklySchedule.Where(d => d.IsOpen).Sum(d => Math.Max(0, (d.CloseTime - d.OpenTime).TotalHours - (d.HasLunchBreak ? Math.Max(0, (d.LunchEnd - d.LunchStart).TotalHours) : 0)));
     private int ChecklistComplete => Checklist.Count(i => i.Done);
     private string TimezoneLabel => Timezones.FirstOrDefault(t => t.Value == _model.TimeZoneId)?.ShortLabel ?? _model.TimeZoneId;
-    private string LastSyncedText => _lastSyncedUtc is null ? "Not synced this session" : $"{_lastSyncedUtc.Value.ToLocalTime():MMM d, yyyy h:mm tt}";
+    private string LastSyncedText => _lastSyncedUtc is null ? "Not synced this session" : Temporal.Format(_lastSyncedUtc.Value);
     private string WeeklyCoverageSummary => _openDays == 0 ? "No standard operating days" : _openDays == 7 ? "Every day coverage" : "Weekday and selected day coverage";
     private string LongestDaySummary => _model.WeeklySchedule.Where(d => d.IsOpen).OrderByDescending(d => d.CloseTime - d.OpenTime).Select(d => $"Longest window: {d.DayName}").FirstOrDefault() ?? "No open days configured";
     private int ReadinessScore => Math.Clamp((ChecklistComplete * 100) / Math.Max(Checklist.Count, 1), 0, 100);
@@ -386,6 +390,7 @@
 
         try
         {
+            Timezones = (await Api.GetTimeZoneOptionsAsync()).Select(x => new TimezoneOption(x, x, x)).ToArray();
             var dto = await Api.GetAgencyBusinessHoursAsync(_tenantId);
             _model = BusinessHoursModel.FromDto(dto);
             _lastSyncedUtc = DateTime.UtcNow;
@@ -511,16 +516,7 @@
 
     private static string FormatTime(TimeOnly time) => time.ToString("h:mm tt");
 
-    private static readonly IReadOnlyList<TimezoneOption> Timezones =
-    [
-        new("Eastern Standard Time", "Eastern (ET) - UTC-5/4", "Eastern"),
-        new("Central Standard Time", "Central (CT) - UTC-6/5", "Central"),
-        new("Mountain Standard Time", "Mountain (MT) - UTC-7/6", "Mountain"),
-        new("Pacific Standard Time", "Pacific (PT) - UTC-8/7", "Pacific"),
-        new("Alaskan Standard Time", "Alaska (AKT) - UTC-9/8", "Alaska"),
-        new("Hawaiian Standard Time", "Hawaii (HT) - UTC-10", "Hawaii"),
-        new("UTC", "UTC - Coordinated Universal Time", "UTC")
-    ];
+    private IReadOnlyList<TimezoneOption> Timezones = [];
 
     private sealed record KpiCard(string Key, string Label, string Value, string Detail, string Icon, string Tone, string Tooltip);
     private sealed record NavTab(string Key, string Label, string Icon);

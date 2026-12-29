@@ -27,7 +27,7 @@ else if (_commission is null)
     <div class="pd-not-found">
         <i class="bi bi-cash-coin pd-nf-icon" aria-hidden="true"></i>
         <h2>Commission detail not found</h2>
-        <button class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/commissions2")'>
+        <button class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/commissions")'>
             <i class="bi bi-arrow-left" aria-hidden="true"></i> Back to Commissions
         </button>
     </div>
@@ -47,7 +47,7 @@ else
                         <span class="pd-lob-badge pd-lob-commission">@_commission.BusinessType</span>
                     </div>
                     <div class="pd-sub-row">
-                        <button class="pd-acct-link" @onclick='() => Nav.NavigateTo($"/policies?search={Uri.EscapeDataString(_commission.PolicyNumber)}")'>
+                        <button class="pd-acct-link" @onclick="OpenPolicy" disabled="@(!_financeLinks.Any(x => x.Kind == "Policy"))">
                             <i class="bi bi-shield-check" aria-hidden="true"></i>@_commission.PolicyNumber
                         </button>
                         <span class="pd-sub-chip"><i class="bi bi-person-badge" aria-hidden="true"></i>@_commission.Producer</span>
@@ -57,7 +57,7 @@ else
                 </div>
             </div>
             <div class="pd-header-actions">
-                <button class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/commissions2")'>
+                <button class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/commissions")'>
                     <i class="bi bi-arrow-left" aria-hidden="true"></i> Commission Center
                 </button>
                 <button class="um-btn um-btn-primary um-btn-sm" @onclick="LoadAsync">
@@ -65,6 +65,16 @@ else
                 </button>
             </div>
         </div>
+                    <div class="pd-info-card">
+                        <h3 class="pd-card-hdr">Verified Finance Relationships</h3>
+                        @foreach (var link in _financeLinks)
+                        {
+                            <a class="um-btn um-btn-ghost mb-2" href="@FinanceUrl(link)">@link.Kind: @link.Label</a>
+                        }
+                        @if (_financeLinks.Count == 0) { <p>No unambiguous persisted policy/finance links were found.</p> }
+                        <a class="um-btn um-btn-ghost" href="/commissions/reconciliation">Reconciliation</a>
+                        <a class="um-btn um-btn-ghost" href="/commissions/statements">Statements</a>
+                    </div>
 
         <div class="pd-command-strip" aria-label="Commission executive summary">
             <div class="pd-command-card pd-command-card--success">
@@ -181,6 +191,17 @@ else
 
 @code {
     [Parameter] public Guid CommissionId { get; set; }
+    private IReadOnlyList<CommissionFinanceLinkDto> _financeLinks = [];
+
+    private void OpenPolicy() { if (_financeLinks.FirstOrDefault(x => x.Kind == "Policy") is { } policy) Nav.NavigateTo($"/policies/{policy.EntityId}"); }
+    private static string FinanceUrl(CommissionFinanceLinkDto link) => link.Kind switch
+    {
+        "Policy" => $"/policies/{link.EntityId}", "Account" => $"/accounts/{link.EntityId}",
+        "Invoice" => $"/billing/invoices?id={link.EntityId}&searchTerm={Uri.EscapeDataString(link.Label)}",
+        "Payment" => $"/billing/payments?id={link.EntityId}&searchTerm={Uri.EscapeDataString(link.Label)}",
+        "Journal" => $"/finance/journalentries?id={link.EntityId}&searchTerm={Uri.EscapeDataString(link.Label)}",
+        _ => "/commissions/reconciliation"
+    };
 
     private bool _loading = true;
     private bool _toastVisible;
@@ -218,10 +239,11 @@ else
         try
         {
             _commission = await Api.GetCommissionLedgerByIdAsync(_tenantId, CommissionId);
+            _financeLinks = await Api.GetCommissionFinanceLinksAsync(_tenantId, CommissionId) ?? [];
             if (_commission is not null)
             {
                 await ResolveTenantDisplayNameAsync(_commission.TenantId);
-                Breadcrumbs.SetCrumbs(new("Home", "/"), new("Commissions", "/commissions2"), new(_commission.PolicyNumber, $"/commissions/{CommissionId}"));
+                Breadcrumbs.SetCrumbs(new("Home", "/"), new("Commissions", "/commissions"), new(_commission.PolicyNumber, $"/commissions/{CommissionId}"));
             }
         }
         catch (Exception ex)

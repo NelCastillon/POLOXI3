@@ -5,6 +5,8 @@ namespace Ams.Application.Abstractions.Services;
 public interface IPaymentProcessorGateway
 {
     string ProviderCode { get; }
+    Task<PaymentProcessorGatewayResult> ReconcileAsync(PaymentProcessorGatewayContext context, string operationType, string providerOperationId, decimal? expectedAmount, string currencyCode, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This provider requires reconciliation through its authoritative portal; automatic status lookup is not supported.");
     Task<PaymentProcessorGatewayResult> CreateCheckoutSessionAsync(PaymentProcessorGatewayContext context, CreateCheckoutSessionRequest request, CancellationToken cancellationToken = default);
     Task<PaymentProcessorGatewayResult> TokenizePaymentMethodAsync(PaymentProcessorGatewayContext context, TokenizePaymentMethodRequest request, CancellationToken cancellationToken = default);
     Task<PaymentProcessorGatewayResult> ChargeAsync(PaymentProcessorGatewayContext context, ChargePaymentRequest request, string? tokenReference, CancellationToken cancellationToken = default);

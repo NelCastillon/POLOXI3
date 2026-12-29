@@ -7,7 +7,7 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 
 public sealed class PolicyCancellationRepository : IPolicyCancellationRepository
 {
-    private const string CancellationColumns = @"CancellationId, TenantId, PolicyId, AccountId, CancellationNumber, PolicyNumber, AccountName, LineOfBusiness,
+    private const string CancellationColumns = @"CancellationId, TenantId, PolicyId, PolicyTransactionId, AccountId, CancellationNumber, PolicyNumber, AccountName, LineOfBusiness,
         Carrier, CancellationReason, CancellationType, RequestType, RequestDateUtc, EffectiveDate, CancellationDate, ReinstatementDate,
         ReturnPremium, PremiumDue, Status, Priority, RequestedByName, AssignedToName, ApprovedByName, ReinstatedByName, Notes,
         WorkflowStage, DueDate, ApprovedDateUtc, IsUrgent, IsArchived";
@@ -78,8 +78,8 @@ INSERT INTO Policy.PolicyCancellation
 VALUES
 (@CancellationId, @TenantId, @PolicyId, @AccountId, @CancellationNumber, @PolicyNumber, @AccountName, @LineOfBusiness, @Carrier, @CancellationReason,
  @CancellationType, @RequestType, SYSUTCDATETIME(), @EffectiveDate,
- CASE WHEN @RequestType = N'Cancellation' THEN @EffectiveDate ELSE DATEADD(day, -30, @EffectiveDate) END,
- CASE WHEN @RequestType = N'Reinstatement' THEN @EffectiveDate ELSE NULL END,
+ NULL,
+ NULL,
  @ReturnPremium, @PremiumDue, @Status, @Priority, @RequestedByName, @AssignedToName, @Notes, @WorkflowStage, @DueDate, @IsUrgent, 0, SYSUTCDATETIME(), @CreatedByUserId, 0);
 
 INSERT INTO Policy.PolicyCancellationActivity
@@ -153,7 +153,18 @@ WHERE CancellationId = @CancellationId AND IsDeleted = 0;";
     public async Task UpdateStatusAsync(Guid cancellationId, UpdatePolicyCancellationStatusRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
 DECLARE @TenantId UNIQUEIDENTIFIER = (SELECT TenantId FROM Policy.PolicyCancellation WHERE CancellationId = @CancellationId AND IsDeleted = 0);
+IF @TenantId IS NULL THROW 52360, 'Cancellation request was not found.', 1;
+IF @Status IN (N'Cancelled', N'Reinstated') AND NOT EXISTS
+    (SELECT 1 FROM Policy.PolicyCancellation cancellation WITH (UPDLOCK, HOLDLOCK)
+     JOIN Policy.PolicyTransaction transactionRecord ON transactionRecord.PolicyTransactionId = cancellation.PolicyTransactionId
+       AND transactionRecord.TenantId = cancellation.TenantId AND transactionRecord.PolicyId = cancellation.PolicyId
+       AND transactionRecord.TransactionTypeCode = cancellation.RequestType AND transactionRecord.IsDeleted = 0
+     WHERE cancellation.CancellationId = @CancellationId AND cancellation.IsDeleted = 0
+       AND transactionRecord.TransactionStatusCode IN (N'Issued', N'Completed'))
+    THROW 52360, 'Complete the linked policy lifecycle transaction with carrier evidence before marking cancellation or reinstatement complete.', 1;
 
 UPDATE Policy.PolicyCancellation
 SET Status = @Status,
@@ -180,7 +191,8 @@ WHERE CancellationId = @CancellationId AND IsDeleted = 0;
 INSERT INTO Policy.PolicyCancellationActivity
 (ActivityId, CancellationId, TenantId, ActivityType, Subject, Notes, CreatedByName, ActivityDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES
-(NEWID(), @CancellationId, @TenantId, N'Status', CONCAT(N'Status changed to ', @Status), @Notes, @CreatedByName, SYSUTCDATETIME(), SYSUTCDATETIME(), @ModifiedByUserId, 0);";
+(NEWID(), @CancellationId, @TenantId, N'Status', CONCAT(N'Status changed to ', @Status), @Notes, @CreatedByName, SYSUTCDATETIME(), SYSUTCDATETIME(), @ModifiedByUserId, 0);
+COMMIT TRANSACTION;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {

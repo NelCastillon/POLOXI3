@@ -187,7 +187,7 @@ public sealed class PremiumFinanceManagementContractTests
         Assert.Contains("ProviderResponseJson", repository, StringComparison.Ordinal);
         Assert.Contains("N'CancelRequest'", repository, StringComparison.Ordinal);
         Assert.Contains("N'OptionSelected'", repository, StringComparison.Ordinal);
-        Assert.Contains("@ApplicationStatusCode=N'Declined'", repository, StringComparison.Ordinal);
+        Assert.Contains("WHEN ApplicationStatusCode=N'Declined' OR SignatureStatusCode=N'Declined'", repository, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -199,7 +199,8 @@ public sealed class PremiumFinanceManagementContractTests
         Assert.Contains("x.IsActive&&x.SupportsQuotes", page, StringComparison.Ordinal);
         Assert.Contains("_providerForm.ProviderKey", page, StringComparison.Ordinal);
         Assert.Contains("Options(\"PaymentStatus\")", page, StringComparison.Ordinal);
-        Assert.Contains("pf-schedule-editor", page, StringComparison.Ordinal);
+        Assert.Contains("x.PaidAmount,x.PaidDate,x.StatusCode,x.ProviderPaymentReference", page, StringComparison.Ordinal);
+        Assert.Contains("PremiumFinanceRules.CanSelectOption", page, StringComparison.Ordinal);
         Assert.DoesNotContain("ParseSchedule", page, StringComparison.Ordinal);
     }
 
@@ -222,6 +223,13 @@ public sealed class PremiumFinanceManagementContractTests
     {
         var results = new List<ValidationResult>();
         Validator.TryValidateObject(value, new ValidationContext(value), results, true);
+        var type = value.GetType();
+        foreach (var parameter in type.GetConstructors().OrderByDescending(x => x.GetParameters().Length).First().GetParameters())
+        {
+            var attributes = parameter.GetCustomAttributes(typeof(ValidationAttribute), true).Cast<ValidationAttribute>();
+            var context = new ValidationContext(value) { MemberName = parameter.Name };
+            Validator.TryValidateValue(type.GetProperty(parameter.Name!)!.GetValue(value), context, results, attributes);
+        }
         return results;
     }
 

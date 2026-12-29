@@ -128,6 +128,7 @@ builder.Services.AddScoped<NavigationContextService>();
 builder.Services.AddScoped<ConfirmationDialogService>();
 builder.Services.AddScoped<LeadDialogService>();
 builder.Services.AddScoped<CurrentUserContext>();
+builder.Services.AddScoped<EnterpriseTimeDisplay>();
 builder.Services.AddTransient<LeadScoringRealtimeClient>();
 
 builder.Services.AddHttpContextAccessor();

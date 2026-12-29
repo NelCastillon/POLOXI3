@@ -5,6 +5,7 @@ namespace Ams.Application.Abstractions.Services;
 
 public interface IAcknowledgementService
 {
+    Task<Guid> AcknowledgeAsync(Guid tenantId, Guid policyDocumentId, Guid userId, string? ipAddress, CancellationToken ct = default);
     Task<IReadOnlyList<PendingAcknowledgementDto>> GetPendingAsync(Guid? tenantId, Guid? policyId, string? searchTerm, CancellationToken ct = default);
     Task<IReadOnlyList<PendingAcknowledgementDto>> GetOverdueAsync(Guid? tenantId, Guid? policyId, string? searchTerm, CancellationToken ct = default);
     Task<PagedResult<AcknowledgementDetailDto>> SearchAcknowledgedAsync(Guid? tenantId, Guid? policyId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken ct = default);

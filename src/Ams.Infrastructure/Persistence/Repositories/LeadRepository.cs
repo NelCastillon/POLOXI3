@@ -94,10 +94,15 @@ VALUES
         return id;
     }
 
+    private const string ConversionStateColumns = @"
+       (SELECT sc.StatusCode FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS WorkflowStatusCode,
+       CAST(CASE WHEN EXISTS (SELECT 1 FROM CRM.LeadConversion lc WHERE lc.LeadId = l.LeadId AND lc.TenantId = l.TenantId AND lc.IsDeleted = 0) THEN 1 ELSE 0 END AS bit) AS HasConversion";
+
     public async Task<LeadDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         const string sql = @"SELECT l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc,
        (SELECT sc.StatusName FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS StatusName,
+       " + ConversionStateColumns + @",
        (SELECT SUM(line.EstPremium) FROM CRM.LeadInterestLine line WHERE line.LeadId = l.LeadId AND line.TenantId = l.TenantId AND line.IsDeleted = 0) AS EstimatedPremium
 FROM CRM.Lead l WHERE l.LeadId = @Id AND l.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -203,7 +208,7 @@ OR EXISTS
 
         var sql = RepositorySql.BuildPagedSearchSql(
             "CRM.Lead l",
-            "l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc, (SELECT sc.StatusName FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS StatusName, (SELECT SUM(line.EstPremium) FROM CRM.LeadInterestLine line WHERE line.LeadId = l.LeadId AND line.TenantId = l.TenantId AND line.IsDeleted = 0) AS EstimatedPremium",
+            "l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc, (SELECT sc.StatusName FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS StatusName, (SELECT SUM(line.EstPremium) FROM CRM.LeadInterestLine line WHERE line.LeadId = l.LeadId AND line.TenantId = l.TenantId AND line.IsDeleted = 0) AS EstimatedPremium, " + ConversionStateColumns,
             searchPredicate,
             "CreatedDateUtc DESC",
             true);
@@ -2112,14 +2117,14 @@ FROM CRM.Lead
 WHERE LeadId = @LeadId AND IsDeleted = 0;", new { LeadId = leadId }, cancellationToken: cancellationToken));
         if (lead is null) return [];
 
-        await SyncPhoneComplianceLinkAsync(cn, null, lead.TenantId, leadId, null, "Lead", leadId, lead.Phone, true, null, cancellationToken);
+        await SyncPhoneComplianceLinkAsync(cn, null, lead.TenantId, leadId, null, "Lead", leadId, lead.Phone, true, null, cancellationToken, allowInvalidStoredPhone: true);
         var contacts = (await cn.QueryAsync<LeadContactDto>(new CommandDefinition(@"
 SELECT ContactId, TenantId, LeadId, FirstName, LastName, Phone, IsPrimary
 FROM CRM.LeadContact
 WHERE LeadId = @LeadId AND TenantId = @TenantId AND IsDeleted = 0;", new { LeadId = leadId, lead.TenantId }, cancellationToken: cancellationToken))).AsList();
         foreach (var contact in contacts)
         {
-            await SyncPhoneComplianceLinkAsync(cn, null, contact.TenantId, leadId, contact.ContactId, "LeadContact", contact.ContactId, contact.Phone, contact.IsPrimary, null, cancellationToken);
+            await SyncPhoneComplianceLinkAsync(cn, null, contact.TenantId, leadId, contact.ContactId, "LeadContact", contact.ContactId, contact.Phone, contact.IsPrimary, null, cancellationToken, allowInvalidStoredPhone: true);
         }
 
         var items = (await cn.QueryAsync<LeadPhoneComplianceDto>(new CommandDefinition(@"
@@ -2499,10 +2504,14 @@ WHERE l.LeadId = @LeadId AND l.TenantId = @TenantId AND l.IsDeleted = 0
             ?? throw new InvalidOperationException("A valid phone number is required.");
     }
 
-    private static async Task<Guid?> SyncPhoneComplianceLinkAsync(IDbConnection connection, IDbTransaction? transaction, Guid tenantId, Guid leadId, Guid? leadContactId, string entityTypeCode, Guid entityId, string? phoneNumber, bool isPrimary, Guid? userId, CancellationToken cancellationToken)
+    private static async Task<Guid?> SyncPhoneComplianceLinkAsync(IDbConnection connection, IDbTransaction? transaction, Guid tenantId, Guid leadId, Guid? leadContactId, string entityTypeCode, Guid entityId, string? phoneNumber, bool isPrimary, Guid? userId, CancellationToken cancellationToken, bool allowInvalidStoredPhone = false)
     {
-        if (string.IsNullOrWhiteSpace(phoneNumber))
+        var normalized = NormalizePhoneNumberOrNull(phoneNumber);
+        if (normalized is null)
         {
+            if (!allowInvalidStoredPhone && !string.IsNullOrWhiteSpace(phoneNumber))
+                throw new InvalidOperationException("Phone number must contain a valid country code and subscriber number.");
+
             await connection.ExecuteAsync(new CommandDefinition(@"
 UPDATE CRM.PhoneEntityLink
 SET IsDeleted = 1, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @UserId
@@ -2510,14 +2519,13 @@ WHERE TenantId = @TenantId AND EntityTypeCode = @EntityTypeCode AND EntityId = @
             return null;
         }
 
-        var normalized = NormalizePhoneNumber(phoneNumber);
         if (string.Equals(entityTypeCode, "LeadContact", StringComparison.OrdinalIgnoreCase))
         {
             var leadPhone = await connection.ExecuteScalarAsync<string?>(new CommandDefinition(@"
 SELECT Phone
 FROM CRM.Lead
 WHERE TenantId = @TenantId AND LeadId = @LeadId AND IsDeleted = 0;", new { TenantId = tenantId, LeadId = leadId }, transaction: transaction, cancellationToken: cancellationToken));
-            if (!string.IsNullOrWhiteSpace(leadPhone) && string.Equals(NormalizePhoneNumber(leadPhone), normalized, StringComparison.Ordinal))
+            if (string.Equals(NormalizePhoneNumberOrNull(leadPhone), normalized, StringComparison.Ordinal))
             {
                 var duplicateProfileId = await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition(@"
 SELECT PhoneComplianceProfileId
@@ -2554,7 +2562,7 @@ VALUES
                 PhoneComplianceProfileId = profileId.Value,
                 TenantId = tenantId,
                 NormalizedPhoneNumber = normalized,
-                DisplayPhoneNumber = phoneNumber.Trim(),
+                DisplayPhoneNumber = phoneNumber!.Trim(),
                 UserId = userId
             }, transaction: transaction, cancellationToken: cancellationToken));
         }
@@ -2581,7 +2589,7 @@ WHERE PhoneComplianceProfileId = @PhoneComplianceProfileId AND DisplayPhoneNumbe
                 EntityId = entityId,
                 IsPrimary = isPrimary,
                 UserId = userId,
-                DisplayPhoneNumber = phoneNumber.Trim(),
+                DisplayPhoneNumber = phoneNumber!.Trim(),
                 PhoneComplianceProfileId = profileId.Value
             }, transaction: transaction, cancellationToken: cancellationToken));
             return profileId;
@@ -2764,12 +2772,13 @@ WHERE LeadId = @LeadId AND TenantId = @TenantId AND IsDeleted = 0;", new { reque
         if (!decision.IsAllowed) throw new InvalidOperationException($"Do Not Call compliance blocked campaign enrollment: {decision.DecisionSummary}");
     }
 
-    private static string NormalizePhoneNumber(string phoneNumber)
+    private static string? NormalizePhoneNumberOrNull(string? phoneNumber)
     {
+        if (string.IsNullOrWhiteSpace(phoneNumber)) return null;
         var digits = new string(phoneNumber.Where(char.IsDigit).ToArray());
         if (digits.Length == 10) digits = $"1{digits}";
         if (digits.Length is < 8 or > 15 || (digits.Length == 11 && digits[0] != '1'))
-            throw new InvalidOperationException("Phone number must contain a valid country code and subscriber number.");
+            return null;
         return $"+{digits}";
     }
 
