@@ -151,11 +151,19 @@ public sealed class IntelligenceController(IIntelligenceService service):Control
 
     [HttpPost("quick-search/fast")]
     [Authorize(Policy=IntelligencePolicies.Search)]
-    public async Task<IActionResult> QuickSearchFastPath([FromBody]QuickSearchRequest request,CancellationToken cancellationToken)=>Ok(await service.QuickSearchFastPathAsync(request with{TenantId=TenantId,UserId=ActorUserId,GrantedPermissions=AuthenticatedRequestContext.GetGrantedPermissions(User)},cancellationToken));
+    public async Task<IActionResult> QuickSearchFastPath([FromBody] QuickSearchInput request, CancellationToken cancellationToken)
+        => Ok(await service.QuickSearchFastPathAsync(CreateQuickSearchRequest(request), cancellationToken));
 
     [HttpPost("quick-search/intelligent-fallback")]
     [Authorize(Policy=IntelligencePolicies.Search)]
-    public async Task<IActionResult> QuickSearchIntelligentFallback([FromBody]QuickSearchRequest request,CancellationToken cancellationToken)=>Ok(await service.QuickSearchIntelligentFallbackAsync(request with{TenantId=TenantId,UserId=ActorUserId,GrantedPermissions=AuthenticatedRequestContext.GetGrantedPermissions(User)},cancellationToken));
+    public async Task<IActionResult> QuickSearchIntelligentFallback([FromBody] QuickSearchInput request, CancellationToken cancellationToken)
+        => Ok(await service.QuickSearchIntelligentFallbackAsync(CreateQuickSearchRequest(request), cancellationToken));
+
+    private QuickSearchRequest CreateQuickSearchRequest(QuickSearchInput request)
+        => new(TenantId, ActorUserId, request.Query, request.MaximumResults, request.CorrelationId)
+        {
+            GrantedPermissions = AuthenticatedRequestContext.GetGrantedPermissions(User)
+        };
 
     [HttpGet("review-queue")]
     [Authorize(Policy=IntelligencePolicies.Review)]

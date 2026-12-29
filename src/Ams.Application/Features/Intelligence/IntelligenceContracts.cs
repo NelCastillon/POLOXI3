@@ -28,6 +28,11 @@ public sealed record IntelligenceSearchRequest(Guid TenantId,Guid UserId,[Requir
     public string? EffectiveSearchText { get; init; }
     public IReadOnlyCollection<string> GrantedPermissions { get; init; } = [];
 }
+public sealed record QuickSearchInput(
+    [Required, StringLength(1000, MinimumLength = 2)] string Query,
+    [Range(1, 12)] int MaximumResults = 8,
+    [Required, StringLength(120)] string CorrelationId = "");
+
 public sealed record QuickSearchRequest(Guid TenantId,Guid UserId,[Required,StringLength(1000,MinimumLength=2)]string Query,[Range(1,12)]int MaximumResults=8,[Required,StringLength(120)]string CorrelationId="")
 {
     public IReadOnlyCollection<string> GrantedPermissions { get; init; } = [];

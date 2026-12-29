@@ -44,13 +44,13 @@ public sealed partial class ApiClient
 
     public async Task<WideSearchResponse?> IntelligentSearchWideDynamicAsync(WideSearchRequest request,CancellationToken token=default){var response=await _httpClient.PostAsJsonAsync("api/intelligence_wide/search/dynamic",request,token);response.EnsureSuccessStatusCode();return await response.Content.ReadFromJsonAsync<WideSearchResponse>(cancellationToken:token);}
     public async Task<IReadOnlyCollection<WideModelOptionDto>> GetIntelligenceWideModelsAsync(CancellationToken token=default)=>await _httpClient.GetFromJsonAsync<IReadOnlyCollection<WideModelOptionDto>>("api/intelligence_wide/models",token)??[];
-    public Task<QuickSearchFastPathResponse?> QuickSearchFastPathAsync(QuickSearchRequest request, CancellationToken token = default)
+    public Task<QuickSearchFastPathResponse?> QuickSearchFastPathAsync(QuickSearchInput request, CancellationToken token = default)
         => PostQuickSearchAsync<QuickSearchFastPathResponse>("api/intelligence/quick-search/fast", request, token);
 
-    public Task<QuickSearchResponse?> QuickSearchIntelligentFallbackAsync(QuickSearchRequest request, CancellationToken token = default)
+    public Task<QuickSearchResponse?> QuickSearchIntelligentFallbackAsync(QuickSearchInput request, CancellationToken token = default)
         => PostQuickSearchAsync<QuickSearchResponse>("api/intelligence/quick-search/intelligent-fallback", request, token);
 
-    private async Task<T?> PostQuickSearchAsync<T>(string route, QuickSearchRequest request, CancellationToken token)
+    private async Task<T?> PostQuickSearchAsync<T>(string route, QuickSearchInput request, CancellationToken token)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent.Create(request) };
         if (Guid.TryParseExact(request.CorrelationId, "N", out var id))
