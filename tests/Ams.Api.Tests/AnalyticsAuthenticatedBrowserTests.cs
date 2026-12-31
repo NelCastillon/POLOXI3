@@ -6,6 +6,13 @@ namespace Ams.Api.Tests;
 public sealed class AnalyticsAuthenticatedBrowserTests
 {
     [AuthenticatedAnalyticsTheory]
+    [InlineData("/analytics/reports", "Reports Library")]
+    [InlineData("/analytics/submissions", "Submission Activity")]
+    [InlineData("/analytics/quotes", "Quote Turnaround")]
+    [InlineData("/analytics/binding", "Bind Tracking")]
+    [InlineData("/analytics/invoices", "Outstanding Invoices")]
+    [InlineData("/analytics/service", "Servicing Analytics")]
+    [InlineData("/analytics/builder", "Dashboard Builder")]
     [InlineData("/analytics/claims", "Claims Analytics")]
     [InlineData("/analytics/finance", "Finance Analytics")]
     [InlineData("/analytics/marketing", "Marketing Analytics")]

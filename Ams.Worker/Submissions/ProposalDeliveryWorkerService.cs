@@ -84,16 +84,22 @@ DECLARE @WorkerId NVARCHAR(200) = CONCAT(HOST_NAME(), N':', APP_NAME(), N':Propo
 
 BEGIN TRANSACTION;
 UPDATE Submissions.ProposalDeliveryDispatch WITH (ROWLOCK)
-SET StatusCode = CASE WHEN AttemptCount < MaxAttempts THEN N'Queued' ELSE N'Failed' END,
-    NextAttemptDateUtc = CASE WHEN AttemptCount < MaxAttempts THEN SYSUTCDATETIME() ELSE NULL END,
+SET StatusCode = N'Failed',
+    NextAttemptDateUtc = NULL,
     ErrorCode = N'WORKER_CLAIM_EXPIRED',
-    ErrorMessage = N'The prior worker claim expired before completion. Delivery was recovered; external delivery may require duplicate-send review.',
+    ErrorMessage = N'Claim expired. Verify the provider result before authorizing a new delivery.',
     ClaimedDateUtc = NULL,
     ClaimedBy = NULL,
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE StatusCode = N'Processing'
   AND IsDeleted = 0
   AND ClaimedDateUtc < DATEADD(minute, -@ClaimLeaseMinutes, SYSUTCDATETIME());
+
+UPDATE p SET DeliveryStatus=N'Failed', ModifiedDateUtc=SYSUTCDATETIME()
+FROM Submissions.Proposal p JOIN Submissions.ProposalDeliveryDispatch d
+  ON d.TenantId=p.TenantId AND d.ProposalDeliveryDispatchId=p.LastDeliveryDispatchId
+WHERE d.StatusCode=N'Failed' AND d.ErrorCode=N'WORKER_CLAIM_EXPIRED' AND d.IsDeleted=0
+  AND p.IsDeleted=0 AND p.DeliveryStatus IN (N'Queued',N'Processing');
 
 SELECT TOP 1 @DispatchId = dispatch.ProposalDeliveryDispatchId
 FROM Submissions.ProposalDeliveryDispatch dispatch WITH (UPDLOCK, READPAST, ROWLOCK)
@@ -103,6 +109,8 @@ INNER JOIN Submissions.ProposalDeliveryProvider provider
  AND provider.IsActive = 1
  AND provider.IsDeleted = 0
 WHERE dispatch.StatusCode = N'Queued'
+  AND dispatch.ExternalDeliveryId IS NULL AND dispatch.CompletedDateUtc IS NULL
+  AND COALESCE(dispatch.ErrorCode,N'') NOT IN (N'WORKER_CLAIM_EXPIRED',N'PROVIDER_RESULT_UNKNOWN')
   AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = dispatch.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
   AND dispatch.IsDeleted = 0
   AND dispatch.AttemptCount < dispatch.MaxAttempts
@@ -186,7 +194,7 @@ WHERE dispatch.ProposalDeliveryDispatchId = @DispatchId;
                 "Smtp" => await SendEmailAsync(notificationDelivery,dispatch,cancellationToken),
                 "Portal" => await PublishPortalAsync(connectionFactory, dispatch, cancellationToken),
                 "ESignature" => await SendESignatureAsync(dispatch, cancellationToken),
-                "Manual" => DeliveryResult.Sent($"manual:{dispatch.ProposalDeliveryDispatchId}"),
+                "Manual" => DeliveryResult.ConfigurationRequired("MANUAL_CONFIRMATION_REQUIRED", "Manual delivery requires independent confirmation."),
                 _ => DeliveryResult.ConfigurationRequired("HANDLER_NOT_SUPPORTED", $"Delivery handler '{dispatch.HandlerCode}' is not supported.")
             };
 
@@ -223,6 +231,7 @@ WHERE dispatch.ProposalDeliveryDispatchId = @DispatchId;
         var attachments=dispatch.DocumentId.HasValue?new[]{new NotificationAttachmentRequest(dispatch.DocumentId,null,$"Proposal-{dispatch.ProposalVersionNumber}.pdf","application/pdf")}:[];
         var notificationId=await notificationDelivery.QueueEmailAsync(new(dispatch.TenantId,dispatch.Recipient,null,BuildEmailSubject(dispatch),BuildEmailHtml(dispatch),true,"PROPOSAL_DELIVERY",dispatch.EntityName??"Proposal",dispatch.EntityId??dispatch.ProposalId,$"proposal-delivery:{dispatch.ProposalDeliveryDispatchId}","High",dispatch.DeliveryCategoryCode,null,attachments),cancellationToken);
         var result=await notificationDelivery.DeliverAsync(dispatch.TenantId,notificationId,cancellationToken);
+        if (result.StatusCode == "Provider review") throw new UncertainDeliveryException();
         if(!string.Equals(result.StatusCode,"Sent",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException(result.ErrorMessage??"Notification Platform could not deliver the proposal email.");
         return DeliveryResult.Sent(result.ExternalDeliveryId??$"notification:{notificationId}");
     }
@@ -387,18 +396,22 @@ COMMIT TRANSACTION;
 UPDATE Submissions.ProposalDeliveryDispatch
 SET StatusCode = N'Configuration Required', ErrorCode = @ErrorCode, ErrorMessage = @ErrorMessage,
     NextAttemptDateUtc = NULL, ClaimedDateUtc = NULL, ClaimedBy = NULL, ModifiedDateUtc = SYSUTCDATETIME()
-WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0;
+WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0 AND StatusCode=N'Processing' AND AttemptCount=@AttemptCount;
+IF @@ROWCOUNT=0 RETURN;
 UPDATE Submissions.Proposal
 SET DeliveryStatus = N'Configuration Required', LastDeliveryDispatchId = @DispatchId, ModifiedDateUtc = SYSUTCDATETIME()
 WHERE ProposalId = @ProposalId AND TenantId = @TenantId AND IsDeleted = 0;
 """;
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { DispatchId = dispatch.ProposalDeliveryDispatchId, dispatch.TenantId, dispatch.ProposalId, ErrorCode = errorCode, ErrorMessage = errorMessage }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { DispatchId = dispatch.ProposalDeliveryDispatchId, dispatch.TenantId, dispatch.ProposalId, dispatch.AttemptCount, ErrorCode = errorCode, ErrorMessage = errorMessage }, cancellationToken: cancellationToken));
     }
+
+    private sealed class UncertainDeliveryException() : Exception("Verify provider acceptance before further delivery.");
 
     private static async Task MarkFailedOrRetryAsync(ISqlConnectionFactory connectionFactory, ProposalDeliveryWorkItem dispatch, Exception exception, CancellationToken cancellationToken)
     {
-        var retry = dispatch.AttemptCount < dispatch.MaxAttempts;
+        var uncertain = exception is UncertainDeliveryException || dispatch.HandlerCode is "ESignature" or "Portal";
+        var retry = !uncertain && dispatch.AttemptCount < dispatch.MaxAttempts;
         var deliveryError = ClassifyDeliveryException(dispatch, exception);
         const string sql = """
 UPDATE Submissions.ProposalDeliveryDispatch
@@ -409,7 +422,8 @@ SET StatusCode = @StatusCode,
     ErrorCode = @ErrorCode,
     ErrorMessage = @ErrorMessage,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0;
+WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0 AND StatusCode=N'Processing' AND AttemptCount=@AttemptCount;
+IF @@ROWCOUNT=0 RETURN;
 UPDATE Submissions.Proposal
 SET DeliveryStatus = @StatusCode, LastDeliveryDispatchId = @DispatchId, ModifiedDateUtc = SYSUTCDATETIME()
 WHERE ProposalId = @ProposalId AND TenantId = @TenantId AND IsDeleted = 0;
@@ -422,7 +436,8 @@ WHERE ProposalId = @ProposalId AND TenantId = @TenantId AND IsDeleted = 0;
             dispatch.ProposalId,
             StatusCode = retry ? "Queued" : "Failed",
             NextAttemptDateUtc = retry ? DateTime.UtcNow.AddSeconds(dispatch.RetryDelaySeconds) : (DateTime?)null,
-            deliveryError.ErrorCode,
+            dispatch.AttemptCount,
+            ErrorCode = uncertain ? "PROVIDER_RESULT_UNKNOWN" : deliveryError.ErrorCode,
             ErrorMessage = deliveryError.ErrorMessage.Length > 2000 ? deliveryError.ErrorMessage[..2000] : deliveryError.ErrorMessage
         }, cancellationToken: cancellationToken));
     }

@@ -80,12 +80,13 @@
                 <div class="cr-hero__meta">
                     <span><i class="bi bi-database-check" aria-hidden="true"></i> @_items.Count.ToString("N0") providers</span>
                     <span><i class="bi bi-check-circle" aria-hidden="true"></i> @ActiveCount.ToString("N0") active</span>
-                    <span><i class="bi bi-stars" aria-hidden="true"></i> @ReadyCount.ToString("N0") ready</span>
+                    <span><i class="bi bi-stars" aria-hidden="true"></i> @ReadyCount.ToString("N0") profiles configured · Profiles do not enable API dispatch. Rating requires a carrier connector and endpoint.</span>
                     <span><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @AttentionCount.ToString("N0") need attention</span>
                 </div>
             </div>
         </div>
         <div class="cr-hero__actions">
+            <a class="cr-btn cr-btn--light" href="/tenant/carriers/portals"><i class="bi bi-buildings"></i> Carrier portals</a>
             <button type="button" class="cr-btn cr-btn--light" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise @(_loading ? "cr-spin" : null)" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="cr-btn cr-btn--light" @onclick='() => SetKpi("attention")'><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> Attention</button>
             <button type="button" class="cr-btn cr-btn--light" @onclick='() => Nav.NavigateTo("/quotes/rating-results")'><i class="bi bi-bar-chart" aria-hidden="true"></i> Results</button>
@@ -177,7 +178,7 @@
             <aside class="cr-side-panel">
                 <section class="cr-panel-card">
                     <span class="cr-section-kicker"><i class="bi bi-speedometer2" aria-hidden="true"></i> Rating readiness</span>
-                    <div class="cr-score-card"><span>Enterprise score</span><small>provider + readiness posture</small><strong>@OverallReadiness</strong></div>
+                    <div class="cr-score-card"><span>Configured</span><small>active with configuration</small><strong>@OverallReadiness%</strong></div>
                     <div class="cr-readiness"><span style="width:@OverallReadiness%"></span></div>
                     <div class="cr-importance-list">
                         @foreach (var signal in ImportanceSignals)
@@ -236,14 +237,14 @@
     private readonly List<IntegrationConfigItemDto> _filtered = [];
 
     private IReadOnlyList<TabDef> Tabs => [new("overview", "Overview", "bi-speedometer2"), new("providers", "Providers", "bi-building"), new("appetite", "Appetite", "bi-bullseye"), new("defaults", "Defaults", "bi-sliders"), new("attention", "Attention", "bi-exclamation-octagon")];
-    private IReadOnlyList<KpiDef> Kpis => [new("all", "Total", _items.Count.ToString("N0"), "All rater records", "bi-calculator", "cr-kpi--blue", "Show all rater providers."), new("active", "Active", ActiveCount.ToString("N0"), "Enabled providers", "bi-check-circle", "cr-kpi--green", "Show active providers."), new("ready", "Ready", ReadyCount.ToString("N0"), "Configured and active", "bi-stars", "cr-kpi--cyan", "Show ready providers."), new("attention", "Attention", AttentionCount.ToString("N0"), "Inactive or incomplete", "bi-exclamation-octagon", "cr-kpi--red", "Show items needing attention."), new("appetite", "Appetite", AppetiteCount.ToString("N0"), "Appetite capabilities", "bi-bullseye", "cr-kpi--amber", "Show appetite-related setup."), new("defaults", "Defaults", DefaultsCount.ToString("N0"), "Rating defaults", "bi-sliders", "cr-kpi--purple", "Show default-setting records.")];
+    private IReadOnlyList<KpiDef> Kpis => [new("all", "Total", _items.Count.ToString("N0"), "All rater records", "bi-calculator", "cr-kpi--blue", "Show all rater providers."), new("active", "Active", ActiveCount.ToString("N0"), "Enabled providers", "bi-check-circle", "cr-kpi--green", "Show active providers."), new("ready", "Configured", ReadyCount.ToString("N0"), "Active with settings", "bi-stars", "cr-kpi--cyan", "Configuration only, not a provider test."), new("attention", "Attention", AttentionCount.ToString("N0"), "Inactive or incomplete", "bi-exclamation-octagon", "cr-kpi--red", "Show items needing attention."), new("appetite", "Appetite", AppetiteCount.ToString("N0"), "Appetite capabilities", "bi-bullseye", "cr-kpi--amber", "Show appetite-related setup."), new("defaults", "Defaults", DefaultsCount.ToString("N0"), "Rating defaults", "bi-sliders", "cr-kpi--purple", "Show default-setting records.")];
     private IEnumerable<string> CategoryOptions => _items.Select(Category).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c);
     private int ActiveCount => _items.Count(i => i.IsActive);
     private int ReadyCount => _items.Count(i => i.IsActive && HasConfig(i));
     private int AttentionCount => _items.Count(i => !i.IsActive || !HasConfig(i));
     private int AppetiteCount => _items.Count(IsAppetite);
     private int DefaultsCount => _items.Count(IsDefaults);
-    private int OverallReadiness => Math.Clamp(35 + ReadyCount * 12 + ActiveCount * 5 - AttentionCount * 9, 0, 100);
+    private int OverallReadiness => _items.Count == 0 ? 0 : ReadyCount * 100 / _items.Count;
     private string ActiveTitle => _activeTab switch { "providers" => "Comparative rating providers", "appetite" => "Appetite and market-fit setup", "defaults" => "Rating defaults and submission settings", "attention" => "Rater readiness attention queue", _ => "Comparative rater command queue" };
     private IEnumerable<Signal> ImportanceSignals => [new("bi-check-circle", $"{ActiveCount:N0} active provider configuration(s)."), new("bi-stars", $"{ReadyCount:N0} provider(s) are active with configuration JSON."), new("bi-exclamation-triangle", $"{AttentionCount:N0} setup record(s) need readiness review."), new("bi-bullseye", $"{AppetiteCount:N0} appetite-related configuration(s).")];
 
@@ -261,7 +262,7 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchIntegrationConfigItemsAsync(_tenantId, Kind, _search, pageSize: 250);
+            var result = await Api.IntegrationRegisterAsync(_tenantId, Kind, _search);
             _items.Clear();
             _items.AddRange(result?.Items ?? []);
             ApplyFilters();
@@ -359,13 +360,22 @@
 
     private static bool Contains(string? value, string term) => !string.IsNullOrWhiteSpace(value) && value.Contains(term, StringComparison.OrdinalIgnoreCase);
     private static string Category(IntegrationConfigItemDto item) => string.IsNullOrWhiteSpace(item.Category) ? "Rating Provider" : item.Category!;
-    private static bool HasConfig(IntegrationConfigItemDto item) => !string.IsNullOrWhiteSpace(item.ConfigurationJson) && item.ConfigurationJson.Trim() != "{}";
+    private static bool HasConfig(IntegrationConfigItemDto item)
+    {
+        if (string.IsNullOrWhiteSpace(item.ConfigurationJson)) return false;
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(item.ConfigurationJson);
+            return json.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object && json.RootElement.EnumerateObject().Any();
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+    }
     private static bool IsProvider(IntegrationConfigItemDto item) => Category(item).Contains("provider", StringComparison.OrdinalIgnoreCase) || Category(item).Contains("rating", StringComparison.OrdinalIgnoreCase);
     private static bool IsAppetite(IntegrationConfigItemDto item) => Category(item).Contains("appetite", StringComparison.OrdinalIgnoreCase) || item.Name.Contains("appetite", StringComparison.OrdinalIgnoreCase) || (item.Description?.Contains("appetite", StringComparison.OrdinalIgnoreCase) ?? false);
     private static bool IsDefaults(IntegrationConfigItemDto item) => Category(item).Contains("default", StringComparison.OrdinalIgnoreCase) || item.Name.Contains("default", StringComparison.OrdinalIgnoreCase) || item.Name.Contains("submission", StringComparison.OrdinalIgnoreCase);
-    private static int ReadinessScore(IntegrationConfigItemDto item) => Math.Clamp((item.IsActive ? 45 : 10) + (HasConfig(item) ? 30 : 0) + (!string.IsNullOrWhiteSpace(item.Description) ? 10 : 0) + (!string.IsNullOrWhiteSpace(item.Category) ? 10 : 0) + (item.SortOrder > 0 ? 5 : 0), 0, 100);
+    private static int ReadinessScore(IntegrationConfigItemDto item) => new[] { item.IsActive, HasConfig(item), !string.IsNullOrWhiteSpace(item.Description), !string.IsNullOrWhiteSpace(item.Category) }.Count(x => x) * 25;
     private static int ImportanceScore(IntegrationConfigItemDto item) => (!item.IsActive || !HasConfig(item) ? 1000 : 0) + (IsProvider(item) ? 120 : 0) + (IsAppetite(item) ? 90 : 0) + (IsDefaults(item) ? 70 : 0) + (100 - ReadinessScore(item)) + item.SortOrder;
-    private static string ReadinessLabel(IntegrationConfigItemDto item) => ReadinessScore(item) >= 85 ? "Ready for production" : ReadinessScore(item) >= 60 ? "Needs setup review" : "Incomplete setup";
+    private static string ReadinessLabel(IntegrationConfigItemDto item) => !item.IsActive ? "Inactive" : HasConfig(item) ? "Configuration present" : "Incomplete setup";
     private static string RecommendedAction(IntegrationConfigItemDto item) => !item.IsActive ? "Activate or retire provider" : !HasConfig(item) ? "Add configuration JSON" : ReadinessScore(item) < 85 ? "Complete metadata" : "Monitor quote workflow";
     private static string ProviderIcon(IntegrationConfigItemDto item) => IsAppetite(item) ? "bi-bullseye" : IsDefaults(item) ? "bi-sliders" : "bi-calculator";
     private static string ProviderTone(IntegrationConfigItemDto item) => !item.IsActive || !HasConfig(item) ? "cr-tone-red" : IsAppetite(item) ? "cr-tone-amber" : IsDefaults(item) ? "cr-tone-purple" : "cr-tone-blue";

@@ -3,6 +3,7 @@
 @inject CurrentUserContext CurrentUser
 @inject IJSRuntime Js
 
+<AnalyticsWorkspace>
 <AppPageHeader Title="@Title" Subtitle="@Subtitle" Icon="@Icon">
     <Actions>
         <button type="button" class="um-btn um-btn-ghost" disabled="@(_loading || _exporting)" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
@@ -16,7 +17,7 @@
     <section class="oar-summary" aria-label="Report overview">
         <div class="oar-intro">
             <span class="oar-icon"><i class="bi @Icon" aria-hidden="true"></i></span>
-            <div><span class="oar-eyebrow">Operational report</span><h2>@_report.ReportName</h2><p>@Subtitle</p></div>
+            <div><span class="oar-eyebrow">@_report.ModuleCode / @_report.ReportTypeCode</span><h2>@GroupLabel breakdown</h2><p>Choose a group to filter the register. Export includes all records.</p></div>
         </div>
         <div class="oar-stats">
             <button type="button" class="oar-stat" @onclick="ClearFilters" aria-pressed="@(!HasFilters)"><span>All records</span><strong>@_report.RowCount.ToString("N0")</strong></button>
@@ -24,11 +25,21 @@
             <div class="oar-stat"><span>Generated (UTC)</span><strong>@_report.GeneratedDateUtc.ToString("MMM d, HH:mm")</strong></div>
         </div>
     </section>
+    <div class="mix" aria-label="Group totals across the full report">
+        @foreach (var bucket in _report.Rows.GroupBy(r => r.GetValueOrDefault(GroupField)).Where(g => !string.IsNullOrWhiteSpace(g.Key)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key))
+        {
+            var key = bucket.Key!;
+            <button type="button" aria-pressed="@(_group == key ? "true" : "false")" @onclick="() => ToggleGroup(key)" title="Filter by @key">
+                <span>@key</span><strong>@bucket.Count().ToString("N0")</strong>
+                <progress value="@bucket.Count()" max="@_report.RowCount"></progress>
+            </button>
+        }
+    </div>
     <div class="oar-toolbar">
-        <div class="oar-search"><label for="analytics-report-search">Search records</label><input id="analytics-report-search" class="um-input" type="search" placeholder="Search any column" @bind="_search" @bind:event="oninput" /></div>
+        <div class="oar-search"><label for="analytics-report-search">Search records</label><input id="analytics-report-search" class="um-input" type="search" placeholder="Search any column" @bind="_search" @bind:event="oninput" @bind:after="ResetPage" /></div>
         @if (GroupOptions.Any())
         {
-            <div><label for="analytics-report-group">@GroupLabel</label><select id="analytics-report-group" class="um-input" @bind="_group">
+            <div><label for="analytics-report-group">@GroupLabel</label><select id="analytics-report-group" class="um-input" @bind="_group" @bind:after="ResetPage">
                 <option value="">All</option>
                 @foreach (var option in GroupOptions) { <option value="@option">@option</option> }
             </select></div>
@@ -60,25 +71,26 @@ else if (_report is not null)
     }
     else
     {
+        var rows = SortedRows().ToList();
         <div class="table-responsive oar-table">
             <table class="table table-hover align-middle mb-0">
                 <caption class="visually-hidden">@_report.ReportName</caption>
                 <thead><tr>
                     @foreach (var column in _report.Columns)
                     {
-                        <th scope="col" class="@ColumnClass(column)">@ColumnLabel(column.Header)</th>
+                        <th scope="col" class="@ColumnClass(column)" aria-sort="@(_sort != column.Field ? "none" : _descending ? "descending" : "ascending")"><button class="sort" @onclick="() => Sort(column.Field)">@ColumnLabel(column.Header) <i class="bi @(_sort != column.Field ? "bi-arrow-down-up" : _descending ? "bi-sort-down" : "bi-sort-up")"></i></button></th>
                     }
                 </tr></thead>
                 <tbody>
-                    @foreach (var row in VisibleRows)
+                    @foreach (var row in rows.Skip(_offset).Take(PageSize))
                     {
-                        <tr>
+                        <tr class="@(_selected == row ? "table-active" : null)" tabindex="0" @onclick="() => Inspect(row)" @onkeydown='e => { if (e.Key == "Enter") Inspect(row); }'>
                             @foreach (var column in _report.Columns)
                             {
                                 var value = row.GetValueOrDefault(column.Field);
                                 <td class="@ColumnClass(column)">
                                     @if (column.Field == GroupField && !string.IsNullOrWhiteSpace(value)) { <span class="oar-pill">@value</span> }
-                                    else { @(string.IsNullOrWhiteSpace(value) ? "—" : value) }
+                                    else { @Display(column, value) }
                                 </td>
                             }
                         </tr>
@@ -86,8 +98,22 @@ else if (_report is not null)
                 </tbody>
             </table>
         </div>
+        <div class="pager"><span aria-live="polite">@(_offset + 1)–@Math.Min(rows.Count, _offset + PageSize) of @rows.Count · Select a row for details</span>
+            <button class="um-btn um-btn-ghost" disabled="@(_offset == 0)" @onclick="() => Page(-1)">Previous</button>
+            <button class="um-btn um-btn-ghost" disabled="@(_offset + PageSize >= rows.Count)" @onclick="() => Page(1)">Next</button>
+        </div>
+        @if (_selected is { } selected)
+        {
+            <section class="inspect" aria-label="Selected record"><button class="um-btn um-btn-ghost" @onclick="() => _selected = null">Close details <i class="bi bi-x-lg"></i></button>
+                @foreach (var column in _report.Columns)
+                {
+                    <div><small>@ColumnLabel(column.Header)</small><strong>@Display(column, selected.GetValueOrDefault(column.Field))</strong></div>
+                }
+            </section>
+        }
     }
 }
+</AnalyticsWorkspace>
 
 @code {
     [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
@@ -104,6 +130,11 @@ else if (_report is not null)
     private string? _unavailable;
     private bool _loading;
     private bool _exporting;
+    private const int PageSize = 25;
+    private int _offset;
+    private bool _descending;
+    private string? _sort;
+    private Dictionary<string, string>? _selected;
 
     private string GroupField => ReportCode switch
     {
@@ -120,7 +151,24 @@ else if (_report is not null)
         (_group.Length == 0 || row.GetValueOrDefault(GroupField) == _group) &&
         (string.IsNullOrWhiteSpace(_search) || row.Values.Any(value => value.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)))) ?? [];
 
-    private void ClearFilters() { _search = string.Empty; _group = string.Empty; }
+    private void ClearFilters() { _search = string.Empty; _group = string.Empty; ResetPage(); }
+    private void ResetPage() { _offset = 0; _selected = null; }
+    private void ToggleGroup(string key) { _group = _group == key ? "" : key; ResetPage(); }
+    private void Page(int direction) { _offset += direction * PageSize; _selected = null; }
+    private void Inspect(Dictionary<string, string> row) => _selected = _selected == row ? null : row;
+    private void Sort(string field) { _descending = _sort == field && !_descending; _sort = field; ResetPage(); }
+    private static decimal? Number(string? value) => decimal.TryParse(value, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;
+    private static string Display(ReportPreviewColumnDto column, string? value) => string.IsNullOrWhiteSpace(value) ? "—" :
+        column.DataType == "Currency" && Number(value) is decimal amount ? amount.ToString("N2") : value;
+    private IEnumerable<Dictionary<string, string>> SortedRows()
+    {
+        var column = _report?.Columns.FirstOrDefault(c => c.Field == _sort);
+        if (column is null) return VisibleRows;
+        string? Value(Dictionary<string, string> row) => row.GetValueOrDefault(column.Field);
+        if (column.DataType is "Currency" or "Number")
+            return _descending ? VisibleRows.OrderByDescending(r => Number(Value(r))) : VisibleRows.OrderBy(r => Number(Value(r)));
+        return _descending ? VisibleRows.OrderByDescending(Value, StringComparer.OrdinalIgnoreCase) : VisibleRows.OrderBy(Value, StringComparer.OrdinalIgnoreCase);
+    }
     private static string ColumnLabel(string field) => System.Text.RegularExpressions.Regex.Replace(field, "(?<=[a-z])(?=[A-Z])", " ");
 
     protected override Task OnInitializedAsync() => LoadAsync();

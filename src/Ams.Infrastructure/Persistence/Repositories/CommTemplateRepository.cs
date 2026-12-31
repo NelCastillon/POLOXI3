@@ -97,7 +97,6 @@ END;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(schemaSql, cancellationToken: cancellationToken));
-        await cn.ExecuteAsync(new CommandDefinition(seedSql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
     }
 
     public async Task<IReadOnlyList<CommTemplateDto>> GetByTenantAsync(Guid tenantId, string? channel = null, string? category = null, string? status = null, CancellationToken cancellationToken = default)

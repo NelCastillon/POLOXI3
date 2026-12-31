@@ -10,6 +10,7 @@
 @inject NavigationManager Nav
 
 <PageTitle>Tenant Notification Control Center - AMS</PageTitle>
+<CommunicationWorkspace>
 
 @if (_toastVisible)
 {
@@ -28,16 +29,13 @@
             <EditForm EditContext="@_formEditContext" OnValidSubmit="CreateNotification" OnInvalidSubmit="NotifyValidation">
                 <DataAnnotationsValidator />
                 <div class="um-modal-body">
-                    <div class="nt-modal-intro"><span><i class="bi bi-shield-check"></i> Tenant notification governance</span><p>Create a tenant notification, choose delivery channel, priority, category, entity context, and sync it into delivery tracking.</p></div>
+                    <div class="nt-modal-intro"><span><i class="bi bi-bell"></i> In-app notification</span><p>Save a notification to your own inbox. External delivery is managed by the originating workflow.</p></div>
                     <div class="um-form-grid">
-                        <div class="um-field"><label>Channel <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.ChannelCode" class="um-input">@foreach (var channel in _channels) { <option value="@channel">@channel</option> }</InputSelect></div>
-                        <div class="um-field"><label>Status <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.StatusCode" class="um-input">@foreach (var status in _statuses) { <option value="@status">@status</option> }</InputSelect></div>
                         <div class="um-field"><label>Priority <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.Priority" class="um-input">@foreach (var priority in _priorities) { <option value="@priority">@priority</option> }</InputSelect></div>
                         <div class="um-field"><label>Category <span class="text-danger">*</span></label><InputSelect @bind-Value="_form.Category" class="um-input">@foreach (var category in _categories) { <option value="@category">@category</option> }</InputSelect></div>
                         <div class="um-field um-field--full"><label>Subject</label><InputText @bind-Value="_form.Subject" class="um-input" placeholder="Notification subject" /></div>
                         <div class="um-field um-field--full"><label>Body <span class="text-danger">*</span></label><InputTextArea @bind-Value="_form.Body" class="um-input nt-body-input" placeholder="Notification details, action required, or delivery event summary" /></div>
                         <div class="um-field"><label>Entity Name</label><InputText @bind-Value="_form.EntityName" class="um-input" placeholder="MessageThread, Appointment, Campaign" /></div>
-                        <div class="um-field"><label>Error Message</label><InputText @bind-Value="_form.ErrorMessage" class="um-input" placeholder="Optional provider error" /></div>
                     </div>
                 </div>
                 <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="CloseCreate" disabled="@_actionBusy">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@_actionBusy"><i class="bi bi-check-lg"></i> Create Notification</button></div>
@@ -50,7 +48,7 @@
 {
     <div class="nt-modal-backdrop" role="presentation" @onclick="CloseConfirm">
         <div class="nt-modal nt-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="nt-confirm-title" @onclick:stopPropagation="true">
-            <div class="um-confirm-dialog"><div class="um-confirm-icon @ConfirmIconClass"><i class="bi @ConfirmIcon" aria-hidden="true"></i></div><div><h3 id="nt-confirm-title">@_confirmTitle</h3><p>@((MarkupString)_confirmMessage)</p></div></div>
+            <div class="um-confirm-dialog"><div class="um-confirm-icon @ConfirmIconClass"><i class="bi @ConfirmIcon" aria-hidden="true"></i></div><div><h3 id="nt-confirm-title">@_confirmTitle</h3><p>@_confirmMessage</p></div></div>
             <div class="um-modal-footer"><button class="um-btn um-btn-ghost" @onclick="CloseConfirm" disabled="@_actionBusy">Cancel</button><button class="um-btn @_confirmButtonClass" @onclick="ExecuteConfirm" disabled="@_actionBusy"><i class="bi @ConfirmIcon"></i> @_confirmButtonText</button></div>
         </div>
     </div>
@@ -70,14 +68,17 @@
     <div class="nt-kpi-strip">
         @Kpi("bi-bell", "Total", _items.Count.ToString(), "nt-ki-blue", null)
         @Kpi("bi-envelope-exclamation", "Unread", _items.Count(x => !x.IsRead).ToString(), "nt-ki-amber", "Unread")
-        @Kpi("bi-send-check", "Delivered", _items.Count(x => x.StatusCode is "Sent" or "Delivered").ToString(), "nt-ki-green", "Delivered")
+        @Kpi("bi-send-check", "Delivered", _items.Count(Delivered).ToString(), "nt-ki-green", "Delivered")
         @Kpi("bi-exclamation-triangle", "Failed", FailedCount.ToString(), "nt-ki-red", "Failed")
-        @Kpi("bi-arrow-repeat", "Retrying", _items.Count(x => x.DeliveryStatus == "Retrying" || x.StatusCode == "Queued").ToString(), "nt-ki-purple", "Retrying")
+        @Kpi("bi-arrow-repeat", "Queued / retrying", _items.Count(x => x.DeliveryStatus == "Retrying" || x.StatusCode == "Queued").ToString(), "nt-ki-purple", "Retrying")
     </div>
 
     <div class="nt-toolbar"><div class="nt-search-wrap"><i class="bi bi-search"></i><input class="nt-search" @bind="_searchTerm" @bind:event="oninput" placeholder="Search subject, body, status, channel, category..." /></div><select class="nt-sel" @bind="_channelFilter"><option value="">All Channels</option>@foreach (var channel in _channels) { <option>@channel</option> }</select><select class="nt-sel" @bind="_categoryFilter"><option value="">All Categories</option>@foreach (var category in _categories) { <option>@category</option> }</select><select class="nt-sel" @bind="_priorityFilter"><option value="">All Priority</option>@foreach (var priority in _priorities) { <option>@priority</option> }</select><button class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters"><i class="bi bi-x"></i> Clear</button></div>
 
-    <div class="nt-command-bar"><button class="um-btn um-btn-ghost" @onclick="ConfirmMarkAllRead" disabled="@(!_items.Any(x => !x.IsRead))"><i class="bi bi-check2-all"></i> Mark All Read</button><button class="um-btn um-btn-ghost" @onclick="ConfirmDeleteRead" disabled="@(!_items.Any(x => x.IsRead))"><i class="bi bi-archive"></i> Archive Read</button></div>
+    <div class="nt-command-bar">
+        <button class="um-btn um-btn-ghost" @onclick="ConfirmMarkAllRead" disabled="@(!_items.Any(x => x.RecipientUserId == _tenantAdminUserId && !x.IsRead))"><i class="bi bi-check2-all"></i> Mark mine read</button>
+        <button class="um-btn um-btn-ghost" @onclick="ConfirmDeleteRead" disabled="@(!_items.Any(x => x.RecipientUserId == _tenantAdminUserId && x.IsRead))"><i class="bi bi-archive"></i> Archive my read notifications</button>
+    </div>
 
     <div class="nt-layout">
         <div class="nt-list">
@@ -118,8 +119,7 @@
                     <div class="nt-detail-grid"><div><label>Entity</label><strong>@(n.EntityName ?? "-")</strong></div><div><label>Delivery</label><strong>@n.DeliveryStatus</strong></div><div><label>Sent</label><strong>@(n.SentDateUtc?.ToString("g") ?? "-")</strong></div><div><label>Delivered</label><strong>@(n.DeliveredDateUtc?.ToString("g") ?? "-")</strong></div><div><label>Read</label><strong>@(n.IsRead ? n.ReadDateUtc?.ToString("g") ?? "Read" : "Unread")</strong></div><div><label>Last Sync</label><strong>@(n.LastSyncedDateUtc?.ToString("g") ?? "-")</strong></div></div>
                     <div class="nt-actions">
                         <button class="um-btn um-btn-ghost" @onclick="ConfirmSelectedRead"><i class="bi @ReadActionIcon(n)"></i> @ReadActionLabel(n)</button>
-                        <button class="um-btn um-btn-ghost" @onclick="ConfirmSelectedRetry" disabled="@IsDelivered(n)"><i class="bi bi-arrow-repeat"></i> Retry</button>
-                        <button class="um-btn um-btn-ghost" @onclick="ConfirmSelectedDelivered"><i class="bi bi-send-check"></i> Mark Delivered</button>
+                        @if (n.CanRetry) { <button class="um-btn um-btn-ghost" @onclick="ConfirmSelectedRetry"><i class="bi bi-arrow-repeat"></i> Retry email</button> }
                         <button class="um-btn um-btn-ghost um-action-menu-item--danger" @onclick="ConfirmSelectedDelete"><i class="bi bi-trash"></i> Delete</button>
                     </div>
                 </div>
@@ -128,6 +128,7 @@
     </div>
 </section>
 
+</CommunicationWorkspace>
 @code {
     Guid TenantId { get; set; }
     Guid TenantAdminUserId { get; set; }
@@ -159,15 +160,16 @@
     private string _confirmButtonClass = "um-btn-primary";
     private string _confirmKind = "info";
     private List<NotificationDto> _items = [];
-    private readonly string[] _channels = ["InApp", "Email", "SMS", "Portal"];
-    private readonly string[] _statuses = ["Queued", "Sent", "Delivered", "Failed"];
-    private readonly string[] _priorities = ["Low", "Normal", "High", "Critical"];
-    private readonly string[] _categories = ["General", "Communications", "Appointments", "Delivery Failure", "Marketing", "Compliance", "System"];
+    private CommunicationDirectory _directory = new();
+    private string[] _channels => _directory.Values("NotificationChannel");
+    private string[] _priorities => _directory.Values("NotificationPriority");
+    private string[] _categories => _directory.Values("NotificationCategory");
 
     private IEnumerable<NotificationDto> Filtered => _items.Where(n => (_activeFilter is null || MatchesActiveFilter(n)) && (string.IsNullOrWhiteSpace(_searchTerm) || (n.Subject ?? string.Empty).Contains(_searchTerm, StringComparison.OrdinalIgnoreCase) || n.Body.Contains(_searchTerm, StringComparison.OrdinalIgnoreCase) || n.StatusCode.Contains(_searchTerm, StringComparison.OrdinalIgnoreCase) || n.Category.Contains(_searchTerm, StringComparison.OrdinalIgnoreCase)) && (string.IsNullOrWhiteSpace(_channelFilter) || n.ChannelCode == _channelFilter) && (string.IsNullOrWhiteSpace(_categoryFilter) || n.Category == _categoryFilter) && (string.IsNullOrWhiteSpace(_priorityFilter) || n.Priority == _priorityFilter));
     private NotificationDto? Selected => _items.FirstOrDefault(x => x.NotificationId == SelectedId);
     private int FailedCount => _items.Count(x => x.StatusCode == "Failed" || x.DeliveryStatus == "Failed");
-    private decimal DeliveryRate => _items.Count == 0 ? 100 : (decimal)_items.Count(x => x.StatusCode is "Sent" or "Delivered") / _items.Count * 100;
+    private static bool Delivered(NotificationDto item) => item.StatusCode == "Delivered" && item.DeliveryStatus != "Failed";
+    private decimal DeliveryRate => _items.Count == 0 ? 0 : (decimal)_items.Count(Delivered) / _items.Count * 100;
     private string LastSyncLabel => _items.Count == 0 ? "No sync" : $"Synced {FormatAge(_items.Max(x => x.LastSyncedDateUtc) ?? DateTime.UtcNow)}";
     private string ToastIcon => _toastKind == "danger" ? "bi-exclamation-triangle-fill" : _toastKind == "warning" ? "bi-exclamation-circle-fill" : _toastKind == "info" ? "bi-info-circle-fill" : "bi-check-circle-fill";
     private string ConfirmIcon => _confirmKind == "danger" ? "bi-trash" : _confirmKind == "warning" ? "bi-archive" : "bi-check-circle";
@@ -186,8 +188,9 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchNotificationsAsync(_tenantId, _searchTerm, pageSize: 250);
-            _items = result?.Items.ToList() ?? [];
+            _directory = await Api.LoadCommunicationDirectoryAsync();
+            var result = await Api.LoadNotificationRegisterAsync(_tenantId, null);
+            _items = result.Items.ToList();
             SelectedId = SelectedId.HasValue && _items.Any(x => x.NotificationId == SelectedId.Value) ? SelectedId : _items.FirstOrDefault()?.NotificationId;
         }
         catch (Exception ex)
@@ -200,7 +203,7 @@
         finally { _loading = false; }
     }
 
-    private bool MatchesActiveFilter(NotificationDto n) => _activeFilter switch { "Unread" => !n.IsRead, "Delivered" => n.StatusCode is "Sent" or "Delivered", "Failed" => n.StatusCode == "Failed" || n.DeliveryStatus == "Failed", "Retrying" => n.DeliveryStatus == "Retrying" || n.StatusCode == "Queued", _ => true };
+    private bool MatchesActiveFilter(NotificationDto n) => _activeFilter switch { "Unread" => !n.IsRead, "Delivered" => Delivered(n), "Failed" => n.StatusCode == "Failed" || n.DeliveryStatus == "Failed", "Retrying" => n.DeliveryStatus == "Retrying" || n.StatusCode == "Queued", _ => true };
     private void Select(NotificationDto item) => SelectedId = item.NotificationId;
     private void ResetFilters() { _activeFilter = null; _searchTerm = string.Empty; _channelFilter = string.Empty; _categoryFilter = string.Empty; _priorityFilter = string.Empty; }
     private void OpenCreate() { SetForm(new NotificationForm { ChannelCode = "InApp", StatusCode = "Delivered", Priority = "Normal", Category = "General" }); _showCreate = true; }
@@ -216,25 +219,22 @@
     {
         await ExecuteActionAsync("Notification created", async () =>
         {
-            await Api.CreateNotificationAsync(new CreateNotificationRequest { TenantId = _tenantId, RecipientUserId = _tenantAdminUserId, ChannelCode = _form.ChannelCode, Subject = _form.Subject, Body = _form.Body, EntityName = _form.EntityName, StatusCode = _form.StatusCode, SentDateUtc = _form.StatusCode is "Sent" or "Delivered" ? DateTime.UtcNow : null, ErrorMessage = _form.ErrorMessage, CreatedByUserId = _tenantAdminUserId, Priority = _form.Priority, Category = _form.Category });
+            await Api.CreateNotificationAsync(new CreateNotificationRequest { TenantId = _tenantId, RecipientUserId = _tenantAdminUserId, Subject = _form.Subject, Body = _form.Body, EntityName = _form.EntityName, CreatedByUserId = _tenantAdminUserId, Priority = _form.Priority, Category = _form.Category });
             _showCreate = false;
             await LoadAsync();
         }, $"Notification '{_form.Subject ?? _form.Category}' synced.");
     }
 
-    private void ConfirmRead(NotificationDto n) => ConfigureConfirm(n, n.IsRead ? "Mark notification unread?" : "Mark notification read?", $"Update read state for <strong>{n.Subject ?? "notification"}</strong>?", n.IsRead ? "Mark Unread" : "Mark Read", "info", "um-btn-primary", async () => { await Api.SetNotificationReadAsync(n.NotificationId, !n.IsRead); await LoadAsync(); });
-    private void ConfirmRetry(NotificationDto n) => ConfigureConfirm(n, "Retry delivery?", $"Queue a delivery retry for <strong>{n.Subject ?? "notification"}</strong> through {n.DeliveryProvider}?", "Retry Delivery", "info", "um-btn-primary", async () => { await Api.RetryNotificationAsync(n.NotificationId, new NotificationRetryRequest(n.DeliveryProvider)); await LoadAsync(); });
-    private void ConfirmStatus(NotificationDto n, string status) => ConfigureConfirm(n, "Mark delivered?", $"Set <strong>{n.Subject ?? "notification"}</strong> to {status} and sync delivery metadata?", "Mark Delivered", "info", "um-btn-primary", async () => { await Api.SetNotificationStatusAsync(n.NotificationId, new NotificationStatusRequest(status, "Manual status update")); await LoadAsync(); });
-    private void ConfirmDelete(NotificationDto n) => ConfigureConfirm(n, "Delete notification?", $"Delete <strong>{n.Subject ?? "notification"}</strong>? This removes it from active tenant notification views.", "Delete", "danger", "um-btn-danger", async () => { await Api.DeleteNotificationAsync(n.NotificationId); await LoadAsync(); });
+    private void ConfirmRead(NotificationDto n) => ConfigureConfirm(n, n.IsRead ? "Mark notification unread?" : "Mark notification read?", $"Update read state for {n.Subject ?? "notification"}?", n.IsRead ? "Mark Unread" : "Mark Read", "info", "um-btn-primary", async () => { await Api.SetNotificationReadAsync(n.NotificationId, !n.IsRead); await LoadAsync(); });
+    private void ConfirmRetry(NotificationDto n) => ConfigureConfirm(n, "Retry delivery?", $"Queue a delivery retry for {n.Subject ?? "notification"} through {n.DeliveryProvider}?", "Retry Delivery", "info", "um-btn-primary", async () => { await Api.RetryNotificationAsync(n.NotificationId, new NotificationRetryRequest()); await LoadAsync(); });
+    private void ConfirmDelete(NotificationDto n) => ConfigureConfirm(n, "Delete notification?", $"Delete {n.Subject ?? "notification"}? This removes it from active tenant notification views.", "Delete", "danger", "um-btn-danger", async () => { await Api.DeleteNotificationAsync(n.NotificationId); await LoadAsync(); });
     private void ConfirmSelectedRead() { if (Selected is not null) ConfirmRead(Selected); }
     private void ConfirmSelectedRetry() { if (Selected is not null) ConfirmRetry(Selected); }
-    private void ConfirmSelectedDelivered() { if (Selected is not null) ConfirmStatus(Selected, "Delivered"); }
     private void ConfirmSelectedDelete() { if (Selected is not null) ConfirmDelete(Selected); }
-    private static bool IsDelivered(NotificationDto n) => n.StatusCode is "Delivered" or "Sent";
     private static string ReadActionIcon(NotificationDto n) => n.IsRead ? "bi-envelope" : "bi-envelope-open";
     private static string ReadActionLabel(NotificationDto n) => n.IsRead ? "Mark Unread" : "Mark Read";
-    private void ConfirmMarkAllRead() => ConfigureConfirm(null, "Mark all read?", "Mark every tenant notification in this view as read?", "Mark All Read", "info", "um-btn-primary", async () => { await Api.MarkAllNotificationsReadAsync(_tenantId, Guid.Empty); await LoadAsync(); });
-    private void ConfirmDeleteRead() => ConfigureConfirm(null, "Archive read notifications?", "Archive all read tenant notifications from the active notification center?", "Archive Read", "warning", "um-btn-primary", async () => { await Api.DeleteReadNotificationsAsync(_tenantId, Guid.Empty); await LoadAsync(); });
+    private void ConfirmMarkAllRead() => ConfigureConfirm(null, "Mark mine read?", "Mark all notifications addressed to you as read, including filtered-out items?", "Mark Read", "info", "um-btn-primary", async () => { await Api.MarkAllNotificationsReadAsync(_tenantId, _tenantAdminUserId); await LoadAsync(); });
+    private void ConfirmDeleteRead() => ConfigureConfirm(null, "Archive read notifications?", "Archive all your read notifications, including filtered-out items?", "Archive Read", "warning", "um-btn-primary", async () => { await Api.DeleteReadNotificationsAsync(_tenantId, _tenantAdminUserId); await LoadAsync(); });
 
     private void ConfigureConfirm(NotificationDto? target, string title, string message, string buttonText, string kind, string buttonClass, Func<Task> action)
     {

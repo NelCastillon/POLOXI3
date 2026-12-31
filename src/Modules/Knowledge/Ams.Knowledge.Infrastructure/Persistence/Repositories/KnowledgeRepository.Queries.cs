@@ -85,6 +85,7 @@ WITH RankedSteps AS
            OR ExpectedResult LIKE '%' + @SearchTerm + '%' OR NextUserMove LIKE '%' + @SearchTerm + '%'
            OR ValidationRequirements LIKE '%' + @SearchTerm + '%' OR AlternatePath LIKE '%' + @SearchTerm + '%'
            OR ModuleDisplayName LIKE '%' + @SearchTerm + '%' OR ModuleCode LIKE '%' + @SearchTerm + '%'
+           OR WorkflowCode LIKE '%' + @SearchTerm + '%' OR NavigationRoute LIKE '%' + @SearchTerm + '%'
            OR StepCode LIKE '%' + @SearchTerm + '%' OR EntityNames LIKE '%' + @SearchTerm + '%'
            OR SearchKeywords LIKE '%' + @SearchTerm + '%');
 SELECT COUNT(*) FROM #Filtered;

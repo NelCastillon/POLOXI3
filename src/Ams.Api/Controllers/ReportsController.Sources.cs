@@ -30,6 +30,38 @@ public sealed partial class ReportsController
     {
         source = code switch
         {
+            "SUBMISSION-ACTIVITY" => new("SUBMISSION_VIEW", """
+                SELECT s.SubmissionNumber, s.LineOfBusiness, s.Status AS Stage, s.EffectiveDate,
+                    (SELECT COUNT(*) FROM Submissions.SubmissionMarket m WHERE m.TenantId=s.TenantId AND m.SubmissionId=s.SubmissionId AND m.IsDeleted=0) AS MarketCount,
+                    (SELECT COUNT(*) FROM Submissions.Quote q WHERE q.SubmissionId=s.SubmissionId AND q.IsDeleted=0) AS QuoteCount
+                FROM Submissions.Submission s WHERE s.TenantId=@TenantId AND s.IsDeleted=0
+                ORDER BY s.EffectiveDate DESC,s.SubmissionNumber,s.SubmissionId;
+                """, ["SubmissionNumber", "LineOfBusiness", "Stage", "EffectiveDate", "MarketCount", "QuoteCount"]),
+            "QUOTE-TURNAROUND" => new("SUBMISSION_VIEW", """
+                SELECT s.SubmissionNumber, r.RequestVersion, r.StatusCode AS Stage, r.DeliveryMethodCode AS DeliveryMethod,
+                    r.RequestedDateUtc AS RequestedDate, r.DispatchedDateUtc AS DispatchedDate, r.DueDateUtc AS DueDate,
+                    r.ResponseDateUtc AS ResponseDate, DATEDIFF(day,r.RequestedDateUtc,r.ResponseDateUtc) AS ResponseDays, r.QuoteRequestId AS RequestId
+                FROM Submissions.QuoteRequest r
+                JOIN Submissions.Submission s ON s.TenantId=r.TenantId AND s.SubmissionId=r.SubmissionId AND s.IsDeleted=0
+                WHERE r.TenantId=@TenantId AND r.IsDeleted=0
+                ORDER BY r.RequestedDateUtc DESC,r.QuoteRequestId;
+                """, ["SubmissionNumber", "RequestVersion", "Stage", "DeliveryMethod", "RequestedDate", "DispatchedDate", "DueDate", "ResponseDate", "ResponseDays", "RequestId"]),
+            "BIND-TRACKING" => new("SUBMISSION_VIEW", """
+                SELECT s.SubmissionNumber, b.BindStatusCode AS Stage, b.RequestedDateUtc AS RequestedDate,
+                    b.SubmittedDateUtc AS SubmittedDate, b.ResponseDueDateUtc AS ResponseDueDate,
+                    b.BoundDateUtc AS BoundDate, b.EffectiveDate, b.PolicyBindTransactionId AS TransactionId
+                FROM Submissions.PolicyBindTransaction b
+                JOIN Submissions.Submission s ON s.TenantId=b.TenantId AND s.SubmissionId=b.SubmissionId AND s.IsDeleted=0
+                WHERE b.TenantId=@TenantId AND b.IsDeleted=0
+                ORDER BY b.RequestedDateUtc DESC,b.PolicyBindTransactionId;
+                """, ["SubmissionNumber", "Stage", "RequestedDate", "SubmittedDate", "ResponseDueDate", "BoundDate", "EffectiveDate", "TransactionId"]),
+            "INVOICE-OUTSTANDING" => new("BILLING_VIEW", """
+                SELECT i.InvoiceNumber, i.StatusCode AS Stage, i.InvoiceDate, i.DueDate, i.CurrencyCode, i.BalanceAmount AS Balance,
+                    CASE WHEN i.DueDate IS NULL THEN NULL WHEN i.DueDate < CONVERT(date,SYSUTCDATETIME())
+                        THEN DATEDIFF(day,i.DueDate,SYSUTCDATETIME()) ELSE 0 END AS DaysPastDue
+                FROM Billing.Invoice i WHERE i.TenantId=@TenantId AND i.IsDeleted=0 AND i.BalanceAmount>0
+                ORDER BY DaysPastDue DESC,i.DueDate,i.InvoiceId;
+                """, ["InvoiceNumber", "Stage", "InvoiceDate", "DueDate", "CurrencyCode", "Balance", "DaysPastDue"]),
             "SERVICE-REQUEST-VOLUME" => new("REPORT_VIEW", """
                 SELECT RequestTypeCode AS RequestType, StatusCode AS Status, COUNT(1) AS RequestCount
                 FROM OPS.ServiceRequest WHERE TenantId = @TenantId AND IsDeleted = 0

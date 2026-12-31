@@ -110,7 +110,14 @@ WHERE CarrierId IS NULL
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "API rating transmission {CarrierTransmissionId} failed: {Message}", transmission.CarrierTransmissionId, ex.Message);
-                await PersistFailedRatingAsync(connectionFactory, transmission, ex.Message, cancellationToken);
+                try
+                {
+                    await PersistFailedRatingAsync(connectionFactory, transmission, $"Reconcile with carrier before retrying: {ex.Message}", cancellationToken);
+                }
+                catch (Exception persistenceError) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogError(persistenceError, "Reconcile rating transmission {CarrierTransmissionId}; failure could not be recorded.", transmission.CarrierTransmissionId);
+                }
                 processed++;
             }
         }
@@ -150,7 +157,27 @@ DECLARE @Batch TABLE (CarrierTransmissionId UNIQUEIDENTIFIER NOT NULL PRIMARY KE
       AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = t.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
       AND t.TransmissionTypeCode = N'QuoteRequest'
       AND t.ChannelCode = N'API'
-      AND t.StatusCode IN (N'AwaitingExternalConnector', N'Queued', N'Failed')
+      AND EXISTS (
+          SELECT 1 FROM Submissions.QuoteRequest qr
+          JOIN Submissions.SubmissionMarket m ON m.TenantId=qr.TenantId AND m.SubmissionId=qr.SubmissionId AND m.SubmissionMarketId=qr.SubmissionMarketId AND m.CarrierId=qr.CarrierId AND m.IsDeleted=0
+          JOIN Submissions.Submission s ON s.TenantId=qr.TenantId AND s.SubmissionId=qr.SubmissionId AND s.IsDeleted=0
+          WHERE qr.TenantId=t.TenantId AND qr.SubmissionId=t.SubmissionId AND qr.SubmissionMarketId=t.SubmissionMarketId AND qr.CarrierId=t.CarrierId
+            AND qr.IsDeleted=0 AND qr.StatusCode IN ('PendingDispatch','Submitted')
+            AND qr.QuoteRequestMethodCode='ApiRating' AND qr.DeliveryMethodCode='API'
+            AND CONVERT(nvarchar(36),qr.QuoteRequestId)=JSON_VALUE(CASE WHEN ISJSON(t.PayloadJson)=1 THEN t.PayloadJson END,'$.quoteRequestId')
+            AND NOT EXISTS (SELECT 1 FROM Submissions.Quote q WHERE q.SubmissionId=qr.SubmissionId AND q.QuoteRequestId=qr.QuoteRequestId AND q.IsDeleted=0)
+            AND NOT EXISTS (SELECT 1 FROM Submissions.QuoteRequest newer WHERE newer.TenantId=qr.TenantId AND newer.SubmissionId=qr.SubmissionId AND newer.SubmissionMarketId=qr.SubmissionMarketId AND newer.RequestVersion>qr.RequestVersion AND newer.IsDeleted=0))
+      AND (t.CarrierExternalConnectorId IS NULL OR EXISTS (SELECT 1 FROM Agency.CarrierExternalConnector c WHERE c.CarrierExternalConnectorId=t.CarrierExternalConnectorId AND c.TenantId=t.TenantId AND (c.CarrierId IS NULL OR c.CarrierId=t.CarrierId) AND c.IsActive=1 AND c.IsDeleted=0))
+      AND t.StatusCode IN (N'AwaitingExternalConnector', N'Queued')
+      AND NOT EXISTS (SELECT 1 FROM Submissions.CarrierTransmission prior
+          WHERE prior.TenantId=t.TenantId AND prior.SubmissionId=t.SubmissionId AND prior.SubmissionMarketId=t.SubmissionMarketId
+            AND prior.CarrierId=t.CarrierId AND prior.TransmissionTypeCode=t.TransmissionTypeCode AND prior.ChannelCode=t.ChannelCode AND prior.IsDeleted=0
+            AND JSON_VALUE(CASE WHEN ISJSON(prior.PayloadJson)=1 THEN prior.PayloadJson END,'$.quoteRequestId')=JSON_VALUE(CASE WHEN ISJSON(t.PayloadJson)=1 THEN t.PayloadJson END,'$.quoteRequestId')
+            AND (prior.StatusCode IN ('Processing','ResponseReceived','Delivered') OR EXISTS (
+                SELECT 1 FROM Submissions.CarrierTransmissionEvent failure WHERE failure.TenantId=prior.TenantId
+                AND failure.CarrierTransmissionId=prior.CarrierTransmissionId AND failure.EventCode='ApiRatingFailed' AND failure.IsDeleted=0)
+              OR (prior.StatusCode IN ('Queued','AwaitingExternalConnector')
+              AND (prior.CreatedDateUtc<t.CreatedDateUtc OR (prior.CreatedDateUtc=t.CreatedDateUtc AND prior.CarrierTransmissionId<t.CarrierTransmissionId)))))
       AND t.AttemptCount < 5
       AND disabled.IsDisabled IS NULL
     ORDER BY t.CreatedDateUtc
@@ -167,7 +194,7 @@ INNER JOIN NextBatch b ON b.CarrierTransmissionId = t.CarrierTransmissionId;
 
 SELECT t.CarrierTransmissionId, t.TenantId, t.SubmissionId, t.SubmissionMarketId, t.CarrierId, t.CarrierExternalConnectorId,
        t.PayloadJson, t.EndpointUri, c.EndpointUri AS ConnectorEndpointUri, c.ConfigurationJson,
-       COALESCE(NULLIF(ratingEndpoint.SettingValue, N''), NULLIF(ratingEndpoint.DefaultValue, N''), NULLIF(t.EndpointUri, N''), NULLIF(c.EndpointUri, N'')) AS RatingEndpointUri,
+       COALESCE(NULLIF(ratingEndpoint.SettingValue, N''), NULLIF(ratingEndpoint.DefaultValue, N''), NULLIF(c.EndpointUri, N'')) AS RatingEndpointUri,
        COALESCE(NULLIF(authMode.SettingValue, N''), NULLIF(authMode.DefaultValue, N''), N'None') AS AuthMode,
        COALESCE(NULLIF(apiKey.SettingValue, N''), NULLIF(apiKey.DefaultValue, N'')) AS ApiKey,
        COALESCE(NULLIF(apiKeyHeader.SettingValue, N''), NULLIF(apiKeyHeader.DefaultValue, N''), N'x-api-key') AS ApiKeyHeader,
@@ -188,7 +215,7 @@ OUTER APPLY (SELECT TOP 1 SettingValue, DefaultValue FROM Agency.CarrierSetting 
 
     private async Task<ApiRatingResponse> ExecuteRatingAsync(ApiRatingTransmission transmission, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(transmission.RatingEndpointUri))
+        if (!Uri.TryCreate(transmission.RatingEndpointUri,UriKind.Absolute,out var endpoint) || endpoint.Scheme!=Uri.UriSchemeHttps)
         {
             throw new InvalidOperationException("No active DB-backed rating API endpoint is configured for this carrier.");
         }
@@ -214,7 +241,7 @@ OUTER APPLY (SELECT TOP 1 SettingValue, DefaultValue FROM Agency.CarrierSetting 
         var responseText = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
-            throw new InvalidOperationException($"Rating API returned {(int)response.StatusCode}: {TrimForStorage(responseText, 500)}");
+            throw new InvalidOperationException($"Rating API returned HTTP {(int)response.StatusCode}.");
         }
 
         return NormalizeResponse(responseText, transmission);
@@ -302,6 +329,27 @@ OUTER APPLY (SELECT TOP 1 SettingValue, DefaultValue FROM Agency.CarrierSetting 
         return lines;
     }
 
+    private const string ResolveRequest = @"
+DECLARE @QuoteRequestId uniqueidentifier, @RequestVersion int;
+SELECT @QuoteRequestId=qr.QuoteRequestId,@RequestVersion=qr.RequestVersion
+FROM Submissions.CarrierTransmission t WITH (UPDLOCK,HOLDLOCK)
+JOIN Submissions.QuoteRequest qr WITH (UPDLOCK,HOLDLOCK) ON qr.TenantId=t.TenantId AND qr.SubmissionId=t.SubmissionId
+ AND qr.SubmissionMarketId=t.SubmissionMarketId AND qr.CarrierId=t.CarrierId AND qr.IsDeleted=0
+ AND CONVERT(nvarchar(36),qr.QuoteRequestId)=JSON_VALUE(CASE WHEN ISJSON(t.PayloadJson)=1 THEN t.PayloadJson END,'$.quoteRequestId')
+WHERE t.CarrierTransmissionId=@CarrierTransmissionId AND t.TenantId=@TenantId AND t.SubmissionId=@SubmissionId
+ AND t.SubmissionMarketId=@SubmissionMarketId AND t.CarrierId=@CarrierId AND t.IsDeleted=0 AND t.StatusCode='Processing'
+ AND qr.QuoteRequestMethodCode='ApiRating' AND qr.DeliveryMethodCode='API'
+ AND qr.StatusCode IN ('PendingDispatch','Submitted');
+IF @QuoteRequestId IS NULL THROW 52121,'Rating request no longer matches the claimed transmission.',1;
+";
+
+    private const string SyncRequestHistory = @"
+UPDATE h SET StatusCode=r.StatusCode,ModifiedDateUtc=SYSUTCDATETIME()
+FROM Submissions.QuoteRequestHistory h JOIN Submissions.QuoteRequest r ON r.TenantId=h.TenantId AND r.SubmissionId=h.SubmissionId
+ AND r.SubmissionMarketId=h.SubmissionMarketId AND r.CarrierId=h.CarrierId AND r.RequestVersion=h.RequestVersion
+WHERE r.QuoteRequestId=@QuoteRequestId AND r.TenantId=@TenantId AND h.IsDeleted=0 AND r.IsDeleted=0;
+";
+
     private static async Task PersistSuccessfulRatingAsync(ISqlConnectionFactory connectionFactory, ApiRatingTransmission transmission, ApiRatingResponse rating, CancellationToken cancellationToken)
     {
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -311,23 +359,7 @@ BEGIN TRY
 BEGIN TRANSACTION;
 
 DECLARE @QuoteId UNIQUEIDENTIFIER = NEWID();
-DECLARE @QuoteRequestId UNIQUEIDENTIFIER = (
-    SELECT TOP 1 QuoteRequestId
-    FROM Submissions.QuoteRequest
-    WHERE SubmissionMarketId = @SubmissionMarketId
-      AND SubmissionId = @SubmissionId
-      AND TenantId = @TenantId
-      AND IsDeleted = 0
-    ORDER BY RequestVersion DESC, RequestedDateUtc DESC);
-
-IF @QuoteRequestId IS NULL
-BEGIN
-    SET @QuoteRequestId = NEWID();
-    INSERT INTO Submissions.QuoteRequest
-        (QuoteRequestId, TenantId, SubmissionId, SubmissionMarketId, CarrierId, QuoteRequestActionCode, QuoteRequestMethodCode, DeliveryMethodCode, QuoteRequestScopeCode, RequestVersion, StatusCode, RequestedDateUtc, DueDateUtc, CorrelationId, CreatedDateUtc, IsDeleted)
-    VALUES
-        (@QuoteRequestId, @TenantId, @SubmissionId, @SubmissionMarketId, @CarrierId, N'InitialRequest', N'ApiRating', N'API', N'Package', 1, N'Submitted', SYSUTCDATETIME(), DATEADD(day, 1, SYSUTCDATETIME()), CONCAT(N'QR-', CONVERT(NVARCHAR(36), @QuoteRequestId)), SYSUTCDATETIME(), 0);
-END;
+" + ResolveRequest + @"
 
 DECLARE @SuppliedLineCount INT = (SELECT COUNT(1) FROM OPENJSON(COALESCE(NULLIF(@LineTermsJson, N''), N'[]')));
 DECLARE @EligibleLineCount INT =
@@ -467,12 +499,13 @@ SET StatusCode = N'Quoted',
     LastError = NULL,
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE QuoteRequestId = @QuoteRequestId;
-
+" + SyncRequestHistory + @"
 UPDATE Submissions.SubmissionMarket
 SET Status = N'Quoted',
     RespondedDateUtc = COALESCE(RespondedDateUtc, SYSUTCDATETIME()),
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE SubmissionMarketId = @SubmissionMarketId AND IsDeleted = 0;
+WHERE SubmissionMarketId=@SubmissionMarketId AND TenantId=@TenantId AND SubmissionId=@SubmissionId AND CarrierId=@CarrierId AND IsDeleted=0
+ AND NOT EXISTS(SELECT 1 FROM Submissions.QuoteRequest WHERE TenantId=@TenantId AND SubmissionMarketId=@SubmissionMarketId AND RequestVersion>@RequestVersion AND IsDeleted=0);
 
 DECLARE @DerivedSubmissionStatus NVARCHAR(50) = CASE
     WHEN EXISTS (SELECT 1 FROM Submissions.BoundPolicy bp WHERE bp.SubmissionId = @SubmissionId AND bp.TenantId = @TenantId AND bp.IsDeleted = 0) THEN N'Bound'
@@ -525,7 +558,7 @@ END CATCH;";
             transmission.SubmissionMarketId,
             transmission.CarrierId,
             transmission.CarrierTransmissionId,
-            Status = MapQuoteStatus(rating.Status),
+            Status = "Received",
             rating.QuoteNumber,
             rating.AnnualPremium,
             rating.Deductible,
@@ -553,25 +586,8 @@ END CATCH;";
     private static async Task PersistMarketOutcomeAsync(ISqlConnectionFactory connectionFactory, ApiRatingTransmission transmission, ApiRatingResponse rating, CancellationToken cancellationToken)
     {
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        const string sql = @"
-DECLARE @QuoteRequestId UNIQUEIDENTIFIER = (
-    SELECT TOP 1 QuoteRequestId
-    FROM Submissions.QuoteRequest
-    WHERE SubmissionMarketId = @SubmissionMarketId
-      AND SubmissionId = @SubmissionId
-      AND TenantId = @TenantId
-      AND IsDeleted = 0
-    ORDER BY RequestVersion DESC, RequestedDateUtc DESC);
+        const string sql = ResolveRequest + @"
 DECLARE @MappedQuoteRequestStatus NVARCHAR(50) = @MappedStatus;
-
-IF @QuoteRequestId IS NULL
-BEGIN
-    SET @QuoteRequestId = NEWID();
-    INSERT INTO Submissions.QuoteRequest
-        (QuoteRequestId, TenantId, SubmissionId, SubmissionMarketId, CarrierId, QuoteRequestActionCode, QuoteRequestMethodCode, DeliveryMethodCode, QuoteRequestScopeCode, RequestVersion, StatusCode, RequestedDateUtc, DueDateUtc, CorrelationId, CreatedDateUtc, IsDeleted)
-    VALUES
-        (@QuoteRequestId, @TenantId, @SubmissionId, @SubmissionMarketId, @CarrierId, N'InitialRequest', N'ApiRating', N'API', N'Package', 1, N'Submitted', SYSUTCDATETIME(), DATEADD(day, 1, SYSUTCDATETIME()), CONCAT(N'QR-', CONVERT(NVARCHAR(36), @QuoteRequestId)), SYSUTCDATETIME(), 0);
-END;
 
 INSERT INTO Submissions.CarrierInboundResponse
     (CarrierInboundResponseId, TenantId, SubmissionId, SubmissionMarketId, CarrierId, CarrierTransmissionId, SourceChannelCode, ResponseTypeCode, StatusCode,
@@ -596,12 +612,7 @@ SET StatusCode = @MappedQuoteRequestStatus,
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE QuoteRequestId = @QuoteRequestId;
 
-UPDATE Submissions.QuoteRequestHistory
-SET StatusCode = @MappedQuoteRequestStatus,
-    ModifiedDateUtc = SYSUTCDATETIME()
-WHERE SubmissionMarketId = @SubmissionMarketId
-  AND IsDeleted = 0
-  AND StatusCode IN (N'PendingDispatch', N'Submitted', N'Acknowledged', N'UnderReview', N'MoreInformationRequired');
+" + SyncRequestHistory + @"
 
 UPDATE Submissions.SubmissionMarket
 SET Status = CASE
@@ -614,7 +625,8 @@ SET Status = CASE
     RespondedDateUtc = CASE WHEN @MappedQuoteRequestStatus IN (N'Declined', N'Failed', N'Expired', N'Cancelled') THEN COALESCE(RespondedDateUtc, SYSUTCDATETIME()) ELSE RespondedDateUtc END,
     DeclineReason = CASE WHEN @MappedQuoteRequestStatus = N'Declined' THEN COALESCE(NULLIF(@CoverageNotes, N''), DeclineReason) ELSE DeclineReason END,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE SubmissionMarketId = @SubmissionMarketId AND IsDeleted = 0;
+WHERE SubmissionMarketId=@SubmissionMarketId AND TenantId=@TenantId AND SubmissionId=@SubmissionId AND CarrierId=@CarrierId AND IsDeleted=0
+ AND NOT EXISTS(SELECT 1 FROM Submissions.QuoteRequest WHERE TenantId=@TenantId AND SubmissionMarketId=@SubmissionMarketId AND RequestVersion>@RequestVersion AND IsDeleted=0);
 
 IF @MappedQuoteRequestStatus IN (N'MoreInformationRequired', N'UnderReview')
 BEGIN
@@ -694,6 +706,7 @@ INSERT INTO Submissions.SubmissionActionLog
 VALUES
     (NEWID(), @SubmissionId, @TenantId, N'ApiRatingMarketOutcome', CONCAT(N'API rating connector returned ', @MappedQuoteRequestStatus, N' without creating a quote.'), SYSUTCDATETIME(), N'QuoteRequest', @QuoteRequestId, N'ApiRatingConnectorWorker', 0);";
 
+        using var transaction = cn.BeginTransaction();
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
             transmission.TenantId,
@@ -705,16 +718,17 @@ VALUES
             rating.CarrierReferenceNumber,
             rating.CoverageNotes,
             rating.RawPayloadJson
-        }, cancellationToken: cancellationToken));
+        }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 
     private static async Task PersistFailedRatingAsync(ISqlConnectionFactory connectionFactory, ApiRatingTransmission transmission, string errorMessage, CancellationToken cancellationToken)
     {
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        const string sql = @"
+        const string sql = ResolveRequest + @"
 UPDATE Submissions.CarrierTransmission
-SET StatusCode = CASE WHEN AttemptCount >= 5 THEN N'Failed' ELSE N'AwaitingExternalConnector' END,
-    FailedDateUtc = CASE WHEN AttemptCount >= 5 THEN COALESCE(FailedDateUtc, SYSUTCDATETIME()) ELSE FailedDateUtc END,
+SET StatusCode = N'Failed',
+    FailedDateUtc = COALESCE(FailedDateUtc, SYSUTCDATETIME()),
     LastError = @ErrorMessage,
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE CarrierTransmissionId = @CarrierTransmissionId AND IsDeleted = 0;
@@ -724,34 +738,19 @@ INSERT INTO Submissions.CarrierTransmissionEvent
 VALUES
     (NEWID(), @TenantId, @CarrierTransmissionId, @SubmissionId, @SubmissionMarketId, N'ApiRatingFailed', @ErrorMessage, N'{}', SYSUTCDATETIME(), 0);
 
-INSERT INTO Submissions.CarrierInboundResponse
-    (CarrierInboundResponseId, TenantId, SubmissionId, SubmissionMarketId, CarrierId, CarrierTransmissionId, SourceChannelCode, ResponseTypeCode, StatusCode,
-     CarrierReferenceNumber, PayloadJson, ReceivedDateUtc, ProcessingError, CreatedDateUtc, IsDeleted)
-VALUES
-    (NEWID(), @TenantId, @SubmissionId, @SubmissionMarketId, @CarrierId, @CarrierTransmissionId, N'API', N'QuoteResponse', N'Failed', NULL,
-     CONCAT(N'{""error"":""', STRING_ESCAPE(@ErrorMessage, 'json'), N'""}'), SYSUTCDATETIME(), @ErrorMessage, SYSUTCDATETIME(), 0);
-
 UPDATE qr
 SET RetryCount = COALESCE(qr.RetryCount, 0) + 1,
     LastAttemptDateUtc = SYSUTCDATETIME(),
     LastError = @ErrorMessage,
-    StatusCode = CASE WHEN t.AttemptCount >= 5 THEN N'Failed' ELSE qr.StatusCode END,
-    ResponseDateUtc = CASE WHEN t.AttemptCount >= 5 THEN COALESCE(qr.ResponseDateUtc, SYSUTCDATETIME()) ELSE qr.ResponseDateUtc END,
-    ClosedDateUtc = CASE WHEN t.AttemptCount >= 5 THEN COALESCE(qr.ClosedDateUtc, SYSUTCDATETIME()) ELSE qr.ClosedDateUtc END,
+    StatusCode = N'Failed',
+    ClosedDateUtc = COALESCE(qr.ClosedDateUtc, SYSUTCDATETIME()),
     CorrelationId = COALESCE(NULLIF(qr.CorrelationId, N''), CONCAT(N'QR-', CONVERT(NVARCHAR(36), qr.QuoteRequestId))),
     ModifiedDateUtc = SYSUTCDATETIME()
 FROM Submissions.QuoteRequest qr
 INNER JOIN Submissions.CarrierTransmission t ON t.SubmissionMarketId = qr.SubmissionMarketId AND t.SubmissionId = qr.SubmissionId AND t.CarrierId = qr.CarrierId AND t.CarrierTransmissionId = @CarrierTransmissionId
 WHERE qr.IsDeleted = 0
-  AND qr.QuoteRequestId = (
-      SELECT TOP 1 latest.QuoteRequestId
-      FROM Submissions.QuoteRequest latest
-      WHERE latest.SubmissionMarketId = @SubmissionMarketId
-        AND latest.SubmissionId = @SubmissionId
-        AND latest.TenantId = @TenantId
-        AND latest.IsDeleted = 0
-      ORDER BY latest.RequestVersion DESC, latest.RequestedDateUtc DESC
-  );
+  AND qr.TenantId=@TenantId AND qr.QuoteRequestId=@QuoteRequestId;
+" + SyncRequestHistory + @"
 
 DECLARE @DerivedSubmissionStatus NVARCHAR(50) = CASE
     WHEN EXISTS (SELECT 1 FROM Submissions.BoundPolicy bp WHERE bp.SubmissionId = @SubmissionId AND bp.TenantId = @TenantId AND bp.IsDeleted = 0) THEN N'Bound'
@@ -771,6 +770,7 @@ SET Status = CASE WHEN @DerivedSubmissionStatus = N'Bound' THEN N'Bound' WHEN St
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;";
 
+        using var transaction = cn.BeginTransaction();
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
             transmission.TenantId,
@@ -779,7 +779,8 @@ WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;";
             transmission.CarrierId,
             transmission.CarrierTransmissionId,
             ErrorMessage = TrimForStorage(errorMessage, 1900)
-        }, cancellationToken: cancellationToken));
+        }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 
     private static string? ReadString(JsonElement element, string propertyName)
@@ -837,46 +838,21 @@ WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;";
 
     private static bool ShouldCreateQuote(ApiRatingResponse response)
     {
-        var normalized = NormalizeStatus(response.Status);
-        if (normalized is "Declined" or "Rejected" or "MoreInformationRequired" or "Referred" or "Failed" or "Expired" or "Withdrawn" or "NoResponse" or "Cancelled" or "Acknowledged" or "Submitted" or "UnderReview" or "CarrierProcessing" or "AwaitingUnderwriter")
-        {
-            return false;
-        }
-
-        return normalized is "Quoted" or "QuoteReturned" or "Returned" or "Received" or "Approved" or "Bindable"
-            || response.AnnualPremium > 0
-            || !string.IsNullOrWhiteSpace(response.QuoteNumber);
-    }
-
-    private static string MapQuoteStatus(string? status)
-    {
-        return NormalizeStatus(status) switch
-        {
-            "Approved" or "ApprovedForPresentation" => "Approved for Presentation",
-            "Presented" => "Presented",
-            "Selected" => "Selected",
-            "Bound" => "Bound",
-            "RevisionRequested" => "Revision Requested",
-            "Expired" => "Expired",
-            "Superseded" => "Superseded",
-            _ => "Received"
-        };
+        return (NormalizeStatus(response.Status).ToUpperInvariant() is "QUOTED" or "QUOTERETURNED" or "RETURNED" or "RECEIVED" or "APPROVED" or "BINDABLE" or "APPROVEDFORPRESENTATION")
+            && (response.Lines.Count == 0 ? response.AnnualPremium > 0 : response.Lines.Sum(x=>x.QuotedPremium) > 0);
     }
 
     private static string MapQuoteRequestStatus(string? status)
     {
-        return NormalizeStatus(status) switch
+        return NormalizeStatus(status).ToUpperInvariant() switch
         {
-            "Declined" or "Rejected" => "Declined",
-            "MoreInformationRequired" or "NeedInfo" or "NeedsInfo" => "MoreInformationRequired",
-            "Referred" or "AwaitingUnderwriter" => "UnderReview",
-            "Acknowledged" => "Acknowledged",
-            "Submitted" => "Submitted",
-            "UnderReview" or "CarrierProcessing" or "Processing" => "UnderReview",
-            "Expired" => "Expired",
-            "Withdrawn" or "NoResponse" => "Cancelled",
-            "Cancelled" => "Cancelled",
-            "Failed" => "Failed",
+            "DECLINED" or "REJECTED" => "Declined",
+            "MOREINFORMATIONREQUIRED" or "NEEDINFO" or "NEEDSINFO" => "MoreInformationRequired",
+            "ACKNOWLEDGED" => "Acknowledged",
+            "SUBMITTED" => "Submitted",
+            "EXPIRED" => "Expired",
+            "WITHDRAWN" or "NORESPONSE" or "CANCELLED" => "Cancelled",
+            "FAILED" => "Failed",
             _ => "UnderReview"
         };
     }

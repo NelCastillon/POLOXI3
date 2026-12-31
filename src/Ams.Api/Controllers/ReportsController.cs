@@ -118,6 +118,10 @@ END;
 
 DECLARE @Reports TABLE (ReportCode NVARCHAR(100), ReportName NVARCHAR(250), Description NVARCHAR(1000), ModuleCode NVARCHAR(80), ReportTypeCode NVARCHAR(80), OutputFormats NVARCHAR(200));
 INSERT INTO @Reports VALUES
+(N'SUBMISSION-ACTIVITY',N'Submission Activity',N'Compare actual market and quote counts against submission stages and effective dates.',N'Submission',N'Operational',N'Excel'),
+(N'QUOTE-TURNAROUND',N'Quote Turnaround',N'Request, dispatch, due and response dates with elapsed calendar days per request version.',N'Submission',N'Operational',N'Excel'),
+(N'BIND-TRACKING',N'Bind Tracking',N'Compare requested, submitted and bound dates with carrier response deadlines.',N'Submission',N'Operational',N'Excel'),
+(N'INVOICE-OUTSTANDING',N'Outstanding Invoices',N'Positive invoice balances by currency and payment due date, including days past due.',N'Finance',N'Financial',N'Excel'),
 (N'AGENCY-EXEC-SUMMARY',N'Agency Executive Summary',N'Tenant-wide production, revenue, retention, service, and operational KPI summary.',N'Agency',N'Dashboard',N'PDF,Excel,CSV'),
 (N'AGENCY-BRANCH-PERF',N'Branch Performance Report',N'Premium, revenue, policy count, and conversion performance by branch.',N'Agency',N'Operational',N'PDF,Excel'),
 (N'SALES-PIPELINE',N'Sales Pipeline Detail',N'Open opportunities by stage, producer, expected close, and estimated revenue.',N'Sales',N'Detail',N'Excel,CSV'),
@@ -319,7 +323,7 @@ ORDER BY ModuleCode, ReportName;";
     private static string InferDataType(string field)
         => field.Contains("Date", StringComparison.OrdinalIgnoreCase) || field is "Effective" or "RenewalDate" or "DueDate" ? "Date" :
            field.Contains("Premium", StringComparison.OrdinalIgnoreCase) || field is "Balance" or "Incurred" or "Commission" or "Book" or "CommissionAmount" or "ChargebackAmount" or "NetReceivedAmount" ? "Currency" :
-           field.EndsWith("Count", StringComparison.Ordinal) || field is "TermNumber" or "DaysPastDue" or "Leads" or "Opportunities" or "Won" or "Sent" or "Opened" or "Current" or "Prior" ? "Number" : "Text";
+           field.EndsWith("Count", StringComparison.Ordinal) || field is "TermNumber" or "DaysPastDue" or "ResponseDays" or "RequestVersion" or "Leads" or "Opportunities" or "Won" or "Sent" or "Opened" or "Current" or "Prior" ? "Number" : "Text";
 
     private static byte[] BuildExcelHtmlWorkbook(string title, IReadOnlyList<ReportPreviewDto> reports)
     {

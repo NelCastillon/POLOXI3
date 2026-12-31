@@ -1,5 +1,8 @@
 @page "/knowledge-base"
+@page "/knowledge-base/start"
+@page "/knowledge-base/access"
 @page "/knowledge-base/workflows"
+@page "/knowledge-base/workflows/communications"
 @page "/knowledge-base/directory"
 @page "/knowledge-base/help"
 @attribute [Authorize(Policy = Ams.Web.Security.KnowledgePolicies.ConceptsRead)]
@@ -16,17 +19,54 @@
     </AppPageHeader>
 
     <section class="library">
-        <div class="library-head"><span><i class="bi bi-compass"></i> AGENCYBINDER / OPERATIONS</span><span>@_catalog.Count steps · @_modules.Count modules · @_entities.Count entities</span></div>
-        <h2>@(Mode switch { "help" => "Where are you stuck?", "directory" => "Explore modules and entities", "workflows" => "Follow the policy lifecycle", _ => "What would you like to do?" })</h2>
-        <div class="ask"><i class="bi bi-search"></i><input type="search" maxlength="240" @bind="_search" @bind:event="oninput" @bind:after="Apply" @onkeydown="HandleSearchKey" placeholder="Ask a question, e.g. Why can’t I post a journal?" aria-label="Search AgencyBinder guides" /><button type="button" @onclick="ShowBest">Search <i class="bi bi-arrow-right"></i></button></div>
+        <div class="library-head"><span><i class="bi bi-compass"></i> AGENCYBINDER / OPERATIONS</span><span>@_scope.Count steps · @_modules.Count modules · @_entities.Count entities</span></div>
+        <h2>@(Mode switch { "start" => "How to Start", "access" => "Tenancy & User Access", "help" => "Where are you stuck?", "directory" => "Explore modules and entities", "workflows" => "Choose a workflow", "communications" => "Communications workflows", _ => "What would you like to do?" })</h2>
+        <div class="ask"><i class="bi bi-search"></i><input type="search" maxlength="240" @bind="_search" @bind:event="oninput" @bind:after="Apply" @onkeydown="HandleSearchKey" placeholder="@(Mode is "start" or "access" ? "Search these guides, e.g. assign branch access" : "Ask a question, e.g. Why can’t I post a journal?")" aria-label="Search AgencyBinder guides" /><button type="button" @onclick="ShowBest">Search <i class="bi bi-arrow-right"></i></button></div>
         <nav aria-label="Knowledge views">
+            <NavLink href="/knowledge-base/start">How to Start</NavLink>
+            <NavLink href="/knowledge-base/access">Tenancy &amp; User Access</NavLink>
             <NavLink href="/knowledge-base" Match="NavLinkMatch.All">Search</NavLink>
-            <NavLink href="/knowledge-base/workflows">Workflow map</NavLink>
+            <NavLink href="/knowledge-base/workflows" Match="NavLinkMatch.All">Workflow map</NavLink>
+            <NavLink href="/knowledge-base/workflows/communications">Communications</NavLink>
             <NavLink href="/knowledge-base/directory">Modules &amp; entities</NavLink>
             <NavLink href="/knowledge-base/help">Troubleshoot</NavLink>
         </nav>
     </section>
 
+    @if (Mode == "communications" && _scope.Count > 0)
+    {
+        <section class="start-paths" aria-label="Communications journeys">
+            <h3>Choose the work you need to complete</h3>
+            <p>These are separate tasks, not a single approval sequence. Select a stage to follow it in order. Recording a message does not send it.</p>
+            <div>
+                @foreach (var group in _scope.GroupBy(s => s.StageName))
+                {
+                    <button type="button" aria-pressed="@(_stage == group.Key ? "true" : "false")" @onclick="() => PickStage(group.Key)">
+                        <i class="bi @StageIcon(group.First().ModuleCode)"></i><strong>@group.Key</strong><small>@group.Count() steps</small>
+                    </button>
+                }
+            </div>
+        </section>
+    }
+    @if (Mode == "start" && _paths.Count > 0)
+    {
+        <section class="start-paths" aria-label="Choose your starting point">
+            <h3>Choose your starting point</h3>
+            <p>Joining an existing agency? Start with your own sign-in. Only authorized administrators should provision a tenant or assign access.</p>
+            <div>
+                @foreach (var path in _paths)
+                {
+                    <button type="button" aria-pressed="@(path.Code == _path ? "true" : "false")" @onclick="() => ChoosePath(path.Code)">
+                        <i class="bi bi-signpost-split"></i><strong>@path.Name</strong><small>@path.Count steps</small>
+                    </button>
+                }
+            </div>
+            @if (_path == "LEAD_TO_RENEWAL")
+            {
+                <p>Follow the applicable route only. Proposals depend on the transaction. Obtain documented customer authorization before binding and carrier confirmation before policy creation. Endorsements are for requested changes, not a prerequisite for renewal.</p>
+            }
+        </section>
+    }
     <section class="refine" aria-label="Knowledge Base filters">
         <select class="form-select" @bind="_module" @bind:after="Apply" aria-label="Filter by business area"><option value="">All modules</option>@foreach (var module in _modules) { <option value="@module.Code">@module.Name</option> }</select>
         <select class="form-select" @bind="_stage" @bind:after="Apply" aria-label="Filter by workflow stage"><option value="">All stages</option>@foreach (var stage in _stages) { <option value="@stage">@stage</option> }</select>
@@ -64,19 +104,36 @@
         @if (_answer is { } answer)
         {
             var checks = Requirements(answer);
-            var remaining = checks.Where(c => !_checked.Contains(c)).ToList();
+            var remaining = checks.Where(c => !_checked.Contains((answer.WorkflowGuideStepId, c))).ToList();
             <section class="answer" aria-label="Guided answer">
                 <div><span class="kb-eyebrow">@answer.ModuleDisplayName / @answer.StageName</span>
-                    <h3>@answer.StepTitle</h3><p>@answer.StepDescription</p>
+                    <h3>@answer.StepTitle</h3>
+                    @if (answer.IsOptional) { <p><strong>Conditional path</strong> · Use only if it applies to your situation.</p> }
+                    @if (answer.WorkflowCode is AccessWorkflow or CommunicationsWorkflow)
+                    {
+                        <ol class="instructions">
+                            @foreach (var instruction in answer.StepDescription.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            {
+                                <li>@instruction</li>
+                            }
+                        </ol>
+                    }
+                    else { <p>@answer.StepDescription</p> }
                     <strong><i class="bi bi-signpost-split"></i> If you’re stuck</strong>
                     <p>@(answer.AlternatePath ?? answer.ValidationRequirements ?? answer.ExpectedResult)</p>
                     <strong>Next action</strong><p>@answer.NextUserMove</p>
                     <button class="um-btn um-btn-primary" @onclick="() => OpenStep(answer)">Open @answer.PageName <i class="bi bi-arrow-up-right"></i></button>
+                    @if (answer.WorkflowCode == CommunicationsWorkflow && (Mode != "communications" || _items.Count != _scope.Count))
+                    {
+                        <a class="um-btn um-btn-ghost" href="/knowledge-base/workflows/communications?step=@Uri.EscapeDataString(answer.StepCode)" @onclick="() => Follow(answer)" @onclick:preventDefault="true">View in workflow</a>
+                    }
                 </div>
-                <aside><strong>Before you continue · @remaining.Count unchecked</strong><small>Self-check only. This does not verify a live record.</small>
+                <aside><strong>Step @(_items.IndexOf(answer) + 1) of @_items.Count · @remaining.Count unchecked</strong>
+                    <progress aria-label="Position in current results" value="@(_items.IndexOf(answer) + 1)" max="@_items.Count"></progress>
+                    <small>Self-check only. Checks last while this page is open. They do not verify or change records.</small>
                     @foreach (var check in checks)
                     {
-                        <label><input type="checkbox" checked="@_checked.Contains(check)" @onchange="e => Check(check, e.Value is true)" /> @check</label>
+                        <label><input type="checkbox" checked="@_checked.Contains((answer.WorkflowGuideStepId, check))" @onchange="e => Check(answer.WorkflowGuideStepId, check, e.Value is true)" /> @check</label>
                     }
                     <p>@(remaining.Count > 0 ? $"Confirm next: {remaining[0]}" : $"Expected result: {answer.ExpectedResult}")</p>
                     <div class="d-flex gap-2"><button class="um-btn um-btn-ghost" disabled="@(_items.IndexOf(answer) == 0)" @onclick="() => Move(-1)">Previous</button><button class="um-btn um-btn-ghost" disabled="@(_items.IndexOf(answer) == _items.Count - 1)" @onclick="() => Move(1)">Next guide</button></div>
@@ -86,7 +143,7 @@
         <div class="index" aria-label="Select a guide">
             @foreach (var step in _items)
             {
-                <button class="@(_answer == step ? "chosen" : null)" @onclick="() => Select(step)"><small>@step.ModuleDisplayName</small>@step.StepTitle @if (step.IsOptional) { <span>Alternate</span> }</button>
+                <button class="@(_answer == step ? "chosen" : null)" @onclick="() => Select(step)"><small>@step.ModuleDisplayName · @step.StageName</small>@step.StepTitle @if (step.IsOptional) { <span>Alternate</span> }</button>
             }
         </div>
         <div class="kb-timeline">
@@ -137,14 +194,25 @@
     private List<WorkflowGuideStepDto> _catalog = [];
     private List<string> _entities = [];
     private string _entity = "";
-    private readonly HashSet<string> _checked = [];
+    private const string AccessWorkflow = "TENANCY_AND_USERS";
+    private const string CommunicationsWorkflow = "COMMUNICATIONS";
+    [SupplyParameterFromQuery(Name = "step")] public string? GuideStep { get; set; }
+    [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
+    private string? _lastQuery;
+    private string? _lastStep;
+    private readonly HashSet<(Guid Step, string Check)> _checked = [];
+    private List<WorkflowGuideStepDto> _scope = [];
+    private List<(string Code, string Name, int Count)> _paths = [];
+    private string _path = "";
     private WorkflowGuideStepDto? _answer;
     private string Mode => new Uri(Nav.Uri).AbsolutePath.TrimEnd('/').Split('/').Last().ToLowerInvariant();
     private string? _lastMode;
 
     protected override void OnParametersSet()
     {
-        if (_lastMode != Mode) { _lastMode = Mode; Clear(); }
+        if (_lastMode == Mode && _lastQuery == Query && _lastStep == GuideStep) return;
+        (_lastMode, _lastQuery, _lastStep) = (Mode, Query, GuideStep);
+        ConfigureView();
     }
 
     protected override async Task OnInitializedAsync()
@@ -173,10 +241,14 @@
                 if (all.Count == total) break;
             }
             _catalog = all.OrderBy(x => x.ModuleSequenceNumber).ThenBy(x => x.SequenceNumber).ToList();
-            _modules = _catalog.DistinctBy(s => s.ModuleCode).Select(s => new ModuleOption(s.ModuleCode, s.ModuleDisplayName, s.ModuleSequenceNumber)).ToList();
-            _stages = _catalog.Select(s => s.StageName).Distinct().ToList();
-            _entities = _catalog.SelectMany(Entities).Distinct().Order().ToList();
-            Apply();
+            _paths = _catalog.Where(s => s.WorkflowCode == AccessWorkflow).GroupBy(s => s.ModuleCode)
+                .Select(g => (g.Key, g.First().ModuleDisplayName, g.Count())).ToList();
+            var lifecycle = _catalog.Count(s => s.WorkflowCode == "LEAD_TO_RENEWAL");
+            if (lifecycle > 0) _paths.Add(("LEAD_TO_RENEWAL", "First policy through renewal", lifecycle));
+            var communications = _catalog.Count(s => s.WorkflowCode == CommunicationsWorkflow);
+            if (communications > 0) _paths.Add((CommunicationsWorkflow, "Communications", communications));
+            if (!_paths.Any(p => p.Code == _path)) _path = _paths.FirstOrDefault(p => p.Code == "START_3").Code ?? _paths.FirstOrDefault().Code ?? "";
+            ConfigureView();
         }
         catch (Exception ex)
         {
@@ -187,18 +259,54 @@
 
     private static string[] Entities(WorkflowGuideStepDto s) => (s.EntityNames ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     private static string[] Requirements(WorkflowGuideStepDto s) => (s.ValidationRequirements ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().ToArray();
+    private void ChoosePath(string code) { _path = code; ConfigureView(); }
+    private void PickStage(string name)
+    {
+        var selected = _stage == name;
+        Clear();
+        if (!selected) { _stage = name; Apply(); }
+    }
+    private void Follow(WorkflowGuideStepDto step)
+    {
+        var target = $"/knowledge-base/workflows/communications?step={Uri.EscapeDataString(step.StepCode)}";
+        if (Nav.ToAbsoluteUri(target).AbsoluteUri == Nav.Uri) { Clear(); Select(step); }
+        else Nav.NavigateTo(target);
+    }
+    private void ConfigureView()
+    {
+        _scope = Mode switch
+        {
+            "start" when _path == CommunicationsWorkflow => CommunicationsSteps(),
+            "communications" => CommunicationsSteps(),
+            "start" => _catalog.Where(s => _path == "LEAD_TO_RENEWAL" ? s.WorkflowCode == _path : s.WorkflowCode == AccessWorkflow && s.ModuleCode == _path).ToList(),
+            "access" => _catalog.Where(s => s.WorkflowCode == AccessWorkflow).ToList(),
+            "workflows" => _catalog.Where(s => s.WorkflowCode is "LEAD_TO_RENEWAL" or "SERVICE").Concat(CommunicationsSteps()).ToList(),
+            _ => _catalog
+        };
+        _modules = _scope.DistinctBy(s => s.ModuleCode).Select(s => new ModuleOption(s.ModuleCode, s.ModuleDisplayName, s.ModuleSequenceNumber)).ToList();
+        _stages = _scope.Select(s => s.StageName).Distinct().ToList();
+        _entities = _scope.SelectMany(Entities).Distinct().Order().ToList();
+        Clear();
+        if (Mode == "communications" && _scope.FirstOrDefault(s => s.StepCode == GuideStep) is { } requested) Select(requested);
+        else if (Mode is "knowledge-base" or "communications" && !string.IsNullOrWhiteSpace(Query))
+        {
+            _search = Query[..Math.Min(Query.Length, 240)];
+            Apply();
+        }
+    }
+    private List<WorkflowGuideStepDto> CommunicationsSteps() => _catalog.Where(s => s.WorkflowCode == CommunicationsWorkflow).OrderBy(s => s.SequenceNumber).ToList();
     private void Clear() { _search = _module = _stage = _entity = ""; _includeOptional = true; Apply(); }
     private void PickModule(string code) { _search = _stage = _entity = ""; _module = code; Apply(); }
     private void PickEntity(string entity) { _search = _stage = _module = ""; _entity = entity; Apply(); }
     private void ShowBest() => Select(_items.FirstOrDefault());
     private void HandleSearchKey(KeyboardEventArgs args) { if (args.Key == "Enter") ShowBest(); }
     private void Move(int delta) { if (_answer is not null) Select(_items.ElementAtOrDefault(_items.IndexOf(_answer) + delta)); }
-    private void Select(WorkflowGuideStepDto? step) { if (_answer != step) _checked.Clear(); _answer = step; }
-    private void Check(string item, bool value) { if (value) _checked.Add(item); else _checked.Remove(item); }
+    private void Select(WorkflowGuideStepDto? step) => _answer = step;
+    private void Check(Guid step, string item, bool value) { if (value) _checked.Add((step, item)); else _checked.Remove((step, item)); }
     private void Apply()
     {
         var terms = GuideSearch.Terms(_search);
-        var matches = _catalog.Where(s => (_module.Length == 0 || s.ModuleCode == _module) && (_stage.Length == 0 || s.StageName == _stage)
+        var matches = _scope.Where(s => (_module.Length == 0 || s.ModuleCode == _module) && (_stage.Length == 0 || s.StageName == _stage)
             && (_entity.Length == 0 || Entities(s).Contains(_entity)) && (_includeOptional || !s.IsOptional)
             && (Mode != "help" || !string.IsNullOrWhiteSpace(s.AlternatePath) || !string.IsNullOrWhiteSpace(s.ValidationRequirements)));
         _items = terms.Length == 0 ? matches.ToList() : matches.Select(s => (Step: s, Score: GuideSearch.Score(s, terms)))
@@ -218,6 +326,8 @@
     private static string Status(string? value) => string.IsNullOrWhiteSpace(value) ? "Start" : value;
     private static string StageIcon(string module) => module switch
     {
+        "COMMUNICATION" => "bi-chat-square-text", "COMM_SETUP" => "bi-sliders", "MARKETING" => "bi-megaphone",
+        "CONTACT" or "ACCOUNT" => "bi-person-lines-fill", "TASK" => "bi-list-check", "CLAIM" => "bi-clipboard-check",
         "CRM_LEAD" => "bi-person-plus", "CRM_OPPORTUNITY" => "bi-bullseye", "SUBMISSION" => "bi-file-earmark-text",
         "SUBMISSION_MARKET" => "bi-building", "QUOTE_REQUEST" or "QUOTE" => "bi-receipt", "PROPOSAL" => "bi-file-earmark-richtext",
         "CLIENT_ACCEPTANCE" => "bi-person-check", "BIND_REQUEST" => "bi-shield-check", "POLICY" => "bi-shield-fill-check",

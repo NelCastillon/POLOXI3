@@ -7,7 +7,8 @@
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
 
-<PageTitle>@(_thread?.Subject ?? "Thread Detail") ? AMS</PageTitle>
+<PageTitle>@(_thread?.Subject ?? "Thread Detail") – AMS</PageTitle>
+<CommunicationWorkspace>
 
 @if (_toastVisible)
 {
@@ -20,7 +21,7 @@
 
 @if (_showAssignDlg)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="CloseAssign">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal td-action-modal" role="dialog" aria-modal="true" aria-labelledby="td-assign-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi bi-person-check" aria-hidden="true"></i>
@@ -44,7 +45,7 @@
 
 @if (_showEscalateDlg)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="CloseEscalate">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal td-action-modal" role="dialog" aria-modal="true" aria-labelledby="td-escalate-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi bi-arrow-up-circle" aria-hidden="true"></i>
@@ -129,7 +130,27 @@
                 <div class="td-card"><div class="td-card-hdr"><i class="bi bi-people" aria-hidden="true"></i> Ownership</div><div class="td-card-body">@MetaRow("Assigned", string.IsNullOrWhiteSpace(_thread.AssignedTo) ? "Unassigned" : _thread.AssignedTo)@MetaRow("CSR", string.IsNullOrWhiteSpace(_thread.CsrOwner) ? "?" : _thread.CsrOwner)@MetaRow("Producer", string.IsNullOrWhiteSpace(_thread.Producer) ? "?" : _thread.Producer)@MetaRow("Branch", string.IsNullOrWhiteSpace(_thread.Branch) ? "?" : _thread.Branch)</div></div>
                 @if (!string.IsNullOrWhiteSpace(_thread.AiSummary)) { <div class="td-card td-ai-card"><div class="td-card-hdr"><i class="bi bi-stars" aria-hidden="true"></i> AI Summary <span class="td-ai-badge">Auto</span></div><div class="td-card-body"><p class="td-ai-body">@_thread.AiSummary</p></div></div> }
                 <div class="td-card"><div class="td-card-hdr"><i class="bi bi-shield-check" aria-hidden="true"></i> Compliance & Sync</div><div class="td-card-body">@MetaRow("Status", _thread.ComplianceStatus)@MetaRow("Source", _thread.SourceSystem)@MetaRow("Last Sync", FormatTime(_thread.LastSyncedDateUtc))@MetaRow("Consent", _thread.OptedOut ? "Opted Out" : "On File")</div></div>
-                <div class="td-card"><div class="td-card-hdr"><i class="bi bi-link-45deg" aria-hidden="true"></i> Related Actions</div><div class="td-card-body td-links"><button class="um-btn um-btn-ghost um-btn-xs td-link-btn" @onclick="OpenAccount"><i class="bi bi-building" aria-hidden="true"></i> Account Profile</button><button class="um-btn um-btn-ghost um-btn-xs td-link-btn" @onclick="OpenPolicies"><i class="bi bi-shield-check" aria-hidden="true"></i> Policy Reports</button><button class="um-btn um-btn-ghost um-btn-xs td-link-btn" @onclick="OpenClaims"><i class="bi bi-exclamation-circle" aria-hidden="true"></i> Claims Reports</button><button class="um-btn um-btn-ghost um-btn-xs td-link-btn" @onclick="ScheduleAppointment"><i class="bi bi-calendar-event" aria-hidden="true"></i> Schedule Appointment</button></div></div>
+                <div class="td-card"><div class="td-card-hdr"><i class="bi bi-link-45deg" aria-hidden="true"></i> Related account records</div><div class="td-card-body td-links">
+                    @if (_links.Length == 0) { <span>No accessible account link</span> }
+                    @foreach (var link in _links)
+                    {
+                        var path = link.Kind switch { "Account" => "accounts", "Contact" => "client/contacts", "Policy" => "policies", "Claim" => "claims", _ => null };
+                        if (path is null || !Guid.TryParse(link.Key, out var key)) continue;
+                        <a class="um-btn um-btn-ghost um-btn-xs td-link-btn" href="/@path/@key">@link.Kind · @link.Label</a>
+                        @if (link.Kind == "Account") { <a href="/accounts/@key/timeline">Activity timeline</a> }
+                    }
+                    @if (_links.FirstOrDefault(x => x.Kind == "Contact") is { } recipient && _thread.Thread.LastOrDefault() is { Channel: "Email", Direction: "Outbound", DeliveryStatus: "Recorded", IsAutomated: false } last)
+                    {
+                        @if (_confirmEmail == last.MessageId)
+                        {
+                            <p>Queue the last recorded email for @recipient.Label? This requests external delivery.</p>
+                            <button class="um-btn um-btn-primary" disabled="@_actionBusy" @onclick="() => QueueEmail(last.MessageId)">Confirm queue</button>
+                            <button class="um-btn um-btn-ghost" disabled="@_actionBusy" @onclick="() => _confirmEmail = null">Cancel</button>
+                        }
+                        else { <button class="um-btn um-btn-ghost" @onclick="() => _confirmEmail = last.MessageId">Queue last email</button> }
+                    }
+                    <button class="um-btn um-btn-ghost um-btn-xs td-link-btn" @onclick="ScheduleAppointment"><i class="bi bi-calendar-event" aria-hidden="true"></i> Schedule Appointment</button>
+                </div></div>
             </aside>
 
             <div class="td-thread-pane">
@@ -142,16 +163,32 @@
                     }
                 </div>
                 <div class="td-reply-box">
-                    <div class="td-reply-toolbar"><div class="td-reply-ch-row">@foreach (var ch in _channels) { <button type="button" class="td-ch-pill @(_reply.Channel == ch ? "td-ch-active" : "")" @onclick="() => _reply.Channel = ch" disabled="@(_thread.OptedOut && ch != "Internal Note")"><i class="bi @ChannelIcon(ch)" aria-hidden="true"></i>@(ch == "Internal Note" ? "Note" : ch)</button> }</div><div class="td-reply-tools"><select class="td-input td-tpl-sel" @bind="_reply.Template" @bind:after="ApplyTemplate"><option value="">Use template?</option>@foreach (var t in _templates) { <option>@t</option> }</select><button type="button" class="um-btn um-btn-ghost um-btn-xs" @onclick="AddAttachment"><i class="bi bi-paperclip" aria-hidden="true"></i> Attach</button></div></div>
-                    @if (_reply.Channel == "Email") { <input class="td-input td-reply-subject" @bind="_reply.Subject" placeholder="Subject?" /> }
+                    <div class="td-reply-toolbar">
+                        <div class="td-reply-ch-row">
+                            @foreach (var ch in _channels)
+                            {
+                                <button type="button" class="td-ch-pill @(_reply.Channel == ch ? "td-ch-active" : "")" @onclick="() => { _reply.Channel = ch; _reply.Template = string.Empty; }" disabled="@(_thread.OptedOut && ch != "Internal Note")">@ch</button>
+                            }
+                        </div>
+                        <select class="td-input td-tpl-sel" @bind="_reply.Template" @bind:after="ApplyTemplate">
+                            <option value="">Approved templates</option>
+                            @foreach (var t in _directory.Templates(_reply.Channel)) { <option value="@t.Key">@t.Label</option> }
+                        </select>
+                    </div>
+                    <small>Replies are recorded in AMS only. No external delivery.</small>
                     <textarea class="td-reply-textarea" rows="5" @bind="_reply.Body" @bind:event="oninput" placeholder="@ReplyPlaceholder"></textarea>
-                    <div class="td-reply-footer"><div>@if (_reply.Channel == "SMS") { <span class="td-char-count @(_reply.Body.Length > 160 ? "td-char-warn" : "")">@_reply.Body.Length / 160 chars</span> } @if (_reply.Channel == "Internal Note") { <span class="td-internal-note-hint"><i class="bi bi-eye-slash" aria-hidden="true"></i> Internal only</span> }</div><div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="DiscardReply">Discard</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="SendReply" disabled="@(string.IsNullOrWhiteSpace(_reply.Body) || _actionBusy)"><i class="bi @(_reply.Channel == "Internal Note" ? "bi-sticky" : "bi-send")" aria-hidden="true"></i> @(_reply.Channel == "Internal Note" ? "Add Note" : "Send Reply")</button></div></div>
+                    <div class="td-reply-footer">
+                        <span>@_reply.Body.Length characters</span>
+                        <div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="DiscardReply">Discard</button>
+                        <button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="SendReply" disabled="@(string.IsNullOrWhiteSpace(_reply.Body) || _actionBusy || (_thread.OptedOut && _reply.Channel != "Internal Note"))">@(_reply.Channel == "Internal Note" ? "Add Note" : "Record reply")</button></div>
+                    </div>
                 </div>
             </div>
         </div>
     }
 </section>
 
+</CommunicationWorkspace>
 @code {
     [Parameter] public string ThreadId { get; set; } = "";
 
@@ -165,10 +202,13 @@
     private string _toastMessage = string.Empty;
     private string _toastKind = "success";
     private ThreadView? _thread;
+    private CommunicationChoice[] _links = [];
+    private Guid? _confirmEmail;
     private ReplyForm _reply = new();
     private AssignForm _assignForm = new();
     private EscalateForm _escalateForm = new();
-    private const string _currentUser = "Sarah Kim";
+    private CommunicationDirectory _directory = new();
+    private string _currentUser => _directory.Actor;
 
     private readonly string[] _channels = ["Email", "SMS", "Internal Note", "Portal Message"];
     private readonly string[] _agents = ["Sarah Kim", "James Park", "Kevin Obi", "Maria Santos", "Lisa Chen"];
@@ -197,8 +237,11 @@
                 return;
             }
 
+            _directory = await Api.LoadCommunicationDirectoryAsync(true);
             var dto = await Api.GetMessageThreadByIdAsync(id);
             _thread = dto is null ? null : MapThread(dto);
+            _confirmEmail = null;
+            _links = dto is null ? [] : await Api.RelatedAsync(dto.ThreadId);
             if (_thread is not null && !_thread.IsRead) await MarkRead(showToast: false);
         }
         catch (Exception ex)
@@ -244,6 +287,7 @@
         LastSyncedDateUtc = d.LastSyncedDateUtc == default ? d.LastActivityAt : d.LastSyncedDateUtc,
         Thread = d.Messages.Select(m => new ThreadMessageView
         {
+            MessageId = m.MessageId,
             SenderName = m.SenderName,
             Channel = m.Channel,
             Direction = m.Direction,
@@ -262,9 +306,9 @@
     private async Task SendReply()
     {
         if (_thread is null || string.IsNullOrWhiteSpace(_reply.Body)) return;
-        await ExecuteActionAsync("Reply sent", async () =>
+        await ExecuteActionAsync("Reply recorded in AMS", async () =>
         {
-            await Api.ReplyMessageAsync(_thread.Id, new ReplyMessageRequest(_thread.Id, _currentUser, _reply.Channel, _reply.Body, null, null, null));
+            await Api.ReplyMessageAsync(_thread.Id, new ReplyMessageRequest(_thread.Id, _currentUser, _reply.Channel, _reply.Body, TemplateId: Guid.TryParse(_reply.Template, out var templateId) ? templateId : null));
             _reply = new ReplyForm { Channel = _thread.Channel };
             await ReloadSelectedAsync();
         });
@@ -354,22 +398,18 @@
     private void CloseAssign() => _showAssignDlg = false;
     private void CloseEscalate() => _showEscalateDlg = false;
     private void DiscardReply() => _reply = new ReplyForm { Channel = _thread?.Channel ?? "Email" };
-    private void AddAttachment() => ShowToast("Attachment", "Attachment picker is ready for provider integration.", "info");
-    private void OpenAccount() => Nav.NavigateTo("/accounts");
-    private void OpenPolicies() => Nav.NavigateTo("/analytics/policies");
-    private void OpenClaims() => Nav.NavigateTo("/analytics/claims");
+    private Task QueueEmail(Guid id) => ExecuteActionAsync("Email queued", async () =>
+    {
+        await Api.QueueConversationEmailAsync(id);
+        _confirmEmail = null;
+        await ReloadSelectedAsync();
+    }, "Check Notifications for provider status.");
     private void ScheduleAppointment() => Nav.NavigateTo("/communications/appointments");
 
     private void ApplyTemplate()
     {
-        if (string.IsNullOrEmpty(_reply.Template)) return;
-        _reply.Body = _reply.Template switch
-        {
-            "Claim Acknowledgement" => "Dear [Client Name],\n\nWe have received your claim and assigned it to our claims team. A handler will be in touch within 1 business day.\n\nBest regards,\nAMS Insurance",
-            "Policy Renewal Reminder" => "Dear [Client Name],\n\nYour policy is approaching renewal. Please review the renewal proposal and contact us with any questions.\n\nBest regards,\nAMS Insurance",
-            "Coverage Review Invitation" => "Dear [Client Name],\n\nWe recommend a coverage review to ensure your protection still aligns with your exposures.\n\nBest regards,\nAMS Insurance",
-            _ => _reply.Body
-        };
+        if (_directory.Templates(_reply.Channel).FirstOrDefault(t => t.Key == _reply.Template)?.Body is string body)
+            _reply.Body = body;
     }
 
     private void ShowToast(string title, string message, string kind = "success")
@@ -438,6 +478,7 @@
 
     private sealed class ThreadMessageView
     {
+        public Guid MessageId { get; set; }
         public string SenderName { get; set; } = string.Empty;
         public string Channel { get; set; } = string.Empty;
         public string Direction { get; set; } = "Inbound";

@@ -11,7 +11,7 @@ public static class GuideSearch
     public static int Score(WorkflowGuideStepDto s, string[] terms)
     {
         var action = $"{s.StepTitle} {s.ActionLabel} {s.StepCode}";
-        var subject = $"{s.ModuleDisplayName} {s.EntityNames} {s.ModuleCode} {s.PageName} {s.StageName} {s.SearchKeywords} {s.FromStatusCode} {s.ToStatusCode}";
+        var subject = $"{s.WorkflowCode} {s.ModuleDisplayName} {s.EntityNames} {s.ModuleCode} {s.PageName} {s.StageName} {s.SearchKeywords} {s.FromStatusCode} {s.ToStatusCode}";
         var detail = $"{s.StepDescription} {s.ValidationRequirements} {s.ExpectedResult} {s.AlternatePath} {s.NextUserMove} {s.PageRoute} {s.NavigationRoute}";
         int score = 0, hits = 0;
         foreach (var term in terms)
@@ -23,6 +23,8 @@ public static class GuideSearch
             if (weight > 0) hits++;
             score += weight;
         }
-        return hits * 2 < terms.Length ? 0 : hits * 100 + score;
+        if (hits * 2 < terms.Length) return 0;
+        var exactTitle = terms.Length > 0 && s.StepTitle.Contains(string.Join(' ', terms), StringComparison.OrdinalIgnoreCase);
+        return hits * 100 + score + (exactTitle ? 10 : 0);
     }
 }

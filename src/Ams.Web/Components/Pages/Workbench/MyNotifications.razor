@@ -216,8 +216,7 @@
                     </div>
                     <div class="ntf-detail-actions">
                         <button class="um-btn um-btn-ghost" @onclick="@(() => ToggleReadAsync(_selected))" disabled="@_busy"><i class="bi @(_selected.IsRead ? "bi-envelope" : "bi-check2")" aria-hidden="true"></i> @(_selected.IsRead ? "Mark Unread" : "Mark Read")</button>
-                        <button class="um-btn um-btn-ghost" @onclick="@(() => SetDeliveredAsync(_selected))" disabled="@_busy"><i class="bi bi-check-circle" aria-hidden="true"></i> Delivered</button>
-                        <button class="um-btn um-btn-ghost" @onclick="@(() => RetryAsync(_selected))" disabled="@_busy"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Retry</button>
+                        @if (_selected.CanRetry) { <button class="um-btn um-btn-ghost" @onclick="@(() => RetryAsync(_selected))" disabled="@_busy"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Retry email</button> }
                         <button class="um-btn um-btn-danger" @onclick="@(() => ShowDeleteConfirm(_selected))" disabled="@_busy"><i class="bi bi-trash" aria-hidden="true"></i> Delete</button>
                     </div>
                 </div>
@@ -241,8 +240,7 @@
                             <InputText id="notificationSubject" class="form-control" @bind-Value="_form.Subject" placeholder="Optional concise notification title" />
                         </div>
                         <div class="ntf-field">
-                            <label for="notificationChannel">Channel</label>
-                            <InputSelect id="notificationChannel" class="form-select" @bind-Value="_form.ChannelCode"><option value="InApp">In App</option><option value="Email">Email</option><option value="SMS">SMS</option><option value="Portal">Portal</option></InputSelect>
+                            <span>In-app notification for your inbox</span>
                         </div>
                         <div class="ntf-field">
                             <label for="notificationPriority">Priority</label>
@@ -253,8 +251,7 @@
                             <InputText id="notificationCategory" class="form-control" @bind-Value="_form.Category" placeholder="General, Renewal, Claims..." />
                         </div>
                         <div class="ntf-field">
-                            <label for="notificationStatus">Status</label>
-                            <InputSelect id="notificationStatus" class="form-select" @bind-Value="_form.StatusCode"><option value="Delivered">Delivered</option><option value="Sent">Sent</option><option value="Queued">Queued</option><option value="Failed">Failed</option></InputSelect>
+                            <span>External delivery is managed by the originating workflow.</span>
                         </div>
                         <div class="ntf-field ntf-field-wide">
                             <label for="notificationEntityName">Entity name</label>
@@ -289,7 +286,7 @@
 {
     <div class="ntf-modal-backdrop" role="dialog" aria-modal="true">
         <div class="ntf-modal ntf-confirm">
-            <div class="um-confirm-dialog"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-archive" aria-hidden="true"></i></div><h3>Archive read notifications?</h3><p>This will archive all read notifications in the current tenant notification center.</p><div class="um-modal-footer"><button class="um-btn um-btn-ghost" @onclick="CancelDeleteRead">Cancel</button><button class="um-btn um-btn-danger" @onclick="ExecuteDeleteReadAsync" disabled="@_busy">Archive read</button></div></div>
+            <div class="um-confirm-dialog"><div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-archive" aria-hidden="true"></i></div><h3>Archive read notifications?</h3><p>This will archive all your read notifications, including filtered-out items.</p><div class="um-modal-footer"><button class="um-btn um-btn-ghost" @onclick="CancelDeleteRead">Cancel</button><button class="um-btn um-btn-danger" @onclick="ExecuteDeleteReadAsync" disabled="@_busy">Archive read</button></div></div>
         </div>
     </div>
 }
@@ -337,11 +334,11 @@
     private int ReadCount => _items.Count(n => n.IsRead);
     private int FailureCount => _items.Count(IsFailure);
     private int QueuedCount => _items.Count(IsQueued);
-    private int RetryCandidateCount => _items.Count(n => IsFailure(n) || IsQueued(n));
+    private int RetryCandidateCount => _items.Count(n => n.CanRetry);
     private int ProviderCount => _items.Select(n => n.DeliveryProvider).Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
     private string DeliveryHealthLabel => TotalCount == 0 ? "100%" : PercentLabel(TotalCount - FailureCount, TotalCount);
     private string ActiveScopeLabel => _activeFilter == "all" ? "All notifications" : DisplayCode(_activeFilter);
-    private string GuidanceText => FailureCount > 0 ? $"{FailureCount} delivery issue(s) need review. Use Focus failures, retry provider delivery, or mark resolved when delivered." : UnreadCount > 0 ? $"{UnreadCount} unread notification(s) are ready for review. Clear the inbox with KPI filters or mark all read." : "Notification delivery is healthy. Continue monitoring analytics and provider sync state.";
+    private string GuidanceText => FailureCount > 0 ? $"{FailureCount} delivery issue(s) need review. Retry is available for {RetryCandidateCount}." : UnreadCount > 0 ? $"{UnreadCount} unread notification(s) are ready for review." : "No unread notifications or recorded failures in this view.";
     private string ViewTitle => _view switch { "delivery" => "Delivery operations", "failures" => "Failure repair queue", _ => "Notification inbox" };
     private string ViewSubtitle => _view switch { "delivery" => "Review delivered, sent, and provider-synced notifications.", "failures" => "Repair failed, queued, or retrying notification workflows.", _ => "Read, triage, retry, and archive tenant notifications." };
 
@@ -371,8 +368,8 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchNotificationsAsync(_tenantId, string.IsNullOrWhiteSpace(_searchTerm) ? null : _searchTerm, 1, 250);
-            _items = result?.Items?.ToList() ?? [];
+            var result = await Api.LoadNotificationRegisterAsync(_tenantId, null);
+            _items = result.Items.Where(n => n.RecipientUserId == _userId).ToList();
             _selected = _items.FirstOrDefault(n => n.NotificationId == SelectedId) ?? Filtered.FirstOrDefault();
         }
         catch (Exception ex)
@@ -429,8 +426,6 @@
                 Body = _form.Body,
                 EntityName = _form.EntityName,
                 StatusCode = _form.StatusCode,
-                SentDateUtc = DateTime.UtcNow,
-                ErrorMessage = _form.ErrorMessage,
                 CreatedByUserId = _userId,
                 Priority = _form.Priority,
                 Category = _form.Category
@@ -475,7 +470,7 @@
         _busy = true;
         try
         {
-            await Api.MarkAllNotificationsReadAsync(_tenantId, Guid.Empty);
+            await Api.MarkAllNotificationsReadAsync(_tenantId, _userId);
             ShowToast("All notifications marked read.", "success");
             await LoadAsync();
         }
@@ -489,24 +484,6 @@
         }
     }
 
-    private async Task SetDeliveredAsync(NotificationDto item)
-    {
-        _busy = true;
-        try
-        {
-            await Api.SetNotificationStatusAsync(item.NotificationId, new NotificationStatusRequest("Delivered", "Resolved from notification workbench"));
-            ShowToast("Notification marked delivered.", "success");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"Status update failed: {ex.Message}", "danger");
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
 
     private async Task RetryAsync(NotificationDto item)
     {
@@ -558,7 +535,7 @@
         _busy = true;
         try
         {
-            await Api.DeleteReadNotificationsAsync(_tenantId, Guid.Empty);
+            await Api.DeleteReadNotificationsAsync(_tenantId, _userId);
             ShowToast("Read notifications archived successfully.", "success");
             _confirmDeleteRead = false;
             await LoadAsync();

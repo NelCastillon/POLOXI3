@@ -151,6 +151,8 @@
             <p>Prioritize client self-service intake, assign urgent service work, fulfill portal requests, and keep tenant operations aligned with SLA expectations.</p>
         </div>
         <div class="pr-hero__actions">
+            <a class="pr-btn pr-btn--light" href="/communications/inbox"><i class="bi bi-chat-square-text"></i> Client inbox</a>
+            <a class="pr-btn pr-btn--light" href="/tenant/carriers/portals"><i class="bi bi-buildings"></i> Carrier portals</a>
             <button type="button" class="pr-btn pr-btn--light" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise @(_loading ? "pr-spin" : null)" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="pr-btn pr-btn--primary" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> New Request</button>
             <button type="button" class="pr-btn pr-btn--light" @onclick="AssignOpenToMe"><i class="bi bi-person-check" aria-hidden="true"></i> Claim Open</button>
@@ -286,7 +288,7 @@
         <aside class="pr-side-panel">
             <div class="pr-panel-card">
                 <span class="pr-section-kicker"><i class="bi bi-stars" aria-hidden="true"></i> SLA readiness</span>
-                <div class="pr-score-card"><span>Service posture</span><strong>@ReadinessScore</strong><small>/100</small></div>
+                <div class="pr-score-card"><span>Fulfilled</span><strong>@ReadinessScore%</strong><small>of loaded requests</small></div>
                 <div class="pr-readiness"><span style="width:@ReadinessScore%"></span></div>
                 <div class="pr-importance-list">
                     @foreach (var item in ImportanceSignals)
@@ -345,7 +347,7 @@
     private bool _showForm;
     private bool _showConfirm;
     private bool _cardView;
-    private string _currentAssignee = "Tenant Admin";
+    private string _currentAssignee = string.Empty;
     private string _toastKind = "success";
     private string _toastMessage = string.Empty;
     private string _activeTab = "all";
@@ -378,7 +380,7 @@
     private TabDef[] Tabs => [new("all", "All", "bi-stack"), new("open", "Open", "bi-clock"), new("progress", "In Progress", "bi-hourglass-split"), new("urgent", "Urgent", "bi-exclamation-circle"), new("fulfilled", "Fulfilled", "bi-check-circle")];
     private int UrgentOpenCount => _requests.Count(r => r.Priority == "Urgent" && r.Status != "Fulfilled");
     private double AverageAgeHours => _requests.Count == 0 ? 0 : _requests.Where(r => r.Status != "Fulfilled").DefaultIfEmpty().Average(r => r is null ? 0 : Math.Max(0, (DateTime.UtcNow - r.SubmittedAt).TotalHours));
-    private int ReadinessScore => _requests.Count == 0 ? 100 : Math.Clamp(100 - (UrgentOpenCount * 18) - (_requests.Count(r => r.Status == "Open") * 8) - (_requests.Count(r => IsUnassigned(r) && r.Status != "Fulfilled") * 10), 0, 100);
+    private int ReadinessScore => _requests.Count == 0 ? 0 : 100 * _requests.Count(r => r.Status == "Fulfilled") / _requests.Count;
     private string ActiveViewTitle => _activeTab switch { "open" => "Open intake queue", "progress" => "In-progress service work", "urgent" => "Urgent escalations", "fulfilled" => "Fulfilled requests", _ => "All portal requests" };
     private IEnumerable<Signal> ImportanceSignals => BuildImportanceSignals();
     private RequestForm _form = new();
@@ -410,7 +412,6 @@
     {
         var context = await CurrentUser.RequireAsync();
         _tenantId = context.TenantId;
-        _currentAssignee = "Tenant Admin";
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Portal", "/tenant/portal/users"), new("Requests", ""));
         await LoadAsync();
     }
@@ -421,6 +422,8 @@
         _loadError = null;
         try
         {
+            _currentAssignee = (await Api.LoadCommunicationDirectoryAsync()).Actor;
+            if (string.IsNullOrWhiteSpace(_currentAssignee)) throw new InvalidOperationException("The current staff identity is unavailable.");
             var result = await Api.SearchPortalAdminRequestsAsync(_tenantId, _searchText);
             _requests.Clear();
             _requests.AddRange((result?.Items ?? []).Select(PortalRequest.FromDto));
@@ -452,12 +455,16 @@
 
     private async Task UpdateRequestAsync(PortalRequest request, string status, string? assignedTo = null, string? priority = null)
     {
-        request.Status = status;
-        if (assignedTo is not null) request.AssignedTo = assignedTo;
-        if (priority is not null) request.Priority = priority;
-        var dto = request.ToDto();
+        var updated = PortalRequest.FromDto(request.ToDto());
+        updated.Status = status;
+        if (assignedTo is not null) updated.AssignedTo = assignedTo;
+        if (priority is not null) updated.Priority = priority;
+        var dto = updated.ToDto();
         var json = JsonSerializer.Serialize(dto, JsonOptions);
-        await Api.UpdatePortalAdminRecordAsync(request.Id, new UpsertPortalAdminRecordRequest(_tenantId, "SelfServiceRequest", Slug($"{request.RequestType}-{request.AccountName}-{request.ClientName}"), request.Name, request.Status, json));
+        await Api.UpdatePortalAdminRecordAsync(request.Id, new UpsertPortalAdminRecordRequest(_tenantId, "SelfServiceRequest", Slug($"{request.RequestType}-{request.AccountName}-{request.ClientName}"), request.Name, status, json));
+        request.Status = updated.Status;
+        request.AssignedTo = updated.AssignedTo;
+        request.Priority = updated.Priority;
     }
 
     private void OpenCreate()
@@ -577,11 +584,11 @@
         _busy = true;
         try
         {
-            foreach (var request in _requests.Where(r => r.Status == "Open"))
+              foreach (var request in PagedRequests.Where(r => r.Status == "Open" && IsUnassigned(r)).ToList())
             {
                 await UpdateRequestAsync(request, "In Progress", _currentAssignee);
             }
-            ShowToast("Open portal requests claimed in draft and saved.");
+            ShowToast("Processed unassigned open requests on this page.");
             await LoadAsync();
         }
         catch (Exception ex)
@@ -599,7 +606,7 @@
         _busy = true;
         try
         {
-            foreach (var request in _requests.Where(r => r.Priority == "Urgent" && r.Status != "Fulfilled"))
+            foreach (var request in PagedRequests.Where(r => r.Priority == "Urgent" && r.Status != "Fulfilled").ToList())
             {
                 await UpdateRequestAsync(request, request.Status == "Open" ? "In Progress" : request.Status, string.IsNullOrWhiteSpace(request.AssignedTo) || request.AssignedTo == "-" ? _currentAssignee : request.AssignedTo, "Urgent");
             }

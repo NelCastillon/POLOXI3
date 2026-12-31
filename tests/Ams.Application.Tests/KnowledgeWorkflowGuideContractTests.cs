@@ -76,5 +76,11 @@ public sealed class KnowledgeWorkflowGuideContractTests
         Assert.Contains("Nav.NavigateTo(step.NavigationRoute)", page, StringComparison.Ordinal);
         Assert.DoesNotContain("if (route.Contains('{'))", page, StringComparison.Ordinal);
         Assert.Contains("/knowledge-base", navigation, StringComparison.Ordinal);
+        foreach (var route in new[] { "/knowledge-base/start", "/knowledge-base/access", "/knowledge-base/workflows/communications" })
+        {
+            Assert.Contains($"@page \"{route}\"", page, StringComparison.Ordinal);
+            Assert.Contains($"\"{route}\"", navigation, StringComparison.Ordinal);
+        }
+        Assert.Contains("pageNumber: page", page, StringComparison.Ordinal);
     }
 }

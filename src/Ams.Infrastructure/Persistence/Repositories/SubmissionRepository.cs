@@ -4780,6 +4780,7 @@ WHERE  SubmissionId = (SELECT SubmissionId FROM Submissions.SubmissionMarket WHE
     {
         const string sql = """
 SELECT q.QuoteId, q.SubmissionId, q.SubmissionMarketId, q.CarrierId, carrier.CarrierName,
+       linkedRequest.QuoteRequestId, q.ResponseSourceCode,
        q.QuoteNumber, q.Status, q.AnnualPremium, q.Deductible, q.[Limit], q.CoverageNotes,
        q.QuoteReceivedDateUtc, q.QuotedDateUtc, q.ExpiresDateUtc,
        submission.SubmissionNumber, account.AccountName, submission.LineOfBusiness,
@@ -4798,6 +4799,10 @@ LEFT JOIN Core.Carrier carrier
   ON carrier.CarrierId = q.CarrierId
  AND carrier.TenantId = @TenantId
  AND carrier.IsDeleted = 0
+LEFT JOIN Submissions.QuoteRequest linkedRequest ON linkedRequest.QuoteRequestId=q.QuoteRequestId
+ AND linkedRequest.TenantId=submission.TenantId AND linkedRequest.SubmissionId=submission.SubmissionId
+ AND linkedRequest.SubmissionMarketId=q.SubmissionMarketId AND linkedRequest.CarrierId=q.CarrierId AND linkedRequest.IsDeleted=0
+ AND EXISTS (SELECT 1 FROM Submissions.SubmissionMarket m WHERE m.SubmissionMarketId=q.SubmissionMarketId AND m.TenantId=@TenantId AND m.SubmissionId=q.SubmissionId AND m.CarrierId=q.CarrierId AND m.IsDeleted=0)
 LEFT JOIN IAM.[User] assignedUser ON assignedUser.UserId = submission.AssignedToUserId AND assignedUser.TenantId = submission.TenantId AND assignedUser.IsDeleted = 0
 WHERE q.IsDeleted = 0
 ORDER BY submission.CreatedDateUtc DESC, q.QuotedDateUtc DESC, q.QuoteId;
@@ -5220,7 +5225,9 @@ DECLARE @QuoteId UNIQUEIDENTIFIER = COALESCE(@QuoteIdIn, NEWID());
 DECLARE @ExistingQuoteId UNIQUEIDENTIFIER;
 DECLARE @QuoteRequestId UNIQUEIDENTIFIER;
 DECLARE @NormalizedStatus NVARCHAR(50) = REPLACE(COALESCE(NULLIF(@Status, N''), N'Received'), N' ', N'');
-DECLARE @CreatesQuote BIT = CASE WHEN @NormalizedStatus IN (N'Declined', N'Rejected', N'MoreInformationRequired', N'Referred', N'Failed', N'Expired', N'Withdrawn', N'NoResponse', N'Cancelled') THEN 0 ELSE 1 END;
+IF @NormalizedStatus IN ('Selected','Bound') THROW 52018, 'Use quote selection and confirmed binding for this status.', 1;
+IF @QuoteIdIn IS NOT NULL AND (@CreatesQuote=0 OR EXISTS(SELECT 1 FROM Submissions.Quote WHERE QuoteId=@QuoteIdIn AND SubmissionId=@SubmissionId AND (IsSelected=1 OR Status IN ('Bound','Selected'))))
+    THROW 52018, 'Review the existing offer or request a revision instead.', 1;
 DECLARE @MappedQuoteRequestStatus NVARCHAR(50) = CASE
     WHEN @NormalizedStatus IN (N'Declined', N'Rejected') THEN N'Declined'
     WHEN @NormalizedStatus = N'MoreInformationRequired' THEN N'MoreInformationRequired'
@@ -5233,35 +5240,34 @@ DECLARE @MappedQuoteRequestStatus NVARCHAR(50) = CASE
 END;
 
 SELECT @CarrierId = CarrierId
-FROM Submissions.SubmissionMarket
+FROM Submissions.SubmissionMarket WITH (UPDLOCK,HOLDLOCK)
 WHERE SubmissionMarketId = @SubmissionMarketId
   AND SubmissionId = @SubmissionId
+  AND TenantId = @TenantId
+  AND EXISTS (SELECT 1 FROM Submissions.Submission WHERE TenantId=@TenantId AND SubmissionId=@SubmissionId AND IsDeleted=0)
   AND IsDeleted = 0;
 
 IF @CarrierId IS NULL THROW 52017, 'Submission market was not found for quote response.', 1;
+IF @CreatesQuote=1 AND (@AnnualPremium<=0 OR @NormalizedStatus IN (N'Acknowledged',N'Submitted',N'PendingDispatch',N'CarrierProcessing',N'Processing'))
+    THROW 52018, 'A returned offer with pricing is required to record a quote.', 1;
 
 SELECT TOP 1 @QuoteRequestId = qr.QuoteRequestId
-FROM Submissions.QuoteRequest qr
+FROM Submissions.QuoteRequest qr WITH (UPDLOCK,HOLDLOCK)
 WHERE qr.SubmissionMarketId = @SubmissionMarketId
   AND qr.SubmissionId = @SubmissionId
   AND qr.TenantId = @TenantId
+  AND qr.CarrierId = @CarrierId
   AND qr.IsDeleted = 0
 ORDER BY qr.RequestVersion DESC, qr.RequestedDateUtc DESC;
 
-IF @QuoteRequestId IS NULL
-BEGIN
-    SET @QuoteRequestId = NEWID();
+IF @QuoteRequestId IS NULL THROW 52018, 'Request a quote from this market before recording a response.', 1;
+IF @ExpectedQuoteRequestId IS NULL OR @ExpectedQuoteRequestId<>@QuoteRequestId
+    THROW 52018, 'Refresh and select the current quote request before recording its response.', 1;
+IF @QuoteIdIn IS NULL AND (EXISTS(SELECT 1 FROM Submissions.Quote WHERE SubmissionId=@SubmissionId AND QuoteRequestId=@QuoteRequestId AND IsDeleted=0)
+    OR NOT EXISTS (SELECT 1 FROM Submissions.QuoteRequest WHERE QuoteRequestId=@QuoteRequestId AND StatusCode IN ('Open','PendingDispatch','Submitted','Acknowledged','UnderReview','MoreInformationRequired','Referred')))
+    THROW 52018, 'This request is not open for a new response. Review the existing quote or request a revision.', 1;
 
-    INSERT INTO Submissions.QuoteRequest
-        (QuoteRequestId, TenantId, SubmissionId, SubmissionMarketId, CarrierId, QuoteRequestActionCode, QuoteRequestMethodCode, QuoteRequestScopeCode,
-         RequestVersion, StatusCode, RequestedDateUtc, RequestedByUserId, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES
-        (@QuoteRequestId, @TenantId, @SubmissionId, @SubmissionMarketId, @CarrierId, N'InitialRequest', COALESCE(NULLIF((SELECT TOP 1 SubmissionMethodCode FROM Submissions.SubmissionMarket WHERE SubmissionMarketId = @SubmissionMarketId AND IsDeleted = 0), N''), N'ManualUnderwriter'), N'Package',
-         COALESCE((SELECT MAX(RequestVersion) FROM Submissions.QuoteRequest WHERE SubmissionMarketId = @SubmissionMarketId AND IsDeleted = 0), 0) + 1,
-         N'Submitted', SYSUTCDATETIME(), @ReceivedByUserId, SYSUTCDATETIME(), @ReceivedByUserId, 0);
-END;
-
-IF @QuoteIdIn IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Submissions.Quote WHERE QuoteId = @QuoteIdIn AND SubmissionId = @SubmissionId AND SubmissionMarketId = @SubmissionMarketId AND IsDeleted = 0)
+IF @QuoteIdIn IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Submissions.Quote WHERE QuoteId = @QuoteIdIn AND SubmissionId = @SubmissionId AND SubmissionMarketId = @SubmissionMarketId AND CarrierId=@CarrierId AND QuoteRequestId=@QuoteRequestId AND IsDeleted = 0)
     THROW 52018, 'Quote response does not belong to the selected market request.', 1;
 
 IF @CreatesQuote = 0
@@ -5282,6 +5288,8 @@ BEGIN
         ModifiedDateUtc = SYSUTCDATETIME(),
         ModifiedByUserId = @ReceivedByUserId
     WHERE SubmissionMarketId = @SubmissionMarketId
+      AND TenantId=@TenantId AND SubmissionId=@SubmissionId AND CarrierId=@CarrierId
+      AND RequestVersion=(SELECT RequestVersion FROM Submissions.QuoteRequest WHERE QuoteRequestId=@QuoteRequestId)
       AND IsDeleted = 0
       AND StatusCode IN (N'PendingDispatch', N'Submitted', N'Acknowledged', N'UnderReview', N'MoreInformationRequired');
 
@@ -5367,7 +5375,7 @@ BEGIN
          CASE WHEN @Status = N'Approved for Presentation' THEN SYSUTCDATETIME() ELSE NULL END,
          CASE WHEN @Status = N'Approved for Presentation' THEN NULLIF(@CoverageNotes, N'') ELSE NULL END,
          SYSUTCDATETIME(), @ExpiresDateUtc,
-         (SELECT COALESCE(SubmittedDateUtc, AddedDateUtc) FROM Submissions.SubmissionMarket WHERE SubmissionMarketId = @SubmissionMarketId),
+         (SELECT RequestedDateUtc FROM Submissions.QuoteRequest WHERE QuoteRequestId=@QuoteRequestId AND TenantId=@TenantId),
          SYSUTCDATETIME(), 1, COALESCE(NULLIF(@ResponseSourceCode, N''), N'ManualEntry'), @CarrierReferenceNumber, @ReceivedByUserId,
          SYSUTCDATETIME(), SYSUTCDATETIME(), @ReceivedByUserId, 0);
 END
@@ -5443,6 +5451,8 @@ SET StatusCode = @MappedQuoteRequestStatus,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ReceivedByUserId
 WHERE SubmissionMarketId = @SubmissionMarketId
+  AND TenantId=@TenantId AND SubmissionId=@SubmissionId AND CarrierId=@CarrierId
+  AND RequestVersion=(SELECT RequestVersion FROM Submissions.QuoteRequest WHERE QuoteRequestId=@QuoteRequestId)
   AND StatusCode IN (N'Open', N'PendingDispatch', N'Submitted', N'Acknowledged', N'UnderReview', N'MoreInformationRequired', N'Referred')
   AND IsDeleted = 0;
 
@@ -5463,12 +5473,15 @@ INSERT INTO Submissions.SubmissionActionLog (ActionLogId, SubmissionId, TenantId
 VALUES (NEWID(), @SubmissionId, @TenantId, N'QuoteResponseRecorded', CONCAT(N'Carrier quote response recorded as ', @Status, N'.'), SYSUTCDATETIME(), @ReceivedByUserId, N'Quote', @QuoteId, N'User', 0);
 
 SELECT @QuoteId;";
+        var createsQuote = !RecordSubmissionQuoteResponseRequest.IsNonOffer(request.Status);
         var resultId = await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, new
         {
             SubmissionId = submissionId,
             request.TenantId,
             request.SubmissionMarketId,
+            CreatesQuote = createsQuote,
             QuoteIdIn = request.QuoteId,
+            request.ExpectedQuoteRequestId,
             request.Status,
             request.AnnualPremium,
             request.EffectiveDate,
@@ -5492,8 +5505,6 @@ SELECT @QuoteId;";
             request.CarrierReferenceNumber,
             request.ReceivedByUserId
         }, transaction, cancellationToken: cancellationToken));
-        var normalizedStatus = (request.Status ?? string.Empty).Replace(" ", string.Empty, StringComparison.OrdinalIgnoreCase);
-        var createsQuote = normalizedStatus is not ("Declined" or "Rejected" or "MoreInformationRequired" or "Referred" or "Failed" or "Expired" or "Withdrawn" or "NoResponse" or "Cancelled");
         if (createsQuote)
             await SynchronizeQuoteLinesAsync(cn, transaction, resultId, submissionId, request.TenantId, request.Lines, request.ReceivedByUserId, cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(RecalculateSubmissionStatusSql, new { SubmissionId = submissionId, request.TenantId }, transaction, cancellationToken: cancellationToken));
@@ -6347,7 +6358,9 @@ SELECT TOP (250)
        d.ErrorCode,
        d.ErrorMessage,
        d.CreatedDateUtc,
-       CAST(CASE WHEN d.StatusCode IN (N'Configuration Required', N'Failed') THEN 1 ELSE 0 END AS bit) AS CanRetry,
+       CAST(CASE WHEN d.StatusCode IN (N'Configuration Required', N'Failed') AND d.AttemptCount<d.MaxAttempts
+         AND d.ExternalDeliveryId IS NULL AND d.CompletedDateUtc IS NULL
+         AND COALESCE(d.ErrorCode,N'') NOT IN (N'WORKER_CLAIM_EXPIRED',N'PROVIDER_RESULT_UNKNOWN') THEN 1 ELSE 0 END AS bit) AS CanRetry,
        p.Title AS ProposalTitle,
        s.SubmissionNumber,
        s.Status AS SubmissionStatus,
@@ -6402,7 +6415,7 @@ DECLARE @ProviderName NVARCHAR(150);
 DECLARE @IsConfigured BIT;
 
 SELECT @ProviderName = provider.DisplayName, @IsConfigured = provider.IsConfigured
-FROM Submissions.ProposalDeliveryDispatch dispatch
+FROM Submissions.ProposalDeliveryDispatch dispatch WITH (UPDLOCK,HOLDLOCK)
 INNER JOIN Submissions.ProposalDeliveryProvider provider
   ON provider.ProposalDeliveryProviderId = dispatch.ProposalDeliveryProviderId
  AND provider.TenantId = dispatch.TenantId
@@ -6411,6 +6424,9 @@ INNER JOIN Submissions.ProposalDeliveryProvider provider
 WHERE dispatch.ProposalDeliveryDispatchId = @DispatchId
   AND dispatch.TenantId = @TenantId
   AND dispatch.StatusCode IN (N'Configuration Required', N'Failed')
+  AND dispatch.AttemptCount<dispatch.MaxAttempts AND dispatch.CompletedDateUtc IS NULL AND dispatch.ExternalDeliveryId IS NULL
+  AND COALESCE(dispatch.ErrorCode,N'') NOT IN (N'WORKER_CLAIM_EXPIRED',N'PROVIDER_RESULT_UNKNOWN')
+  AND EXISTS (SELECT 1 FROM Submissions.Proposal p WITH (UPDLOCK,HOLDLOCK) WHERE p.TenantId=@TenantId AND p.ProposalId=dispatch.ProposalId AND p.LastDeliveryDispatchId=@DispatchId AND p.IsDeleted=0)
   AND dispatch.IsDeleted = 0;
 
 IF @ProviderName IS NULL THROW 52044, 'Proposal delivery is not eligible for retry.', 1;
@@ -6452,7 +6468,10 @@ SELECT d.ProposalDeliveryDispatchId, d.TenantId, d.SubmissionId, d.ProposalId, d
 FROM Submissions.ProposalDeliveryDispatch d
 WHERE d.ProposalDeliveryDispatchId = @DispatchId AND d.TenantId = @TenantId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleAsync<ProposalDeliveryDispatchDto>(new CommandDefinition(sql, new { DispatchId = dispatchId, request.TenantId, request.RequestedByUserId }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction();
+        var result = await cn.QuerySingleAsync<ProposalDeliveryDispatchDto>(new CommandDefinition(sql, new { DispatchId = dispatchId, request.TenantId, request.RequestedByUserId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
+        return result;
     }
 
     public async Task<ProposalDeliveryDispatchDto> UpdateProposalDeliveryRecipientAsync(Guid dispatchId, UpdateProposalDeliveryRecipientRequest request, CancellationToken cancellationToken = default)
@@ -6472,7 +6491,8 @@ LEFT JOIN Submissions.ProposalDeliveryProvider provider
 WHERE dispatch.ProposalDeliveryDispatchId = @DispatchId
   AND dispatch.TenantId = @TenantId
   AND dispatch.IsDeleted = 0
-  AND dispatch.StatusCode IN (N'Queued', N'Configuration Required', N'Failed');
+  AND dispatch.StatusCode IN (N'Queued', N'Configuration Required', N'Failed')
+  AND dispatch.AttemptCount=0 AND dispatch.ExternalDeliveryId IS NULL;
 
 IF @ProposalId IS NULL THROW 52231, 'Only queued, configuration-required, or failed proposal deliveries can have recipient edited.', 1;
 
@@ -6480,7 +6500,8 @@ UPDATE Submissions.ProposalDeliveryDispatch
 SET Recipient = @Recipient,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0;
+WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0 AND AttemptCount=0 AND StatusCode IN (N'Queued',N'Configuration Required',N'Failed');
+IF @@ROWCOUNT=0 THROW 52231, 'Delivery already started. Refresh the monitor.', 1;
 
 UPDATE proposal
 SET Recipient = @Recipient,
@@ -6540,7 +6561,7 @@ SELECT @ProposalId = dispatch.ProposalId,
        @MaxAttempts = COALESCE(provider.MaxAttempts, dispatch.MaxAttempts, 5),
        @IsConfigured = COALESCE(provider.IsConfigured, 0),
        @OriginalStatus = dispatch.StatusCode
-FROM Submissions.ProposalDeliveryDispatch dispatch
+FROM Submissions.ProposalDeliveryDispatch dispatch WITH (UPDLOCK,HOLDLOCK)
 LEFT JOIN Submissions.ProposalDeliveryProvider provider
   ON provider.ProposalDeliveryProviderId = dispatch.ProposalDeliveryProviderId
  AND provider.TenantId = dispatch.TenantId
@@ -6551,6 +6572,11 @@ WHERE dispatch.ProposalDeliveryDispatchId = @DispatchId
   AND dispatch.IsDeleted = 0;
 
 IF @ProposalId IS NULL THROW 52232, 'Proposal delivery was not found for resend.', 1;
+IF @OriginalStatus IN (N'Queued',N'Processing',N'Configuration Required',N'Sent') OR NOT EXISTS
+    (SELECT 1 FROM Submissions.Proposal WITH (UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND ProposalId=@ProposalId AND LastDeliveryDispatchId=@DispatchId AND IsDeleted=0)
+    THROW 52233, 'Only the latest inactive delivery may be resent.', 1;
+IF EXISTS (SELECT 1 FROM Submissions.ProposalDeliveryDispatch WHERE TenantId=@TenantId AND ProposalDeliveryDispatchId=@DispatchId AND ErrorCode IN (N'WORKER_CLAIM_EXPIRED',N'PROVIDER_RESULT_UNKNOWN'))
+    THROW 52233, 'Verify the uncertain delivery result before sending again.', 1;
 
 IF EXISTS
 (
@@ -6616,7 +6642,10 @@ SELECT d.ProposalDeliveryDispatchId, d.TenantId, d.SubmissionId, d.ProposalId, d
 FROM Submissions.ProposalDeliveryDispatch d
 WHERE d.ProposalDeliveryDispatchId = @NewDispatchId AND d.TenantId = @TenantId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleAsync<ProposalDeliveryDispatchDto>(new CommandDefinition(sql, new { DispatchId = dispatchId, request.TenantId, RequestedRecipient = request.Recipient, request.Reason, request.RequestedByUserId }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction();
+        var result = await cn.QuerySingleAsync<ProposalDeliveryDispatchDto>(new CommandDefinition(sql, new { DispatchId = dispatchId, request.TenantId, RequestedRecipient = request.Recipient, request.Reason, request.RequestedByUserId }, tx, cancellationToken: cancellationToken));
+        tx.Commit();
+        return result;
     }
 
     public async Task DeleteProposalDeliveryAsync(Guid dispatchId, DeleteProposalDeliveryRequest request, CancellationToken cancellationToken = default)
@@ -6647,7 +6676,9 @@ SET IsDeleted = 1,
     ErrorMessage = CASE WHEN StatusCode IN (N'Queued', N'Processing', N'Configuration Required', N'Failed') THEN @Reason ELSE ErrorMessage END,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @DeletedByUserId
-WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0;
+WHERE ProposalDeliveryDispatchId = @DispatchId AND TenantId = @TenantId AND IsDeleted = 0 AND StatusCode<>N'Processing'
+ AND COALESCE(ErrorCode,N'') NOT IN (N'WORKER_CLAIM_EXPIRED',N'PROVIDER_RESULT_UNKNOWN');
+IF @@ROWCOUNT=0 THROW 52234, 'Delivery in progress or pending provider reconciliation.', 1;
 
 IF @IsLast = 1
 BEGIN

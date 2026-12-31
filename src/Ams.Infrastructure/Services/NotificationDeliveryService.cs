@@ -17,6 +17,15 @@ public sealed class NotificationDeliveryService(
 {
     public async Task<Guid> QueueEmailAsync(QueueEmailNotificationRequest request, CancellationToken cancellationToken = default)
     {
+        using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        using var transaction = connection.BeginTransaction();
+        var id = await QueueInTransactionAsync(connection, transaction, request, cancellationToken);
+        transaction.Commit();
+        return id;
+    }
+
+    public static async Task<Guid> QueueInTransactionAsync(System.Data.IDbConnection connection, System.Data.IDbTransaction transaction, QueueEmailNotificationRequest request, CancellationToken cancellationToken)
+    {
         Validate(request);
         const string sql = """
 DECLARE @NotificationId UNIQUEIDENTIFIER;
@@ -32,8 +41,6 @@ BEGIN
 END;
 SELECT @NotificationId;
 """;
-        using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        using var transaction = connection.BeginTransaction();
         var notificationId = await connection.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, request, transaction, cancellationToken: cancellationToken));
         foreach (var attachment in request.Attachments)
         {
@@ -44,7 +51,6 @@ VALUES(NEWID(),@TenantId,@NotificationId,@DocumentId,@StorageReference,@FileName
 """;
             await connection.ExecuteAsync(new CommandDefinition(attachmentSql, new { request.TenantId, NotificationId = notificationId, attachment.DocumentId, attachment.StorageReference, attachment.FileName, attachment.ContentType, request.CreatedByUserId }, transaction, cancellationToken: cancellationToken));
         }
-        transaction.Commit();
         return notificationId;
     }
 
@@ -65,12 +71,15 @@ VALUES(NEWID(),@TenantId,@NotificationId,@DocumentId,@StorageReference,@FileName
         if (state is not ("Queued" or "Failed" or "Processing")) return new(notificationId, state ?? "NotFound", null, null, false);
         const string claimSql = """
 UPDATE Core.Notification WITH(ROWLOCK) SET StatusCode=N'Processing',DeliveryStatus=N'Processing',AttemptCount=AttemptCount+1,LastAttemptDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME()
-WHERE TenantId=@TenantId AND NotificationId=@NotificationId AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed',N'Processing') AND AttemptCount<MaxAttempts;
-SELECT notification.NotificationId,notification.TenantId,notification.RecipientAddress,notification.ReplyToAddress,notification.Subject,notification.Body,notification.IsBodyHtml,notification.AttemptCount,notification.MaxAttempts,
+WHERE TenantId=@TenantId AND NotificationId=@NotificationId AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed',N'Processing') AND AttemptCount<MaxAttempts
+ AND DeliveryStatus<>N'Provider review' AND SentDateUtc IS NULL AND DeliveredDateUtc IS NULL
+ AND (StatusCode<>N'Failed' OR NextAttemptDateUtc IS NOT NULL) AND COALESCE(NextAttemptDateUtc,CreatedDateUtc)<=SYSUTCDATETIME();
+DECLARE @claimed int=@@ROWCOUNT;
+SELECT notification.NotificationId,notification.TenantId,notification.EntityName,notification.EntityId,notification.RecipientAddress,notification.ReplyToAddress,notification.Subject,notification.Body,notification.IsBodyHtml,notification.AttemptCount,notification.MaxAttempts,
        provider.ProviderCode,provider.EndpointReference,provider.SenderAddress,provider.SenderDisplayName,provider.CredentialReference,provider.ConfigurationJson,provider.RetryDelaySeconds
 FROM Core.Notification notification
 OUTER APPLY(SELECT TOP(1) candidate.* FROM Core.NotificationDeliveryProvider candidate WHERE candidate.ChannelCode=N'Email' AND candidate.IsActive=1 AND candidate.IsDeleted=0 AND (candidate.TenantId=notification.TenantId OR candidate.TenantId IS NULL) ORDER BY CASE WHEN candidate.TenantId=notification.TenantId THEN 0 ELSE 1 END,candidate.ProviderCode) provider
-WHERE notification.TenantId=@TenantId AND notification.NotificationId=@NotificationId AND notification.IsDeleted=0;
+WHERE @claimed=1 AND notification.TenantId=@TenantId AND notification.NotificationId=@NotificationId AND notification.IsDeleted=0;
 SELECT attachment.DocumentId,attachment.StorageReference,attachment.FileName,attachment.ContentType,document.StoragePath
 FROM Core.NotificationAttachment attachment LEFT JOIN DMS.Document document ON document.TenantId=attachment.TenantId AND document.DocumentId=attachment.DocumentId AND document.IsDeleted=0
 WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationId AND attachment.IsDeleted=0;
@@ -78,7 +87,11 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
         using var multi = await connection.QueryMultipleAsync(new CommandDefinition(claimSql, new { TenantId = tenantId, NotificationId = notificationId }, cancellationToken: cancellationToken));
         var item = await multi.ReadSingleOrDefaultAsync<DeliveryRow>();
         var attachments = (await multi.ReadAsync<AttachmentRow>()).AsList();
-        if (item is null) return new(notificationId, "NotFound", null, "Notification was not found.", false);
+        if (item is null)
+        {
+            var delivery = await connection.ExecuteScalarAsync<string>(new CommandDefinition("SELECT DeliveryStatus FROM Core.Notification WHERE TenantId=@tenantId AND NotificationId=@notificationId AND IsDeleted=0", new { tenantId, notificationId }, cancellationToken: cancellationToken));
+            return new(notificationId, delivery ?? "NotFound", null, "Delivery is not eligible for another attempt.", false);
+        }
         if (await CheckCampaignAsync(connection, tenantId, notificationId, cancellationToken) is { } blocked) return blocked;
         if (string.IsNullOrWhiteSpace(item.RecipientAddress))
             return await FailAsync(connection, item, "Notification recipient address is missing.", cancellationToken, retry: false);
@@ -86,6 +99,7 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
             return await FailAsync(connection, item, "SMTP provider configuration is incomplete.", cancellationToken);
 
         var acceptedBySmtp = false;
+        var submissionStarted = false;
         try
         {
             var endpoint = new Uri(item.EndpointReference);
@@ -109,9 +123,23 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
                 using var client = new SmtpClient(endpoint.Host, endpoint.Port > 0 ? endpoint.Port : 25) { EnableSsl = configuration.EnableSsl, DeliveryMethod = SmtpDeliveryMethod.Network };
                 if (!string.IsNullOrWhiteSpace(configuration.Username)) client.Credentials = new NetworkCredential(configuration.Username, ResolveSecret(item.CredentialReference));
                 if (await CheckCampaignAsync(connection, tenantId, notificationId, cancellationToken) is { } blockedAtSend) return blockedAtSend;
+                if (item.EntityName is "AppointmentReminder" or "ConversationEmail" &&
+                    !await EligibleAsync(connection, tenantId, item.EntityName, item.EntityId, item.RecipientAddress, item.Subject, item.Body, notificationId, cancellationToken))
+                    return await FailAsync(connection, item, "Source, contact, consent or schedule changed. Delivery blocked.", cancellationToken, retry: false);
+                // SMTP has no idempotency key. A crash after this fence requires provider reconciliation.
+                var fenced = await connection.ExecuteAsync(new CommandDefinition("UPDATE Core.Notification SET DeliveryStatus=N'Provider review',NextAttemptDateUtc=NULL WHERE TenantId=@tenantId AND NotificationId=@notificationId AND StatusCode=N'Processing' AND DeliveryStatus=N'Processing' AND IsDeleted=0", new { tenantId, notificationId }, cancellationToken: cancellationToken));
+                if (fenced != 1) return new(notificationId, "Provider review", null, "Delivery claim changed.", false);
+                submissionStarted = true;
                 await client.SendMailAsync(message, cancellationToken);
                 acceptedBySmtp = true;
-                await connection.ExecuteAsync(new CommandDefinition("UPDATE Core.Notification SET StatusCode=N'Sent',DeliveryStatus=N'Sent',SentDateUtc=SYSUTCDATETIME(),DeliveredDateUtc=SYSUTCDATETIME(),NextAttemptDateUtc=NULL,LeaseOwner=NULL,LeaseExpiresDateUtc=NULL,ErrorMessage=NULL,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND NotificationId=@NotificationId;", new { TenantId = tenantId, NotificationId = notificationId }, cancellationToken: CancellationToken.None));
+                await connection.ExecuteAsync(new CommandDefinition("""
+                    UPDATE Core.Notification SET StatusCode=N'Sent',DeliveryStatus=N'Sent',SentDateUtc=SYSUTCDATETIME(),NextAttemptDateUtc=NULL,LeaseOwner=NULL,LeaseExpiresDateUtc=NULL,ErrorMessage=NULL,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND NotificationId=@NotificationId;
+                    UPDATE a SET ReminderStatus=N'Sent',LastReminderSentUtc=n.SentDateUtc FROM Comms.Appointment a JOIN Core.Notification n ON n.EntityId=a.AppointmentId AND n.TenantId=a.TenantId
+                    WHERE n.TenantId=@TenantId AND n.NotificationId=@NotificationId AND n.EntityName=N'AppointmentReminder' AND a.ReminderStatus=N'Queued'
+                      AND n.ExternalCorrelationId=CONCAT(N'appointment:',a.AppointmentId,N':',CONVERT(char(10),a.ScheduledDate,23),N':',CONVERT(char(5),a.ScheduledTime,108));
+                    UPDATE m SET DeliveryStatus=N'Sent',ProviderName=n.DeliveryProvider FROM Comms.ThreadMessage m JOIN Comms.MessageThread t ON t.ThreadId=m.ThreadId
+                    JOIN Core.Notification n ON n.EntityId=m.MessageId AND n.TenantId=t.TenantId WHERE n.TenantId=@TenantId AND n.NotificationId=@NotificationId AND n.EntityName=N'ConversationEmail';
+                    """, new { TenantId = tenantId, NotificationId = notificationId }, cancellationToken: CancellationToken.None));
             }
             finally
             {
@@ -130,6 +158,12 @@ INSERT Core.NotificationAuditLog(TenantId,NotificationId,ActionName,Details,Crea
             logger.LogError(ex, "SMTP accepted notification {NotificationId}, but delivery bookkeeping did not finish. Check the persisted notification before retrying.", notificationId);
             return new(notificationId, "Sent", $"smtp:{notificationId}", null, false);
         }
+        catch (Exception ex) when (submissionStarted)
+        {
+            logger.LogWarning(ex, "SMTP outcome unknown for {NotificationId}; automatic replay blocked.", notificationId);
+            await connection.ExecuteAsync(new CommandDefinition("UPDATE Core.Notification SET StatusCode=N'Failed',ErrorMessage=N'Verify provider acceptance before further delivery.',LeaseOwner=NULL,LeaseExpiresDateUtc=NULL WHERE TenantId=@tenantId AND NotificationId=@notificationId AND DeliveryStatus=N'Provider review'", new { tenantId, notificationId }, cancellationToken: CancellationToken.None));
+            return new(notificationId, "Provider review", null, "SMTP outcome requires review.", false);
+        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
@@ -146,6 +180,7 @@ INSERT Core.NotificationAuditLog(TenantId,NotificationId,ActionName,Details,Crea
     SELECT TOP(@BatchSize) * FROM Core.Notification WITH(UPDLOCK,READPAST,ROWLOCK)
     WHERE ChannelCode=N'Email' AND DeliveryProvider=N'PLATFORM_SMTP' AND NULLIF(LTRIM(RTRIM(RecipientAddress)),N'') IS NOT NULL
       AND ExternalCorrelationId IS NOT NULL AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed',N'Processing') AND AttemptCount<MaxAttempts
+      AND DeliveryStatus<>N'Provider review' AND SentDateUtc IS NULL AND DeliveredDateUtc IS NULL
       AND (StatusCode<>N'Failed' OR NextAttemptDateUtc IS NOT NULL)
       AND COALESCE(NextAttemptDateUtc,CreatedDateUtc)<=SYSUTCDATETIME()
       AND (LeaseExpiresDateUtc IS NULL OR LeaseExpiresDateUtc<SYSUTCDATETIME())
@@ -202,6 +237,22 @@ COMMIT;
         message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(body, System.Text.Encoding.UTF8, "text/html"));
     }
 
+    public const string FutureSchedule = """
+        (e.EntityName<>N'AppointmentReminder' OR EXISTS (
+          SELECT 1 FROM Comms.Appointment ap JOIN Core.Tenant t ON t.TenantId=ap.TenantId
+          LEFT JOIN Master.TimeZone tz ON tz.TimeZoneId=t.DefaultTimeZoneId AND tz.IsActive=1
+          JOIN sys.time_zone_info z ON z.name=COALESCE(NULLIF(TRIM(t.TimeZoneId),''),tz.TimeZoneName)
+          WHERE ap.AppointmentId=e.EntityId AND ap.TenantId=e.TenantId AND
+          DATEADD(minute,DATEDIFF(minute,CAST('00:00' AS time),CAST(ap.ScheduledTime AS time)),CONVERT(datetime2,CONVERT(date,ap.ScheduledDate))) AT TIME ZONE z.name > SYSDATETIMEOFFSET()))
+        """;
+
+    private static Task<bool> EligibleAsync(System.Data.IDbConnection connection, Guid tenantId, string entityName, Guid? entityId, string recipient, string subject, string body, Guid notificationId, CancellationToken ct)
+        => connection.ExecuteScalarAsync<bool>(new CommandDefinition("""
+            SELECT CAST(1 AS bit) FROM Comms.EligibleEmail e JOIN Core.Notification n ON n.TenantId=e.TenantId AND n.ExternalCorrelationId=e.Correlation
+            WHERE e.TenantId=@tenantId AND e.EntityName=@entityName AND e.EntityId=@entityId AND e.RecipientAddress=@recipient AND e.Subject=@subject AND e.Body=@body
+              AND n.NotificationId=@notificationId AND n.IsDeleted=0 AND
+            """ + " " + FutureSchedule, new { tenantId, entityName, entityId, recipient, subject, body, notificationId }, cancellationToken: ct));
+
     private static async Task<NotificationDeliveryResult?> CheckCampaignAsync(System.Data.IDbConnection connection, Guid tenantId, Guid notificationId, CancellationToken ct)
     {
         var isCampaign = await connection.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT CAST(CASE WHEN EntityName=N'Campaign' THEN 1 ELSE 0 END AS BIT) FROM Core.Notification WHERE TenantId=@tenantId AND NotificationId=@notificationId", new { tenantId, notificationId }, cancellationToken: ct));
@@ -249,6 +300,9 @@ WHERE n.TenantId=@tenantId AND n.NotificationId=@notificationId;
         var shouldRetry = retry ?? item.AttemptCount < item.MaxAttempts;
         const string sql = """
 UPDATE Core.Notification SET StatusCode=N'Failed',DeliveryStatus=N'Failed',ErrorMessage=@ErrorMessage,NextAttemptDateUtc=CASE WHEN @Retry=1 THEN DATEADD(second,@RetryDelaySeconds,SYSUTCDATETIME()) ELSE NULL END,LeaseOwner=NULL,LeaseExpiresDateUtc=NULL,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND NotificationId=@NotificationId;
+UPDATE a SET ReminderStatus=CASE WHEN @Retry=1 THEN N'Queued' ELSE N'Failed' END FROM Comms.Appointment a JOIN Core.Notification n ON n.TenantId=a.TenantId AND n.EntityId=a.AppointmentId
+WHERE n.TenantId=@TenantId AND n.NotificationId=@NotificationId AND n.EntityName=N'AppointmentReminder' AND a.ReminderStatus='Queued'
+AND n.ExternalCorrelationId=CONCAT(N'appointment:',a.AppointmentId,N':',CONVERT(char(10),a.ScheduledDate,23),N':',CONVERT(char(5),a.ScheduledTime,108));
 INSERT Core.NotificationDeliveryAttempt(TenantId,NotificationId,ProviderName,ChannelCode,StatusCode,AttemptDateUtc,ErrorMessage,CreatedDateUtc,IsDeleted) VALUES(@TenantId,@NotificationId,COALESCE(@ProviderCode,N'UNCONFIGURED'),N'Email',N'Failed',SYSUTCDATETIME(),@ErrorMessage,SYSUTCDATETIME(),0);
 """;
         await connection.ExecuteAsync(new CommandDefinition(sql, new { item.TenantId, item.NotificationId, ErrorMessage = error[..Math.Min(error.Length, 1000)], Retry = shouldRetry, item.RetryDelaySeconds, item.ProviderCode }, cancellationToken: cancellationToken));
@@ -259,6 +313,6 @@ INSERT Core.NotificationDeliveryAttempt(TenantId,NotificationId,ProviderName,Cha
     private sealed record TrackingSource(Guid CampaignRecipientId, string? LandingPageUrl);
     private sealed record TrackingLink(Guid CampaignTrackingId, string? Destination);
     private sealed record AttachmentRow(Guid? DocumentId, string? StorageReference, string FileName, string? ContentType, string? StoragePath);
-    private sealed record DeliveryRow(Guid NotificationId, Guid TenantId, string? RecipientAddress, string? ReplyToAddress, string Subject, string Body, bool IsBodyHtml, int AttemptCount, int MaxAttempts, string? ProviderCode, string? EndpointReference, string? SenderAddress, string? SenderDisplayName, string? CredentialReference, string ConfigurationJson, int RetryDelaySeconds);
+    private sealed record DeliveryRow(Guid NotificationId, Guid TenantId, string? EntityName, Guid? EntityId, string? RecipientAddress, string? ReplyToAddress, string Subject, string Body, bool IsBodyHtml, int AttemptCount, int MaxAttempts, string? ProviderCode, string? EndpointReference, string? SenderAddress, string? SenderDisplayName, string? CredentialReference, string ConfigurationJson, int RetryDelaySeconds);
     private sealed class SmtpConfiguration { public string? Username { get; set; } public bool EnableSsl { get; set; } = true; }
 }

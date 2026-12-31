@@ -24,6 +24,7 @@ public sealed class NotificationDto
     public string PolicyStatus { get; set; } = "Compliant";
     public string SyncStatus { get; set; } = "Synced";
     public int AttemptCount { get; set; }
+    public bool CanRetry { get; set; }
     public DateTime? LastAttemptDateUtc { get; set; }
     public DateTime? DeliveredDateUtc { get; set; }
     public DateTime? LastSyncedDateUtc { get; set; }

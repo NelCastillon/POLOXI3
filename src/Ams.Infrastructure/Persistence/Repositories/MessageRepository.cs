@@ -119,7 +119,6 @@ END;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(schemaSql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
-        await cn.ExecuteAsync(new CommandDefinition(seedSql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
     }
 
     public async Task<IReadOnlyList<MessageThreadDto>> GetThreadsAsync(GetThreadsRequest request, CancellationToken cancellationToken = default)
@@ -143,12 +142,13 @@ WHERE t.TenantId = @TenantId AND t.IsDeleted = 0
 ORDER BY t.LastActivityAt DESC;
 
 SELECT m.MessageId, m.ThreadId, m.SenderName, m.Channel, m.Direction,
-       m.Body, m.SentAt, m.DeliveryStatus, m.IsAutomated,
+       m.Body, m.SentAt, COALESCE(n.DeliveryStatus,m.DeliveryStatus) DeliveryStatus, m.IsAutomated,
        m.ExternalMessageId, m.ProviderName, m.DeliveredAtUtc, m.ReadAtUtc
 FROM Comms.ThreadMessage m
 INNER JOIN Comms.MessageThread t ON t.ThreadId = m.ThreadId
-WHERE t.TenantId = @TenantId AND t.IsDeleted = 0
-ORDER BY m.SentAt ASC;";
+LEFT JOIN Core.Notification n ON n.EntityId=m.MessageId AND n.EntityName=N'ConversationEmail' AND n.TenantId=t.TenantId AND n.IsDeleted=0
+WHERE t.TenantId = @TenantId AND t.IsDeleted = 0 AND m.IsDeleted = 0
+ORDER BY m.SentAt, m.MessageId;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql,
@@ -207,9 +207,11 @@ ORDER BY m.SentAt ASC;";
 SELECT {ThreadColumns} FROM Comms.MessageThread t WHERE t.ThreadId = @ThreadId AND t.IsDeleted = 0;
 
 SELECT m.MessageId, m.ThreadId, m.SenderName, m.Channel, m.Direction,
-       m.Body, m.SentAt, m.DeliveryStatus, m.IsAutomated,
+       m.Body, m.SentAt, COALESCE(n.DeliveryStatus,m.DeliveryStatus) DeliveryStatus, m.IsAutomated,
        m.ExternalMessageId, m.ProviderName, m.DeliveredAtUtc, m.ReadAtUtc
-FROM Comms.ThreadMessage m WHERE m.ThreadId = @ThreadId ORDER BY m.SentAt ASC;";
+FROM Comms.ThreadMessage m JOIN Comms.MessageThread t ON t.ThreadId=m.ThreadId
+LEFT JOIN Core.Notification n ON n.EntityId=m.MessageId AND n.EntityName=N'ConversationEmail' AND n.TenantId=t.TenantId AND n.IsDeleted=0
+WHERE m.ThreadId = @ThreadId AND m.IsDeleted = 0 ORDER BY m.SentAt, m.MessageId;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { ThreadId = threadId }, cancellationToken: cancellationToken));
@@ -268,6 +270,28 @@ FROM Comms.ThreadMessage m WHERE m.ThreadId = @ThreadId ORDER BY m.SentAt ASC;";
         }
     }
 
+    private const string RecordTemplateUsage = """
+
+        INSERT Client.AccountActivity (TenantId,AccountId,ActivityType,Title,RelatedEntityType,RelatedEntityId,OccurredAtUtc)
+        SELECT t.TenantId,a.AccountId,N'Communication',LEFT(CONCAT(m.DeliveryStatus,N' · ',t.Subject),255),N'MessageThread',t.ThreadId,SYSUTCDATETIME()
+        FROM Comms.MessageThread t JOIN Client.Account a ON a.TenantId=t.TenantId AND a.AccountId=TRY_CONVERT(uniqueidentifier,t.AccountId) AND a.IsDeleted=0
+        JOIN Comms.ThreadMessage m ON m.ThreadId=t.ThreadId AND m.MessageId=@MessageId
+        WHERE t.ThreadId=@ThreadId AND t.IsDeleted=0 AND m.DeliveryStatus<>N'Draft' AND m.Channel<>N'Internal Note';
+
+        IF @TemplateId IS NOT NULL
+        BEGIN
+            UPDATE t SET UsageCount=UsageCount+1,ModifiedDateUtc=SYSUTCDATETIME()
+            FROM Comms.Template t
+            JOIN Comms.MessageThread m ON m.TenantId=t.TenantId AND m.ThreadId=@ThreadId AND m.IsDeleted=0
+            WHERE t.TemplateId=@TemplateId AND t.Channel=@Channel AND t.Status='Active' AND t.IsDeleted=0
+              AND t.ApprovalStatus='Approved' AND t.ComplianceStatus='Clear';
+            IF @@ROWCOUNT<>1 THROW 53701,'Template is unavailable or no longer approved for this channel.',1;
+            INSERT Comms.TemplateAuditLog (TemplateAuditLogId,TenantId,TemplateId,ActionName,ActorName,Details,IsDeleted)
+            SELECT NEWID(),TenantId,@TemplateId,N'Used',@SenderName,CONCAT(N'Conversation ',@ThreadId),0
+            FROM Comms.MessageThread WHERE ThreadId=@ThreadId;
+        END;
+        """;
+
     public async Task<Guid> SendMessageAsync(SendMessageRequest request, CancellationToken cancellationToken = default)
     {
         await EnsureCommandCenterSchemaAsync(request.TenantId, cancellationToken);
@@ -275,35 +299,38 @@ FROM Comms.ThreadMessage m WHERE m.ThreadId = @ThreadId ORDER BY m.SentAt ASC;";
         var messageId = Guid.NewGuid();
         var preview   = request.Body.Length > 120 ? request.Body[..120] : request.Body;
         var sql = @"
+IF @ContactId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM Client.Contact c WHERE c.ContactId=@ContactId AND c.TenantId=@TenantId AND c.IsDeleted=0
+ AND (c.AccountId=TRY_CONVERT(uniqueidentifier,@AccountId) OR EXISTS (SELECT 1 FROM Client.AccountContact ac WHERE ac.TenantId=@TenantId AND ac.ContactId=c.ContactId AND ac.AccountId=TRY_CONVERT(uniqueidentifier,@AccountId) AND ac.IsActive=1 AND ac.IsDeleted=0)))
+ THROW 53703,'Select a current account contact.',1;
 INSERT INTO Comms.MessageThread
-    (ThreadId, TenantId, AccountName, AccountId, Channel, Subject, BodyPreview,
+    (ThreadId, TenantId, AccountName, AccountId, ContactId, Channel, Subject, BodyPreview,
      Status, Priority, AssignedTo, IsRead, IsEscalated, OptedOut, MessageCount,
      LastActivityAt, Sentiment, QueueName, SlaStatus, SlaMinutesRemaining, DueDateUtc,
      ComplianceStatus, SourceSystem, LastSyncedDateUtc, IsDeleted, CreatedDateUtc)
 VALUES
-    (@ThreadId, @TenantId, @AccountName, @AccountId, @Channel, @Subject, @Preview,
-     'Open', @Priority, @AssignedTo, 0, 0, 0, 1, SYSUTCDATETIME(), 'Neutral', @QueueName, 'On Track', @SlaMinutesRemaining,
+    (@ThreadId, @TenantId, @AccountName, @AccountId, @ContactId, @Channel, @Subject, @Preview,
+     CASE WHEN @IsDraft=1 THEN 'Draft' ELSE 'Open' END, @Priority, @AssignedTo, 1, 0, 0, 1, SYSUTCDATETIME(), 'Neutral', @QueueName, 'On Track', @SlaMinutesRemaining,
      DATEADD(minute,@SlaMinutesRemaining,SYSUTCDATETIME()), @ComplianceStatus, @SourceSystem, SYSUTCDATETIME(), 0, SYSUTCDATETIME());
 
 INSERT INTO Comms.ThreadMessage
     (MessageId, ThreadId, SenderName, Channel, Direction, Body, SentAt, DeliveryStatus, IsAutomated, ProviderName, ExternalMessageId, DeliveredAtUtc)
 VALUES
-    (@MessageId, @ThreadId, @SenderName, @Channel, 'Outbound', @Body, SYSUTCDATETIME(), 'Delivered', 0, @ProviderName, @ExternalMessageId, SYSUTCDATETIME());
+    (@MessageId, @ThreadId, @SenderName, @Channel, 'Outbound', @Body, SYSUTCDATETIME(), CASE WHEN @IsDraft=1 THEN 'Draft' ELSE 'Recorded' END, 0, N'', N'', NULL);
 
 INSERT INTO Comms.CommunicationAuditLog (AuditLogId,TenantId,ThreadId,ActionName,ActorName,Details,IsDeleted)
-VALUES (NEWID(),@TenantId,@ThreadId,N'Sent',@SenderName,CONCAT('Created ',@Channel,' thread in ',@QueueName),0);
-
-UPDATE Comms.CommunicationProviderSync
-SET SyncStatus=N'Healthy', LastSyncDateUtc=SYSUTCDATETIME(), LastError=NULL, ModifiedDateUtc=SYSUTCDATETIME()
-WHERE TenantId=@TenantId AND Channel=@Channel AND IsDeleted=0;";
+VALUES (NEWID(),@TenantId,@ThreadId,CASE WHEN @IsDraft=1 THEN N'Draft' ELSE N'Recorded' END,@SenderName,CONCAT('Created ',@Channel,' thread in ',@QueueName),0);";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new
+        using var transaction = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql + RecordTemplateUsage, new
         {
+            TemplateId = Guid.TryParse(request.Template, out var templateId) ? templateId : (Guid?)null,
             ThreadId  = threadId,
             MessageId = messageId,
             request.TenantId,
             request.AccountName,
+            request.IsDraft,
+            request.ContactId,
             AccountId = request.AccountId,
             request.Channel,
             Subject = string.IsNullOrEmpty(request.Subject) ? "(No subject)" : request.Subject,
@@ -315,10 +342,9 @@ WHERE TenantId=@TenantId AND Channel=@Channel AND IsDeleted=0;";
             QueueName = string.IsNullOrWhiteSpace(request.QueueName) ? ResolveQueueName(request.Channel, request.Priority) : request.QueueName,
             SlaMinutesRemaining = ResolveSlaMinutes(request.Channel, request.Priority),
             ComplianceStatus = string.IsNullOrWhiteSpace(request.ComplianceStatus) ? "Clear" : request.ComplianceStatus,
-            SourceSystem = string.IsNullOrWhiteSpace(request.SourceSystem) ? ResolveProviderName(request.Channel) : request.SourceSystem,
-            ProviderName = ResolveProviderName(request.Channel),
-            ExternalMessageId = $"ams-{messageId:N}"
-        }, cancellationToken: cancellationToken));
+            SourceSystem = "AMS"
+        }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
         return threadId;
     }
 
@@ -327,10 +353,13 @@ WHERE TenantId=@TenantId AND Channel=@Channel AND IsDeleted=0;";
         var messageId = Guid.NewGuid();
         var preview   = request.Body.Length > 120 ? request.Body[..120] : request.Body;
         var sql = @"
+IF NOT EXISTS (SELECT 1 FROM Comms.MessageThread WITH (UPDLOCK,HOLDLOCK)
+    WHERE ThreadId=@ThreadId AND IsDeleted=0 AND (OptedOut=0 OR @Channel=N'Internal Note'))
+    THROW 53702,'Conversation is unavailable or opted out.',1;
 INSERT INTO Comms.ThreadMessage
     (MessageId, ThreadId, SenderName, Channel, Direction, Body, SentAt, DeliveryStatus, IsAutomated, ProviderName, ExternalMessageId, DeliveredAtUtc)
 VALUES
-    (@MessageId, @ThreadId, @SenderName, @Channel, 'Outbound', @Body, SYSUTCDATETIME(), 'Delivered', 0, @ProviderName, @ExternalMessageId, SYSUTCDATETIME());
+    (@MessageId, @ThreadId, @SenderName, @Channel, 'Outbound', @Body, SYSUTCDATETIME(), 'Recorded', 0, N'', N'', NULL);
 
 UPDATE Comms.MessageThread
 SET MessageCount    = MessageCount + 1,
@@ -346,25 +375,21 @@ WHERE ThreadId = @ThreadId;";
         sql += @"
 
 INSERT INTO Comms.CommunicationAuditLog (AuditLogId,TenantId,ThreadId,ActionName,ActorName,Details,IsDeleted)
-SELECT NEWID(), TenantId, @ThreadId, N'Replied', @SenderName, CONCAT('Sent ',@Channel,' reply'), 0 FROM Comms.MessageThread WHERE ThreadId=@ThreadId;
-
-UPDATE s SET SyncStatus=N'Healthy', LastSyncDateUtc=SYSUTCDATETIME(), LastError=NULL, ModifiedDateUtc=SYSUTCDATETIME()
-FROM Comms.CommunicationProviderSync s
-INNER JOIN Comms.MessageThread t ON t.TenantId=s.TenantId
-WHERE t.ThreadId=@ThreadId AND s.Channel=@Channel AND s.IsDeleted=0;";
+SELECT NEWID(), TenantId, @ThreadId, N'Replied', @SenderName, CONCAT('Recorded ',@Channel,' reply'), 0 FROM Comms.MessageThread WHERE ThreadId=@ThreadId;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new
+        using var transaction = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql + RecordTemplateUsage, new
         {
+            request.TemplateId,
             MessageId  = messageId,
             request.ThreadId,
             request.SenderName,
             request.Channel,
             Body = request.Body,
-            Preview = preview,
-            ProviderName = string.IsNullOrWhiteSpace(request.ProviderName) ? ResolveProviderName(request.Channel) : request.ProviderName,
-            ExternalMessageId = string.IsNullOrWhiteSpace(request.ExternalMessageId) ? $"ams-{messageId:N}" : request.ExternalMessageId
-        }, cancellationToken: cancellationToken));
+            Preview = preview
+        }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
         return messageId;
     }
 

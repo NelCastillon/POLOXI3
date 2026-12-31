@@ -40,7 +40,7 @@ public sealed class ReportRepository : IReportRepository
                                           OR ReportCode LIKE '%' + @SearchTerm + '%'
                                           OR ModuleCode = @SearchTerm)
             )
-            SELECT * FROM Cte ORDER BY IsSystemReport DESC, ReportName ASC
+            SELECT * FROM Cte ORDER BY IsSystemReport DESC, ReportName ASC, ReportDefinitionId
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
             SELECT COUNT(1) FROM Core.ReportDefinition
             WHERE IsDeleted = 0

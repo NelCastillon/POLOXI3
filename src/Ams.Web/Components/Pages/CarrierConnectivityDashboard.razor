@@ -1,107 +1,204 @@
 @page "/integrations/carriers"
+@page "/tenant/carriers/portals"
 @namespace Ams.Web.Components.Pages
+@attribute [Authorize]
+@using Ams.Application.Features.Carriers
+@using System.ComponentModel.DataAnnotations
+@inject ApiClient Api
 @inject BreadcrumbService Breadcrumbs
-@inject NavigationManager Nav
 
-<PageTitle>Carrier Connectivity - AMS</PageTitle>
-
-<AppPageHeader Title="Carrier Connectivity Dashboard"
-               Subtitle="Real-time carrier download health, connection status, and download volume by carrier"
-               Icon="bi-broadcast">
-    <Actions>
-        <button class="um-btn um-btn-ghost" @onclick='()=>Nav.NavigateTo("/integrations/downloads")'>
-            <i class="bi bi-arrow-down-circle" aria-hidden="true"></i> Downloads
-        </button>
-        <button class="um-btn um-btn-ghost" @onclick='()=>Nav.NavigateTo("/integrations/download-exceptions")'>
-            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Exceptions
-        </button>
-    </Actions>
-</AppPageHeader>
-
-<!-- Overall health -->
-<div class="cc-health-bar">
-    <div class="cc-health-icon cc-hi-@OverallHealthClass"><i class="bi bi-@OverallHealthIcon" aria-hidden="true"></i></div>
-    <div>
-        <div class="cc-health-title">@_carriers.Count(c=>c.Status=="Connected") of @_carriers.Count carriers online</div>
-        <div class="cc-health-sub">@_carriers.Count(c=>c.Status=="Warning") warning - @_carriers.Count(c=>c.Status=="Error") errors - Last sweep 2 minutes ago</div>
-    </div>
-    <div class="cc-health-kpis">
-        <div class="cc-hk"><div class="cc-hkv">@_carriers.Sum(c=>c.DownloadsToday)</div><div class="cc-hkl">Downloads today</div></div>
-        <div class="cc-hk"><div class="cc-hkv">@_carriers.Sum(c=>c.ExceptionsOpen)</div><div class="cc-hkl">Open exceptions</div></div>
-        <div class="cc-hk"><div class="cc-hkv cc-hk-good">@_carriers.Count(c=>c.IsEnabled)</div><div class="cc-hkl">Enabled</div></div>
-    </div>
-</div>
-
-<!-- Carrier grid -->
-<div class="cc-carrier-grid">
-    @foreach (var c in _carriers)
+<PageTitle>Carrier portal management</PageTitle>
+<main class="carrier-hub">
+    <AppPageHeader Title="Carrier portal management" Subtitle="Destinations, market correspondence and download exceptions" Icon="bi-buildings">
+        <Actions><button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="Refresh"><i class="bi bi-arrow-clockwise"></i> Refresh</button></Actions>
+    </AppPageHeader>
+    @if (_report is { } report)
     {
-        <div class="cc-carrier-card @StatusBorder(c.Status)">
-            <div class="cc-card-hdr">
-                <div class="cc-car-av @(c.Status=="Connected"?"cc-av-green":c.Status=="Warning"?"cc-av-amber":"cc-av-red")">
-                    @c.Code
-                    <div class="cc-status-dot cc-dot-@c.Status.ToLower()"></div>
-                </div>
-                <div class="cc-car-info">
-                    <div class="cc-car-name">@c.Name</div>
-                    <div class="cc-car-type">@c.DownloadType - @c.Protocol</div>
-                </div>
-                <span class="@StatusBadge(c.Status)">@c.Status</span>
-            </div>
-            <div class="cc-car-stats">
-                <div class="cc-cs-item"><div class="cc-csk">Downloads today</div><div class="cc-csv">@c.DownloadsToday</div></div>
-                <div class="cc-cs-item"><div class="cc-csk">Last download</div><div class="cc-csv">@c.LastDownload</div></div>
-                <div class="cc-cs-item"><div class="cc-csk">Success rate</div><div class="cc-csv @(c.SuccessRate>=95?"cc-good":c.SuccessRate>=85?"cc-warn":"cc-bad")">@c.SuccessRate%</div></div>
-                <div class="cc-cs-item"><div class="cc-csk">Open exceptions</div><div class="cc-csv @(c.ExceptionsOpen>0?"cc-bad":"")">@c.ExceptionsOpen</div></div>
-            </div>
-            @if (!string.IsNullOrEmpty(c.LastError))
+        <nav class="connections" aria-label="Connected workspaces">
+            <a href="/tenant/integrations/carriers"><i class="bi bi-plug"></i> Integrations</a>
+            <a href="/tenant/integrations/rater"><i class="bi bi-calculator"></i> Rater setup @report.RaterConfigurations</a>
+            <a href="/quotes/rating-results">Rating results</a>
+            @if (report.ClientRequests.HasValue)
             {
-                <div class="cc-error-msg"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @c.LastError</div>
+                <a href="/tenant/portal/requests">Client requests · @report.ClientRequests</a>
+                <a href="/communications/inbox">Client threads · @report.Conversations</a>
             }
-            <div class="cc-car-footer">
-                <label class="cc-enable-toggle">
-                    <input type="checkbox" checked="@c.IsEnabled" @onchange="() => c.IsEnabled = !c.IsEnabled" />
-                    <span>@(c.IsEnabled ? "Enabled" : "Disabled")</span>
-                </label>
-                <div class="cc-car-actions">
-                    <button class="um-btn um-btn-ghost um-btn-xs" title="Test connection"><i class="bi bi-wifi" aria-hidden="true"></i></button>
-                    <button class="um-btn um-btn-ghost um-btn-xs" title="Force download"><i class="bi bi-arrow-repeat" aria-hidden="true"></i></button>
-                    <button class="um-btn um-btn-ghost um-btn-xs" title="Configure" @onclick='()=>Nav.NavigateTo("/integrations")'><i class="bi bi-gear" aria-hidden="true"></i></button>
-                    @if (c.ExceptionsOpen > 0)
-                    {
-                        <button class="um-btn um-btn-ghost um-btn-xs cc-exc-btn" title="View exceptions" @onclick='()=>Nav.NavigateTo("/integrations/download-exceptions")'><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @c.ExceptionsOpen</button>
-                    }
-                </div>
-            </div>
+            <a href="/integrations/downloads">Downloads</a><a href="/integrations/download-exceptions">Exceptions</a>
+        </nav>
+        <section class="tiles" aria-label="Filter carriers">
+            @foreach (var filter in Filters)
+            {
+                <button type="button" title="@filter.Title" aria-pressed="@(_filter==filter.Title ? "true" : "false")" @onclick="() => Filter(filter.Title)">
+                    <i class="bi @filter.Icon"></i><span>@filter.Title</span><strong>@Searched.Count(filter.Match)</strong>
+                </button>
+            }
+        </section>
+        <div class="tools">
+            <input type="search" class="form-control" aria-label="Search carriers" placeholder="Search carrier name, ID or registry" @bind="_search" @bind:event="oninput" @bind:after="Reconcile" />
+            <button class="um-btn um-btn-ghost" @onclick="Reset">Reset</button>
+            @if (report.UnmappedDownloads>0) { <a href="/tenant/carriers/integrity">@report.UnmappedDownloads unmapped download batches</a> }
         </div>
     }
-</div>
+    @if (_loadError is not null) { <div role="alert" class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+    @if (_busy) { <div role="status">Updating carrier workspace…</div> }
+    @if (_report is not null)
+    {
+        <div class="split">
+            <section class="panel register">
+                <header><h2>Carrier directory</h2><span>@_rows.Count matches</span></header>
+                <div class="list">
+                    @foreach (var row in _rows)
+                    {
+                        <button type="button" @key="row.CarrierId" class="entry" aria-pressed="@(row==_selected ? "true" : "false")" @onclick="() => Select(row)">
+                            <span><strong>@row.Name</strong><small>@row.Registry · @row.CarrierId.ToString("N")[..8] · @(row.Active ? "Active" : "Inactive")</small></span>
+                            <span>@Links(row).Count(Ready) verified<small>@row.Requests requests</small></span>
+                        </button>
+                    }
+                    @if (_rows.Count==0) { <p>No carriers match. Reset filters or review the carrier directory.</p> }
+                </div>
+            </section>
+            @if (_selected is { } carrier)
+            {
+                <section class="panel detail">
+                    <header><div><small>@carrier.Registry · @carrier.CarrierId</small><h2>@carrier.Name</h2></div>
+                        <button type="button" class="um-btn um-btn-primary" disabled="@(_busy || !carrier.Active || !Available.Any())" @onclick="OpenForm">Request link</button>
+                    </header>
+                    <a href="/quotes/rating-results?carrierId=@carrier.CarrierId">View this carrier’s quotes</a>
+                    <div class="facts">
+                        <a href="/tenant/carriers/contacts">@carrier.Contacts active contacts</a><a href="/tenant/carriers/appointments">@carrier.Appointments current appointments</a>
+                        <a href="/integrations/downloads">@carrier.Batches batches</a><a href="/integrations/download-exceptions">@carrier.Exceptions unresolved exceptions</a>
+                    </div>
+                    <small>Last download (UTC): @(carrier.LastDownloadUtc?.ToString("yyyy-MM-dd HH:mm") ?? "None recorded")</small>
+                    <h3>Websites &amp; portal access</h3>
+                    <p>Only independently verified destinations can open. Opening a site does not submit a risk, sign in or request a rate.</p>
+                    @foreach (var link in Links(carrier))
+                    {
+                        <div class="destination" @key="link.LinkId">
+                            <strong>@(_report.Kinds.FirstOrDefault(x=>x.Code==link.Kind)?.Label ?? link.Kind) · @(Ready(link) ? "Verified" : link.VerifiedDateUtc is null ? "Pending review" : "Unavailable")</strong>
+                            <span>@link.Destination</span><small>Evidence: @link.Evidence · Requested @link.CreatedDateUtc.ToString("yyyy-MM-dd")</small>
+                            <div class="tools">
+                                @if (Ready(link)) { <button class="um-btn um-btn-primary um-btn-sm" disabled="@_busy" @onclick="() => Launch(link)">Review destination <i class="bi bi-box-arrow-up-right"></i></button> }
+                                @if (link.CanVerify) { <button class="um-btn um-btn-primary um-btn-sm" disabled="@_busy" @onclick="() => Confirm(link,false)">Verify</button> }
+                                <button class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => Confirm(link,true)">Retire</button>
+                            </div>
+                        </div>
+                    }
+                    @foreach (var option in Available) { <div class="missing">@option.Label · No approved destination</div> }
+                    <h3>Carrier correspondence</h3>
+                    <p>@carrier.Outbound transmissions · @carrier.Inbound responses · @carrier.BindMessages bind messages · @carrier.Requests quote requests</p>
+                    @if (_report.ClientRequests.HasValue)
+                    {
+                        @if (_events is null) { <button class="um-btn um-btn-ghost" disabled="@_busy" @onclick="() => History(carrier)">View latest 50 events</button> }
+                        else if (_events.Length==0) { <p>No linked submission events.</p> }
+                        else
+                        {
+                            @foreach (var e in _events) { <a class="event" href="@(e.Source=="Quote" ? $"/quotes/rating-results?submissionId={e.SubmissionId}&carrierId={e.CarrierId}" : $"/submissions/{e.SubmissionId}")"><strong>@e.SubmissionNumber · @e.Source</strong> @e.Channel · @e.Status <small>@e.AtUtc.ToString("yyyy-MM-dd HH:mm") UTC</small></a> }
+                        }
+                    }
+                    <div class="facts"><a href="/tenant/carriers/settings">Carrier settings</a><a href="/tenant/carriers/access">Market access</a><a href="/submissions">Submissions</a></div>
+                </section>
+            }
+        </div>
+    }
+</main>
+@if (_form is not null || _decision is not null || _launch is not null)
+{
+    <div class="veil"><div class="panel dialog" role="dialog" aria-modal="true" aria-labelledby="portal-title">
+        <div class="um-modal-header"><i class="bi bi-shield-check"></i><span id="portal-title">@_selected?.Name · @(_form is not null ? "Request destination" : _launch is not null ? "External website" : _retire ? "Retire destination" : "Independent verification")</span><button type="button" aria-label="Close" class="um-btn um-btn-ghost um-btn-sm ms-auto" disabled="@_busy" @onclick="Close"><i class="bi bi-x-lg"></i></button></div>
+        @if (_actionError is not null) { <div class="enterprise-toast-danger p-3" role="alert">@_actionError</div> }
+        @if (_form is not null)
+        {
+            <EditForm Model="_form" OnValidSubmit="Save"><DataAnnotationsValidator />
+                <div class="um-modal-body"><div class="um-form-grid">
+                    <div class="um-field um-field-full"><label for="dest-kind">Link type</label><InputSelect id="dest-kind" class="um-input" @bind-Value="_form.Kind"><option value="">Select type</option>@foreach (var k in Available) { <option value="@k.Code">@k.Label</option> }</InputSelect><ValidationMessage For="() => _form.Kind" class="text-danger" /></div>
+                    <div class="um-field um-field-full"><label for="dest-url">Public HTTPS landing page</label><InputText id="dest-url" class="um-input" maxlength="512" @bind-Value="_form.Destination" /><ValidationMessage For="() => _form.Destination" class="text-danger" /></div>
+                    <div class="um-field um-field-full"><label for="dest-ref">Official source or approval reference</label><InputText id="dest-ref" class="um-input" maxlength="240" @bind-Value="_form.Evidence" /><ValidationMessage For="() => _form.Evidence" class="text-danger" /></div>
+                </div><p>Do not include passwords, session links, tokens or client information. A different carrier manager must verify the source.</p></div>
+                <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="Close">Cancel</button><button type="submit" disabled="@_busy" class="um-btn um-btn-primary">Submit for review</button></div>
+            </EditForm>
+        }
+        else
+        {
+            <div class="um-modal-body"><strong>@(_launch ?? _decision?.Destination)</strong>
+                @if (_decision is not null) { <p>@_decision.Evidence</p><p>@(_retire ? "Remove this destination from use? Its review history is retained." : "Confirm only after checking the exact address against an independent official carrier source.")</p> }
+            </div>
+            <div class="um-modal-footer"><button class="um-btn um-btn-ghost" disabled="@_busy" @onclick="Close">Cancel</button>
+                @if (_launch is not null) { <a href="@_launch" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" @onclick="Close" class="um-btn um-btn-primary">Open website</a> }
+                else { <button disabled="@_busy" class="um-btn um-btn-primary" @onclick="Decide">@(_retire ? "Confirm retirement" : "Confirm verification")</button> }
+            </div>
+        }
+    </div></div>
+}
 
 @code {
-    private List<CarrierConn> _carriers = [];
-
-    private string OverallHealthClass => _carriers.Any(c => c.Status == "Error") ? "red" : _carriers.Any(c => c.Status == "Warning") ? "amber" : "green";
-    private string OverallHealthIcon  => _carriers.Any(c => c.Status == "Error") ? "x-circle-fill" : _carriers.Any(c => c.Status == "Warning") ? "exclamation-triangle-fill" : "check-circle-fill";
-
-    protected override void OnInitialized()
+    private CarrierPortalReport? _report;
+    private CarrierPortalRow? _selected;
+    private List<CarrierPortalRow> _rows = [];
+    private CarrierEvent[]? _events;
+    private CarrierLink? _decision;
+    private LinkForm? _form;
+    private bool _retire, _busy;
+    private string? _launch, _loadError, _actionError;
+    private string _search = "", _filter = "All carriers";
+    private IEnumerable<CarrierPortalRow> Searched => (_report?.Carriers ?? []).Where(c => $"{c.Name} {c.Registry} {c.CarrierId}".Contains(_search.Trim(),StringComparison.OrdinalIgnoreCase));
+    private IEnumerable<CarrierLink> Links(CarrierPortalRow row) => _report!.Links.Where(l=>l.CarrierId==row.CarrierId);
+    private IEnumerable<CarrierLinkKind> Available => _report!.Kinds.Where(k=>_selected is not null && !Links(_selected).Any(l=>l.Kind==k.Code));
+    private bool Ready(CarrierLink l) => l.VerifiedDateUtc.HasValue && _report!.Kinds.Any(k=>k.Code==l.Kind) && _report.Carriers.Any(c=>c.CarrierId==l.CarrierId && c.Active);
+    private (string Title,string Icon,Func<CarrierPortalRow,bool> Match)[] Filters => [
+        ("All carriers","bi-buildings",_=>true), ("Verified links","bi-shield-check",c=>Links(c).Any(Ready)),
+        ("Awaiting review","bi-hourglass-split",c=>Links(c).Any(l=>!l.VerifiedDateUtc.HasValue)), ("No verified link","bi-link-45deg",c=>!Links(c).Any(Ready)),
+        ("Quote requests","bi-calculator",c=>c.Requests>0), ("Exceptions","bi-exclamation-circle",c=>c.Exceptions>0)];
+    protected override async Task OnInitializedAsync()
     {
-        Breadcrumbs.SetCrumbs(new("Home","/"), new("Integrations","/integrations"), new("Carrier Connectivity",""));
-        _carriers =
-        [
-            new CarrierConn { Code="SFTY", Name="Safeco Insurance",        DownloadType="Policy",   Protocol="AL3",    Status="Connected", LastDownload="4 min ago",   DownloadsToday=142, SuccessRate=99, ExceptionsOpen=0,  IsEnabled=true, LastError="" },
-            new CarrierConn { Code="PROG", Name="Progressive Commercial",  DownloadType="Policy",   Protocol="IVANS",  Status="Connected", LastDownload="18 min ago",  DownloadsToday=88,  SuccessRate=98, ExceptionsOpen=0,  IsEnabled=true, LastError="" },
-            new CarrierConn { Code="TRVL", Name="Travelers Insurance",     DownloadType="Policy",   Protocol="AL3",    Status="Warning",   LastDownload="2 hr ago",    DownloadsToday=61,  SuccessRate=87, ExceptionsOpen=4,  IsEnabled=true, LastError="3 policies matched to multiple accounts - review required" },
-            new CarrierConn { Code="GUAR", Name="Guard Insurance Group",   DownloadType="Claims",   Protocol="IVANS",  Status="Connected", LastDownload="1 hr ago",    DownloadsToday=22,  SuccessRate=100,ExceptionsOpen=0,  IsEnabled=true, LastError="" },
-            new CarrierConn { Code="CITR", Name="Chubb / ACE",             DownloadType="Policy",   Protocol="XML",    Status="Error",     LastDownload="8 hr ago",    DownloadsToday=0,   SuccessRate=0,  ExceptionsOpen=12, IsEnabled=true, LastError="Authentication failed - carrier credentials expired. Update in settings." },
-            new CarrierConn { Code="BRKL", Name="Berkley One",             DownloadType="Policy",   Protocol="REST",   Status="Connected", LastDownload="32 min ago",  DownloadsToday=38,  SuccessRate=97, ExceptionsOpen=1,  IsEnabled=true, LastError="" },
-            new CarrierConn { Code="NTNL", Name="National General",        DownloadType="Policy",   Protocol="AL3",    Status="Connected", LastDownload="55 min ago",  DownloadsToday=54,  SuccessRate=96, ExceptionsOpen=0,  IsEnabled=true, LastError="" },
-            new CarrierConn { Code="EMPL", Name="Employers Holdings",      DownloadType="Claims",   Protocol="IVANS",  Status="Connected", LastDownload="3 hr ago",    DownloadsToday=14,  SuccessRate=100,ExceptionsOpen=0,  IsEnabled=true, LastError="" },
-            new CarrierConn { Code="HRTF", Name="Hartford Steam Boiler",   DownloadType="Policy",   Protocol="AL3",    Status="Inactive",  LastDownload="Never",       DownloadsToday=0,   SuccessRate=0,  ExceptionsOpen=0,  IsEnabled=false,LastError="" },
-        ];
+        Breadcrumbs.SetCrumbs(new("Carriers","/tenant/carriers"),new("Portal management","/tenant/carriers/portals"));
+        await Refresh();
     }
-
-    private static string StatusBorder(string s) => s switch { "Warning"=>"cc-border-warn","Error"=>"cc-border-err",_=>"" };
-    private static string StatusBadge(string s)  => s switch { "Connected"=>"cc-st cc-st--ok","Warning"=>"cc-st cc-st--warn","Error"=>"cc-st cc-st--err",_=>"cc-st cc-st--off" };
-
-    private sealed class CarrierConn { public string Code{get;set;}=string.Empty; public string Name{get;set;}=string.Empty; public string DownloadType{get;set;}=string.Empty; public string Protocol{get;set;}=string.Empty; public string Status{get;set;}=string.Empty; public string LastDownload{get;set;}=string.Empty; public int DownloadsToday{get;set;} public int SuccessRate{get;set;} public int ExceptionsOpen{get;set;} public bool IsEnabled{get;set;} public string LastError{get;set;}=string.Empty; }
+    private void Select(CarrierPortalRow? row) { _selected=row; _events=null; }
+    private void Reconcile()
+    {
+        _rows=Searched.Where(Filters.Single(x=>x.Title==_filter).Match).ToList();
+        Select(_rows.FirstOrDefault(c=>c.CarrierId==_selected?.CarrierId) ?? _rows.FirstOrDefault());
+    }
+    private void Filter(string title) { _filter=title; Reconcile(); }
+    private void Reset() { _search=""; Filter("All carriers"); }
+    private async Task Refresh()
+    {
+        _busy=true; _loadError=null;
+        try { _report=await Api.CarrierPortalAsync(); Reconcile(); }
+        catch(Exception ex) { _report=null; Select(null); _loadError=$"Carrier data could not be loaded: {ex.Message}"; }
+        finally { _busy=false; }
+    }
+    private async Task History(CarrierPortalRow row)
+    {
+        _busy=true; _loadError=null;
+        try { var events=await Api.CarrierEventsAsync(row.CarrierId); if (_selected==row) _events=events; }
+        catch(Exception ex) { _loadError=$"History unavailable: {ex.Message}"; }
+        finally { _busy=false; }
+    }
+    private async Task Launch(CarrierLink link)
+    {
+        _busy=true; _loadError=null;
+        try { var url=await Api.ResolveCarrierLinkAsync(link.LinkId); if (_selected?.CarrierId==link.CarrierId && url==link.Destination) _launch=url; }
+        catch(Exception ex) { _loadError=$"Website unavailable: {ex.Message}"; }
+        finally { _busy=false; }
+    }
+    private void Close() { _form=null; _decision=null; _launch=null; _actionError=null; }
+    private void OpenForm() => _form=new();
+    private void Confirm(CarrierLink link,bool retire) { _decision=link; _retire=retire; }
+    private Task Save() => Execute(()=>Api.RequestCarrierLinkAsync(_selected!.CarrierId,new(_form!.Kind,_form.Destination.Trim(),_form.Evidence.Trim())));
+    private Task Decide() => Execute(()=>Api.ChangeCarrierLinkAsync(_decision!.LinkId,_retire));
+    private async Task Execute(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy=true;
+        try { await action(); Close(); await Refresh(); }
+        catch(Exception ex) { _actionError=$"Update failed: {ex.Message}"; }
+        finally { _busy=false; }
+    }
+    private sealed class LinkForm
+    {
+        [Required,StringLength(120)] public string Kind {get;set;}="";
+        [Required,Url,StringLength(512)] public string Destination {get;set;}="";
+        [Required,StringLength(240,MinimumLength=8)] public string Evidence {get;set;}="";
+    }
 }

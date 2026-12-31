@@ -5,6 +5,8 @@ public sealed class SubmissionQuoteRegisterDto
     public Guid QuoteId { get; set; }
     public Guid SubmissionId { get; set; }
     public Guid? SubmissionMarketId { get; set; }
+    public Guid? QuoteRequestId { get; set; }
+    public string? ResponseSourceCode { get; set; }
     public Guid CarrierId { get; set; }
     public string CarrierName { get; set; } = string.Empty;
     public string QuoteNumber { get; set; } = string.Empty;

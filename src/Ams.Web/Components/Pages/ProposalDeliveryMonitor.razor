@@ -8,6 +8,7 @@
 @inject NavigationManager Nav
 
 <PageTitle>Proposal Delivery Monitor - AMS</PageTitle>
+<CommunicationWorkspace>
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="5000" NewestOnTop="true" />
 
 @if (_editTarget is not null)
@@ -152,6 +153,7 @@
     </div>
 </section>
 
+</CommunicationWorkspace>
 @code {
     EnterpriseToast? _toast;
     Ams.Web.Services.CurrentUserContextModel? _currentUser;
@@ -175,7 +177,7 @@
     int FailedCount => CountStatus("Failed");
     int ConfigurationRequiredCount => CountStatus("Configuration Required");
     int DeliveredCount => _items.Count(x => IsDelivered(x.StatusCode));
-    decimal DeliveryHealth => _items.Count == 0 ? 100 : (decimal)DeliveredCount / _items.Count * 100;
+    decimal DeliveryHealth => _items.Count == 0 ? 0 : (decimal)DeliveredCount / _items.Count * 100;
 
     protected override async Task OnInitializedAsync()
     {
@@ -194,6 +196,11 @@
 
     void OpenResend(ProposalDeliveryMonitorDto item)
     {
+        if (NeedsReview(item) || item.StatusCode is "Queued" or "Processing" or "Configuration Required" or "Sent")
+        {
+            _ = ShowToast("Resend blocked", "Check the active delivery or reconcile the provider outcome before resending.", "warning");
+            return;
+        }
         _resendTarget = item;
         _editTarget = null;
         _deleteTarget = null;
@@ -203,6 +210,11 @@
 
     void OpenDelete(ProposalDeliveryMonitorDto item)
     {
+        if (NeedsReview(item) || item.StatusCode == "Processing")
+        {
+            _ = ShowToast("Removal blocked", "This delivery is in progress or needs provider review.", "warning");
+            return;
+        }
         _deleteTarget = item;
         _editTarget = null;
         _resendTarget = null;
@@ -305,7 +317,7 @@
             _loading = true;
             _loadError = null;
             _currentUser ??= await CurrentUser.RequireAsync();
-            _items = (await Api.GetProposalDeliveryMonitorAsync(_currentUser.TenantId, _statusFilter, _searchTerm) ?? []).ToList();
+            _items = (await Api.GetProposalDeliveryMonitorAsync(_currentUser.TenantId, null, _searchTerm) ?? []).ToList();
         }
         catch (Exception ex)
         {
@@ -381,9 +393,11 @@
         await LoadAsync();
     }
 
-    bool MatchesActiveFilter(ProposalDeliveryMonitorDto item) => string.IsNullOrWhiteSpace(_statusFilter) || item.StatusCode.Equals(_statusFilter, StringComparison.OrdinalIgnoreCase);
+    bool MatchesActiveFilter(ProposalDeliveryMonitorDto item) => string.IsNullOrWhiteSpace(_statusFilter)
+        || (_statusFilter == "Delivered" ? IsDelivered(item.StatusCode) : item.StatusCode.Equals(_statusFilter, StringComparison.OrdinalIgnoreCase));
     int CountStatus(string status) => _items.Count(x => x.StatusCode.Equals(status, StringComparison.OrdinalIgnoreCase));
-    static bool CanEditRecipient(ProposalDeliveryMonitorDto item) => item.StatusCode is "Queued" or "Configuration Required" or "Failed";
+    static bool NeedsReview(ProposalDeliveryMonitorDto item) => item.ErrorCode is "PROVIDER_RESULT_UNKNOWN" or "WORKER_CLAIM_EXPIRED";
+    static bool CanEditRecipient(ProposalDeliveryMonitorDto item) => !NeedsReview(item) && item.AttemptCount == 0 && item.StatusCode is "Queued" or "Configuration Required" or "Failed";
     bool RequiresConfiguration(ProposalDeliveryMonitorDto item) => item.StatusCode.Equals("Configuration Required", StringComparison.OrdinalIgnoreCase) || !item.ProviderIsConfigured || !item.ProviderIsActive;
     static bool IsDelivered(string status) => status is "Delivered" or "Viewed" or "Downloaded" or "Signed";
     static string ShortId(Guid id) => id.ToString("N")[..8].ToUpperInvariant();

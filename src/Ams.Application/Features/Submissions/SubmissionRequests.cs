@@ -197,7 +197,12 @@ public sealed record RecordSubmissionQuoteResponseRequest(
     [param: StringLength(2000)]
     string? CoverageForms = null,
     bool IsBindable = false,
-    IReadOnlyList<SubmissionQuoteLineTermRequest>? Lines = null);
+    IReadOnlyList<SubmissionQuoteLineTermRequest>? Lines = null,
+    Guid? ExpectedQuoteRequestId = null)
+{
+    public static bool IsNonOffer(string? status) => status?.Replace(" ",string.Empty).ToUpperInvariant() is
+        "DECLINED" or "REJECTED" or "MOREINFORMATIONREQUIRED" or "REFERRED" or "FAILED" or "EXPIRED" or "WITHDRAWN" or "NORESPONSE" or "CANCELLED";
+}
 
 public sealed class SubmissionQuoteLineTermRequest
 {

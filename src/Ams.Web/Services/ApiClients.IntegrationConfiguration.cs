@@ -7,6 +7,12 @@ namespace Ams.Web.Services;
 
 public sealed partial class ApiClient
 {
+    public Task<PagedResult<IntegrationConfigItemDto>> IntegrationRegisterAsync(Guid tenant, string kind, string? search)
+        => LoadRegisterPagesAsync(page => SearchIntegrationConfigItemsAsync(tenant, kind, search, page, 100), item => item.IntegrationConfigItemId);
+
+    public Task<PagedResult<CarrierIntegrationStatusDto>> CarrierStatusRegisterAsync(Guid tenant)
+        => LoadRegisterPagesAsync(page => SearchCarrierIntegrationStatusesAsync(tenant, page, 100), item => item.CarrierIntegrationId);
+
     public Task<PagedResult<CarrierIntegrationStatusDto>?> SearchCarrierIntegrationStatusesAsync(Guid tenantId, int pageNumber = 1, int pageSize = 100, CancellationToken ct = default)
         => _httpClient.GetFromJsonAsync<PagedResult<CarrierIntegrationStatusDto>?>($"api/integrations/carriers?tenantId={tenantId}&pageNumber={pageNumber}&pageSize={pageSize}", ct);
 

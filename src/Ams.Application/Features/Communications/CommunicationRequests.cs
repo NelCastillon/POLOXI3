@@ -19,7 +19,9 @@ public sealed record SendMessageRequest(
     string? Template,
     string? QueueName = null,
     string? SourceSystem = null,
-    string? ComplianceStatus = null);
+    string? ComplianceStatus = null,
+    bool IsDraft = false,
+    Guid? ContactId = null);
 
 public sealed record ReplyMessageRequest(
     Guid ThreadId,
@@ -28,7 +30,8 @@ public sealed record ReplyMessageRequest(
     string Body,
     string[]? Attachments = null,
     string? ProviderName = null,
-    string? ExternalMessageId = null);
+    string? ExternalMessageId = null,
+    Guid? TemplateId = null);
 
 public sealed record AssignThreadRequest(
     Guid ThreadId,

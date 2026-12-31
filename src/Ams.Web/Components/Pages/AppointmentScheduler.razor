@@ -8,6 +8,7 @@
 @inject BreadcrumbService Breadcrumbs
 
 <PageTitle>Tenant Appointment Control Center - AMS</PageTitle>
+<CommunicationWorkspace>
 
 @if (_toastVisible)
 {
@@ -176,13 +177,18 @@
                     @if (!string.IsNullOrEmpty(a.Notes)) { <div class="as-notes-box"><div class="as-notes-lbl"><i class="bi bi-sticky"></i> Notes</div><div class="as-notes-body">@a.Notes</div></div> }
                     @if (!string.IsNullOrEmpty(a.Outcome)) { <div class="as-outcome-box"><div class="as-notes-lbl"><i class="bi bi-clipboard-check"></i> Outcome</div><div class="as-outcome-val">@a.Outcome</div><div class="as-outcome-notes">@a.OutcomeNotes</div>@if (!string.IsNullOrEmpty(a.FollowUp) && a.FollowUp != "None") { <div class="as-followup-row"><i class="bi bi-arrow-return-right"></i> Follow-up: @a.FollowUp</div> }</div> }
                     <div class="as-confirm-row"><span class="@(a.SendConfirmation ? "as-conf-ok" : "as-conf-no")"><i class="bi @(a.SendConfirmation ? "bi-check-circle" : "bi-x-circle")"></i>Confirmation @(a.SendConfirmation ? "enabled" : "disabled")</span><span class="@(a.SendReminder ? "as-conf-ok" : "as-conf-no")"><i class="bi @(a.SendReminder ? "bi-check-circle" : "bi-x-circle")"></i>Reminder @(a.SendReminder ? "enabled" : "disabled")</span><span class="as-conf-ok"><i class="bi bi-arrow-repeat"></i>Synced @FormatAge(a.LastSyncedDateUtc ?? DateTime.UtcNow)</span></div>
-                    <div class="as-quick-actions"><button class="um-btn um-btn-ghost um-btn-sm" @onclick="() => ConfirmReminder(a)" disabled="@IsClosed(a)"><i class="bi bi-bell"></i> Send Reminder Now</button><button class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/communications/inbox")'><i class="bi bi-chat-dots"></i> Open Inbox</button><button class="um-btn um-btn-primary um-btn-sm" @onclick="() => OpenOutcome(a)" disabled="@IsClosed(a)"><i class="bi bi-clipboard-check"></i> Log Outcome</button></div>
+                    <div class="as-quick-actions">
+                        @if (a.ContactId is null) { <span class="small">Link a contact to request email reminders.</span> }
+                        else { <button class="um-btn um-btn-ghost um-btn-sm" disabled="@(IsClosed(a) || !a.SendReminder || _actionBusy || a.ReminderStatus is "Queued" or "Sent")" @onclick="() => ConfirmReminder(a)">Queue email reminder</button> }
+                        <button class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/communications/inbox")'><i class="bi bi-chat-dots"></i> Open Inbox</button><button class="um-btn um-btn-primary um-btn-sm" @onclick="() => OpenOutcome(a)" disabled="@IsClosed(a)"><i class="bi bi-clipboard-check"></i> Log Outcome</button>
+                    </div>
                 </div>
             }
         </section>
     </div>
 </section>
 
+</CommunicationWorkspace>
 @code {
     Guid TenantId { get; set; }
     Guid TenantAdminUserId { get; set; }
@@ -217,20 +223,22 @@
     private string _logOutcome = string.Empty;
     private string _logFollowUp = "None";
     private string _logNotes = string.Empty;
-    private readonly string[] _apptTypes = ["Coverage Review", "Renewal Discussion", "Claims Follow-Up", "New Business Quote", "Policy Service", "Audit Prep", "CAT Site Visit", "Welcome Call", "Risk Assessment", "Payment Arrangement"];
-    private readonly string[] _channels = ["Phone Call", "Video Call", "In-Person", "Email Follow-Up", "SMS Reminder"];
-    private readonly string[] _durations = ["15 min", "30 min", "45 min", "60 min", "90 min", "2 hours"];
-    private readonly string[] _statuses = ["Scheduled", "Awaiting Confirmation", "Completed", "Cancelled", "Rescheduled", "No Answer"];
-    private readonly string[] _producers = ["Maria Santos", "Robert Yamamoto", "Diana Perez", "James Park"];
-    private readonly string[] _csrs = ["Sarah Kim", "Kevin Obi", "Lisa Chen", "James Park"];
-    private readonly string[] _branches = ["Gulf Coast", "North Texas", "Northeast", "Central TX", "Southwest"];
-    private readonly string[] _outcomes = ["Completed - Client Reached", "Completed - No Decision", "Rescheduled", "No Answer - Voicemail Left", "No Answer - No Voicemail", "Cancelled by Client", "Cancelled by Agent"];
-    private readonly string[] _followUps = ["None", "Call Back", "Send Proposal", "Schedule Another Meeting", "Send Certificate", "File Claim"];
+    private CommunicationDirectory _directory = new();
+    private string[] _apptTypes => _directory.Values("AppointmentType");
+    private string[] _channels => _directory.Values("AppointmentChannel");
+    private string[] _durations => _directory.Values("Duration");
+    private string[] _statuses => _directory.Values("AppointmentStatus");
+    private string[] _producers => _directory.Values("Producer");
+    private string[] _csrs => _directory.Values("CSR");
+    private string[] _branches => _directory.Values("Branch");
+    private string[] _outcomes => _directory.Values("AppointmentOutcome");
+    private string[] _followUps => _directory.Values("FollowUp");
     private List<Appointment> _appts = [];
 
     private IEnumerable<string> Owners => _appts.SelectMany(a => new[] { a.Producer, a.CsrOwner }).Where(o => !string.IsNullOrWhiteSpace(o)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(o => o);
     private IEnumerable<Appointment> FilteredAppts => _appts.Where(a => MatchTab(a) && (string.IsNullOrWhiteSpace(_search) || a.AccountName.Contains(_search, StringComparison.OrdinalIgnoreCase) || a.ContactName.Contains(_search, StringComparison.OrdinalIgnoreCase) || a.Type.Contains(_search, StringComparison.OrdinalIgnoreCase) || a.Producer.Contains(_search, StringComparison.OrdinalIgnoreCase) || a.CsrOwner.Contains(_search, StringComparison.OrdinalIgnoreCase)) && (string.IsNullOrEmpty(_typeFilter) || a.Type == _typeFilter) && (string.IsNullOrEmpty(_statusFilter) || a.Status == _statusFilter) && (string.IsNullOrEmpty(_ownerFilter) || a.Producer == _ownerFilter || a.CsrOwner == _ownerFilter));
-    private int AtRiskCount => _appts.Count(a => a.SlaStatus == "At Risk" || (a.ScheduledDate?.Date < DateTime.Today && a.Status == "Scheduled"));
+    private static bool AtRisk(Appointment a) => a.SlaStatus == "At Risk" || (a.ScheduledDate?.Date < DateTime.Today && a.Status == "Scheduled");
+    private int AtRiskCount => _appts.Count(AtRisk);
     private decimal ShowRate => _appts.Count(a => a.Status is "Completed" or "Cancelled" or "No Answer") == 0 ? 100 : (decimal)_appts.Count(a => a.Status == "Completed") / _appts.Count(a => a.Status is "Completed" or "Cancelled" or "No Answer") * 100;
     private string LastSyncLabel => _appts.Count == 0 ? "No sync" : $"Synced {FormatAge(_appts.Max(a => a.LastSyncedDateUtc) ?? DateTime.UtcNow)}";
     private string ToastIcon => _toastKind == "danger" ? "bi-exclamation-triangle-fill" : _toastKind == "warning" ? "bi-exclamation-circle-fill" : _toastKind == "info" ? "bi-info-circle-fill" : "bi-check-circle-fill";
@@ -251,7 +259,8 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchCommunicationAppointmentsAsync(_tenantId, _search);
+            _directory = await Api.LoadCommunicationDirectoryAsync(true);
+            var result = await Api.SearchCommunicationAppointmentsAsync(_tenantId, null);
             _appts = result?.Items.Select(MapAppointment).ToList() ?? [];
             _selectedAppt = _selectedAppt is null ? _appts.FirstOrDefault(a => a.ScheduledDate?.Date == DateTime.Today) ?? _appts.FirstOrDefault() : _appts.FirstOrDefault(a => a.Id == _selectedAppt.Id) ?? _appts.FirstOrDefault();
         }
@@ -271,6 +280,8 @@
     private static Appointment MapAppointment(CommunicationAppointmentDto dto) => new()
     {
         Id = dto.AppointmentId,
+        AccountId = dto.AccountId,
+        ContactId = dto.ContactId,
         AccountName = dto.AccountName,
         ContactName = dto.ContactName,
         Type = dto.Type,
@@ -299,7 +310,21 @@
         ModifiedDateUtc = dto.ModifiedDateUtc
     };
 
-    private void OpenCreate() { _form = new AppointmentForm { Id = Guid.Empty, Type = "Coverage Review", Channel = "Phone Call", Status = "Scheduled", Duration = "30 min", SendConfirmation = true, SendReminder = true, ScheduledDate = DateTime.Today, ScheduledTimeText = DateTime.Now.AddHours(1).ToString("HH:mm") }; _showForm = true; }
+    private void OpenCreate()
+    {
+        var next = DateTime.Now.AddHours(1);
+        _form = new AppointmentForm { Type = _apptTypes.FirstOrDefault() ?? "", Channel = _channels.FirstOrDefault() ?? "", Status = _statuses.FirstOrDefault() ?? "", Duration = _durations.FirstOrDefault() ?? "", ScheduledDate = next.Date, ScheduledTimeText = next.ToString("HH:mm") };
+        _showForm = true;
+    }
+
+    private void ChangeAccount()
+    {
+        _form!.AccountName = _directory.Choices.FirstOrDefault(x => x.Kind == "Account" && Guid.TryParse(x.Key, out var id) && id == _form.AccountId)?.Label ?? "";
+        _form.ContactId = null;
+        _form.ContactName = "";
+    }
+
+    private void ChangeContact() => _form!.ContactName = _directory.Choices.FirstOrDefault(x => x.Kind == "Contact" && Guid.TryParse(x.Key, out var id) && id == _form.ContactId)?.Label ?? "";
     private void OpenEdit(Appointment appt) { _form = AppointmentForm.From(appt); _showForm = true; }
     private void SelectAppointment(Appointment appt) => _selectedAppt = appt;
     private void OpenSelectedEdit() { if (_selectedAppt is not null) OpenEdit(_selectedAppt); }
@@ -313,6 +338,8 @@
         await ExecuteActionAsync(_form.Id == Guid.Empty ? "Appointment scheduled" : "Appointment updated", async () =>
         {
             var request = _form.ToRequest(_tenantId);
+            request.AccountId = _form.AccountId;
+            request.ContactId = _form.ContactId;
             if (_form.Id == Guid.Empty)
             {
                 await Api.CreateCommunicationAppointmentAsync(request);
@@ -350,7 +377,7 @@
         _confirmTarget = appt;
         _confirmKind = status == "Cancelled" ? "danger" : "warning";
         _confirmTitle = status == "Cancelled" ? "Cancel appointment?" : "Mark appointment as rescheduled?";
-        _confirmMessage = status == "Cancelled" ? $"Cancel <strong>{appt.Type}</strong> for <strong>{appt.AccountName}</strong>? Confirmation and reminder workflow will be stopped." : $"Mark <strong>{appt.Type}</strong> for <strong>{appt.AccountName}</strong> as rescheduled? You can then schedule the replacement appointment.";
+        _confirmMessage = status == "Cancelled" ? $"Cancel {appt.Type} for {appt.AccountName}?" : $"Mark {appt.Type} for {appt.AccountName} as rescheduled? You can then schedule the replacement appointment.";
         _confirmButtonText = status == "Cancelled" ? "Cancel Appointment" : "Mark Rescheduled";
         _confirmButtonClass = status == "Cancelled" ? "um-btn-danger" : "um-btn-primary";
         _confirmAction = async () =>
@@ -380,9 +407,9 @@
     {
         _confirmTarget = appt;
         _confirmKind = "info";
-        _confirmTitle = "Send reminder now?";
-        _confirmMessage = $"Send an immediate appointment reminder for <strong>{appt.Type}</strong> to <strong>{appt.ContactName}</strong>?";
-        _confirmButtonText = "Send Reminder";
+        _confirmTitle = "Queue email reminder?";
+        _confirmMessage = $"Request email delivery for {appt.Type} to {appt.ContactName}? Requires documented reminder consent and an active provider.";
+        _confirmButtonText = "Queue reminder";
         _confirmButtonClass = "um-btn-primary";
         _confirmAction = async () => { await Api.SendCommunicationAppointmentReminderAsync(_tenantId, appt.Id); await LoadAsync(); };
     }
@@ -394,14 +421,15 @@
         await ExecuteActionAsync(title, async () =>
         {
             await _confirmAction();
-            CloseConfirm();
+            _confirmTarget = null;
+            _confirmAction = null;
         }, "Appointment workflow synced.", _confirmKind == "danger" ? "warning" : "info");
     }
 
     private void CloseConfirm() { if (_actionBusy) return; _confirmTarget = null; _confirmAction = null; }
     private void CloseForm() { if (_actionBusy) return; _showForm = false; _form = null; }
     private void NotifyValidation() => ShowToast("Validation required", "Please correct the highlighted appointment fields.", "warning");
-    private void ResetFilters() { _search = string.Empty; _typeFilter = string.Empty; _statusFilter = string.Empty; _ownerFilter = string.Empty; }
+    private void ResetFilters() { _tab = "all"; _search = string.Empty; _typeFilter = string.Empty; _statusFilter = string.Empty; _ownerFilter = string.Empty; }
     private void ShowToast(string title, string message, string kind = "success") { _toastTitle = title; _toastMessage = message; _toastKind = kind; _toastVisible = true; }
     private void HideToast() => _toastVisible = false;
 
@@ -423,7 +451,13 @@
         }
     }
 
-    private bool MatchTab(Appointment a) => _tab switch { "today" => a.ScheduledDate?.Date == DateTime.Today, "upcoming" => a.ScheduledDate?.Date > DateTime.Today && a.Status == "Scheduled", _ => true };
+    private bool MatchTab(Appointment a) => _tab switch
+    {
+        "today" => a.ScheduledDate?.Date == DateTime.Today,
+        "upcoming" => a.ScheduledDate?.Date > DateTime.Today && a.Status == "Scheduled",
+        "week" => IsThisWeek(a), "risk" => AtRisk(a), "reminders" => a.ReminderStatus == "Sent",
+        "scheduled" => a.Status == "Scheduled", "completed" => a.Status == "Completed", _ => true
+    };
     private static bool IsClosed(Appointment a) => a.Status is "Completed" or "Cancelled";
     private static bool IsThisWeek(Appointment a) { if (!a.ScheduledDate.HasValue) return false; var today = DateTime.Today; var monday = today.AddDays(-(int)today.DayOfWeek + (today.DayOfWeek == DayOfWeek.Sunday ? -6 : 1)); return a.ScheduledDate.Value.Date >= monday && a.ScheduledDate.Value.Date < monday.AddDays(7); }
     private static string StatusCss(string value) => value.ToLowerInvariant().Replace(" ", "-");
@@ -434,7 +468,7 @@
     {
         builder.OpenElement(0, "button");
         builder.AddAttribute(1, "type", "button");
-        builder.AddAttribute(2, "class", $"as-kpi-card {color}");
+        builder.AddAttribute(2, "class", $"as-kpi-card {color} {(_tab == filter ? "pc-kpi-card--active" : string.Empty)}");
         builder.AddAttribute(3, "onclick", EventCallback.Factory.Create(this, () => ApplyKpi(filter)));
         builder.OpenElement(4, "span");
         builder.AddAttribute(5, "class", "as-kpi-icon");
@@ -473,7 +507,13 @@
         }
         builder.CloseElement();
     };
-    private void ApplyKpi(string filter) { ResetFilters(); _tab = filter is "today" ? "today" : filter == "week" ? "all" : _tab; if (filter == "scheduled") _statusFilter = "Scheduled"; if (filter == "completed") _statusFilter = "Completed"; if (filter == "risk") _statusFilter = string.Empty; }
+    private void ApplyKpi(string filter)
+    {
+        var clear = _tab == filter;
+        ResetFilters();
+        if (!clear) _tab = filter;
+        _selectedAppt = FilteredAppts.FirstOrDefault();
+    }
 
     private async Task ResolveCurrentUserContextAsync()
     {
@@ -488,6 +528,8 @@
 
     private sealed class Appointment
     {
+        public Guid? AccountId { get; set; }
+        public Guid? ContactId { get; set; }
         public Guid Id { get; set; }
         public string AccountName { get; set; } = string.Empty;
         public string ContactName { get; set; } = string.Empty;
@@ -520,6 +562,8 @@
 
     private sealed class AppointmentForm
     {
+        public Guid? AccountId { get; set; }
+        public Guid? ContactId { get; set; }
         public Guid Id { get; set; }
         [Required, StringLength(200)] public string AccountName { get; set; } = string.Empty;
         [Required, StringLength(160)] public string ContactName { get; set; } = string.Empty;
@@ -536,7 +580,7 @@
         [Required] public DateTime? ScheduledDate { get; set; }
         [Required] public string ScheduledTimeText { get; set; } = string.Empty;
 
-        public static AppointmentForm From(Appointment a) => new() { Id = a.Id, AccountName = a.AccountName, ContactName = a.ContactName, Type = a.Type, Channel = a.Channel, Status = a.Status, Duration = a.Duration, Producer = a.Producer, CsrOwner = a.CsrOwner, Branch = a.Branch, Notes = a.Notes, SendConfirmation = a.SendConfirmation, SendReminder = a.SendReminder, ScheduledDate = a.ScheduledDate, ScheduledTimeText = a.ScheduledTime?.ToString("HH:mm") ?? string.Empty };
+        public static AppointmentForm From(Appointment a) => new() { Id = a.Id, AccountId = a.AccountId, ContactId = a.ContactId, AccountName = a.AccountName, ContactName = a.ContactName, Type = a.Type, Channel = a.Channel, Status = a.Status, Duration = a.Duration, Producer = a.Producer, CsrOwner = a.CsrOwner, Branch = a.Branch, Notes = a.Notes, SendConfirmation = a.SendConfirmation, SendReminder = a.SendReminder, ScheduledDate = a.ScheduledDate, ScheduledTimeText = a.ScheduledTime?.ToString("HH:mm") ?? string.Empty };
         public UpsertCommunicationAppointmentRequest ToRequest(Guid tenantId)
         {
             DateTime? scheduledTime = null;

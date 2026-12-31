@@ -85,6 +85,7 @@
             </div>
         </div>
         <div class="ci-hero__actions">
+            <a class="ci-btn ci-btn--light" href="/tenant/carriers/portals"><i class="bi bi-buildings"></i> Carrier portals</a>
             <button type="button" class="ci-btn ci-btn--light" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise @(_loading ? "ci-spin" : null)" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="ci-btn ci-btn--light" @onclick='() => SetKpi("attention")'><i class="bi bi-exclamation-octagon" aria-hidden="true"></i> Attention</button>
             <button type="button" class="ci-btn ci-btn--light" @onclick='() => SetTab("health")'><i class="bi bi-heart-pulse" aria-hidden="true"></i> Health</button>
@@ -187,7 +188,7 @@
             <aside class="ci-side-panel">
                 <section class="ci-panel-card">
                     <span class="ci-section-kicker"><i class="bi bi-speedometer2" aria-hidden="true"></i> Connectivity readiness</span>
-                    <div class="ci-score-card"><span>Enterprise score</span><small>config + health posture</small><strong>@ReadinessScore</strong></div>
+                    <div class="ci-score-card"><span>Connected</span><small>of reported statuses</small><strong>@ReadinessScore%</strong></div>
                     <div class="ci-readiness"><span style="width:@ReadinessScore%"></span></div>
                     <div class="ci-importance-list">
                         @foreach (var signal in ImportanceSignals)
@@ -256,7 +257,7 @@
     private int UnconfiguredCount => _rows.Count(r => r.Config is null);
     private int TotalErrors => _rows.Sum(ErrorCount);
     private string AverageUptimeLabel => _statuses.Count == 0 ? "-" : _statuses.Average(s => s.UptimePercent).ToString("F1", CultureInfo.CurrentCulture) + "%";
-    private int ReadinessScore => Math.Clamp(35 + ActiveCount * 7 + ConnectedCount * 8 - AttentionCount * 10 - UnconfiguredCount * 6, 0, 100);
+    private int ReadinessScore => _statuses.Count == 0 ? 0 : ConnectedCount * 100 / _statuses.Count;
     private string ActiveTitle => _activeTab switch { "active" => "Active carrier configurations", "attention" => "Carrier integration attention queue", "health" => "Carrier connectivity health", "settings" => "Carrier integration settings", _ => "Carrier integration command queue" };
     private IEnumerable<Signal> ImportanceSignals => [new("bi-check-circle", $"{ActiveCount:N0} active carrier configuration(s)."), new("bi-heart-pulse", $"{ConnectedCount:N0} carrier connection(s) are healthy."), new("bi-exclamation-triangle", $"{AttentionCount:N0} carrier row(s) need operational attention."), new("bi-plug", $"{UnconfiguredCount:N0} status record(s) do not have configuration coverage.")];
 
@@ -274,8 +275,8 @@
         _loadError = null;
         try
         {
-            var configs = await Api.SearchIntegrationConfigItemsAsync(_tenantId, Kind, _search, pageSize: 250);
-            var statuses = await Api.SearchCarrierIntegrationStatusesAsync(_tenantId, pageSize: 250);
+            var configs = await Api.IntegrationRegisterAsync(_tenantId, Kind, null);
+            var statuses = await Api.CarrierStatusRegisterAsync(_tenantId);
             _configs.Clear();
             _configs.AddRange(configs?.Items ?? []);
             _statuses.Clear();
@@ -301,7 +302,8 @@
         var matched = new HashSet<Guid>();
         foreach (var config in _configs.OrderBy(c => c.SortOrder).ThenBy(c => c.Name))
         {
-            var status = _statuses.FirstOrDefault(s => !matched.Contains(s.CarrierIntegrationId) && IsStatusMatch(config, s));
+            var matches = _statuses.Where(s => IsStatusMatch(config, s)).Take(2).ToArray();
+            var status = matches.Length == 1 && _configs.Count(c => IsStatusMatch(c, matches[0])) == 1 ? matches[0] : null;
             if (status is not null) matched.Add(status.CarrierIntegrationId);
             _rows.Add(new($"cfg-{config.IntegrationConfigItemId}", config, status));
         }
@@ -335,7 +337,7 @@
     {
         if (row.Config is not null) { OpenEdit(row.Config); return; }
         _editId = null;
-        _form = new() { Code = Slug(row.Status?.CarrierName ?? string.Empty), Name = row.Status?.CarrierName ?? string.Empty, Category = "Carrier Connectivity", Description = row.Status?.ErrorMessage, ConfigurationJson = "{}", SortOrder = _configs.Count + 1, IsActive = true };
+        _form = new() { Code = Slug(row.Status?.CarrierName ?? string.Empty), Name = row.Status?.CarrierName ?? string.Empty, Category = "Carrier Connectivity", ConfigurationJson = System.Text.Json.JsonSerializer.Serialize(new { carrierId = row.Status?.CarrierId }), SortOrder = _configs.Count + 1, IsActive = true };
         _showForm = true;
     }
     private void OpenEdit(IntegrationConfigItemDto item) { _editId = item.IntegrationConfigItemId; _form = new() { Code = item.Code, Name = item.Name, Category = item.Category, Description = item.Description, ConfigurationJson = item.ConfigurationJson, SortOrder = item.SortOrder, IsActive = item.IsActive }; _showForm = true; }
@@ -397,8 +399,18 @@
     private void ShowToast(string message, string kind = "success") { _toastMessage = message; _toastKind = kind; _toastVisible = true; }
     private void HideToast() => _toastVisible = false;
 
-    private static bool IsStatusMatch(IntegrationConfigItemDto config, CarrierIntegrationStatusDto status) => Normalize(config.Name) == Normalize(status.CarrierName) || Normalize(config.Code) == Normalize(status.CarrierName) || Normalize(status.CarrierName).Contains(Normalize(config.Name), StringComparison.OrdinalIgnoreCase) || Normalize(config.Name).Contains(Normalize(status.CarrierName), StringComparison.OrdinalIgnoreCase);
-    private static string Normalize(string? value) => new((value ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+    private static bool IsStatusMatch(IntegrationConfigItemDto config, CarrierIntegrationStatusDto status)
+    {
+        if (config.TenantId != status.TenantId || status.CarrierId == Guid.Empty || string.IsNullOrWhiteSpace(config.ConfigurationJson)) return false;
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(config.ConfigurationJson);
+            if (json.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            var fields = json.RootElement.EnumerateObject().Where(p => p.Name.Equals("carrierId", StringComparison.OrdinalIgnoreCase)).ToArray();
+            return fields.Length == 1 && fields[0].Value.ValueKind == System.Text.Json.JsonValueKind.String && fields[0].Value.TryGetGuid(out var id) && id == status.CarrierId;
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+    }
     private static bool Contains(string? value, string term) => !string.IsNullOrWhiteSpace(value) && value.Contains(term, StringComparison.OrdinalIgnoreCase);
     private static string CarrierName(CarrierRow row) => row.Config?.Name ?? row.Status?.CarrierName ?? "Carrier integration";
     private static string CarrierSubtext(CarrierRow row) => row.Config?.Code ?? row.Status?.CarrierId.ToString() ?? "No code";
@@ -408,7 +420,7 @@
     private static double Uptime(CarrierRow row) => row.Status?.UptimePercent ?? 0;
     private static int ErrorCount(CarrierRow row) => row.Status?.ErrorCount ?? 0;
     private static int SuccessCount(CarrierRow row) => row.Status?.SuccessCount ?? 0;
-    private static bool IsConnected(CarrierRow row) => ConnectionStatus(row).Equals("Connected", StringComparison.OrdinalIgnoreCase) || ConnectionStatus(row).Equals("Healthy", StringComparison.OrdinalIgnoreCase) || ConnectionStatus(row).Equals("Online", StringComparison.OrdinalIgnoreCase) || Uptime(row) >= 99;
+    private static bool IsConnected(CarrierRow row) => row.Status is not null && (ConnectionStatus(row).Equals("Connected", StringComparison.OrdinalIgnoreCase) || ConnectionStatus(row).Equals("Healthy", StringComparison.OrdinalIgnoreCase) || ConnectionStatus(row).Equals("Online", StringComparison.OrdinalIgnoreCase));
     private static bool NeedsAttention(CarrierRow row) => row.Config?.IsActive == false || row.Config is null || ErrorCount(row) > 0 || (!IsConnected(row) && row.Status is not null);
     private static int ImportanceScore(CarrierRow row) => (NeedsAttention(row) ? 1000 : 0) + ErrorCount(row) * 20 + (row.Config is null ? 120 : 0) + (row.Config?.IsActive == false ? 90 : 0) + (int)Math.Max(0, 100 - Uptime(row)) + (row.Config?.SortOrder ?? 0);
     private static string UptimeLabel(CarrierRow row) => row.Status is null ? "-" : Uptime(row).ToString("F1", CultureInfo.CurrentCulture) + "%";

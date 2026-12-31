@@ -6,7 +6,8 @@
 @inject ConfirmationDialogService Confirmations
 @inject IJSRuntime Js
 
-<PageTitle>Reports Library ? AMS</PageTitle>
+<PageTitle>Reports Library - AMS</PageTitle>
+<AnalyticsWorkspace>
 
 <AppPageHeader Title="Reports Library"
                Subtitle="Preview and export operational reports with verified data sources."
@@ -30,10 +31,10 @@
     <section class="arl-hero">
         <div class="arl-hero-main">
             <div class="arl-eyebrow"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Analytics reporting</div>
-            <h2>@_reports.Count.ToString("N0") enterprise report definitions</h2>
-            <p>Catalog entries without a verified source or the required permissions cannot be previewed or exported. Stored runs and scheduled delivery are unavailable.</p>
+            <h2>@_reports.Count(r => r.CanPreview) reports ready to explore</h2>
+            <p>Start with a live preview or browse the full catalog. Availability depends on your permissions and the connected data source.</p>
             <div class="arl-hero-meta">
-                <span><i class="bi bi-play-circle"></i> @_executions.Count.ToString("N0") recent runs</span>
+                <span><i class="bi bi-collection"></i> @_reports.Count.ToString("N0") catalog entries</span>
                 <span><i class="bi bi-file-earmark-excel"></i> @ExportableCount.ToString("N0") exportable</span>
                 <span><i class="bi bi-lightning-charge"></i> @ExecutiveCount.ToString("N0") executive priority</span>
             </div>
@@ -43,7 +44,7 @@
                 @foreach (var report in PriorityReports)
                 {
                     <button type="button" class="arl-priority-item" @onclick="() => OpenPreviewAsync(report)">
-                        <span class="arl-risk arl-risk--@PriorityCss(ReportPriority(report))">@ReportScore(report)</span>
+                        <span class="arl-risk"><i class="bi bi-file-earmark-bar-graph"></i></span>
                         <div><strong>@report.ReportName</strong><small>@ReportAction(report)</small></div>
                         <i class="bi bi-chevron-right" aria-hidden="true"></i>
                     </button>
@@ -328,6 +329,7 @@
 @@keyframes um-shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-4px)} 75%{transform:translateX(4px)} }
 </style>
 
+</AnalyticsWorkspace>
 @code {
     private readonly TabItem[] _tabs =
     [
@@ -378,12 +380,13 @@
     private int OperationalCount => _reports.Count(IsOperationalReport);
     private IEnumerable<ReportExecutionDto> SelectedExecutions => _selected is null ? [] : _executions.Where(e => e.ReportDefinitionId == _selected.ReportDefinitionId).OrderByDescending(e => e.CreatedDateUtc);
     private IEnumerable<ReportScheduleDto> SelectedSchedules => _selected is null ? [] : _schedules.Where(s => s.ReportDefinitionId == _selected.ReportDefinitionId).OrderBy(s => s.NextRunDateUtc);
-    private IEnumerable<ReportDefinitionDto> PriorityReports => _reports.OrderByDescending(r => ReportScore(r)).ThenBy(r => r.ReportName).Take(4);
+    private IEnumerable<ReportDefinitionDto> PriorityReports => _reports.Where(r => r.CanPreview).OrderByDescending(IsExportable).ThenBy(r => r.ReportName).Take(4);
     private IEnumerable<ReportDefinitionDto> ScheduleReportOptions => _reports.OrderByDescending(r => ReportScore(r)).ThenBy(r => r.ReportName);
 
     private IEnumerable<KpiItem> Kpis =>
     [
         new("all", "Reports", "bi-file-earmark-bar-graph", _reports.Count.ToString("N0"), "definitions", "Show all report definitions"),
+        new("available", "Ready to preview", "bi-eye", _reports.Count(r => r.CanPreview).ToString("N0"), "connected reports", "Show only reports you can open"),
         new("executive", "Executive", "bi-lightning-charge", ExecutiveCount.ToString("N0"), "high value", "Filter executive and analytics reports"),
         new("scheduled", "Saved Schedules", "bi-calendar-check", ScheduledCount.ToString("N0"), "enabled configurations", "Filter reports with enabled schedule configurations"),
         new("recent", "Recent Runs", "bi-play-circle", RecentRunCount.ToString("N0"), "executions", "Filter recently run reports"),
@@ -416,10 +419,10 @@
         _loadError = null;
         try
         {
-            var defs = await Api.SearchReportDefinitionsAsync(null);
+            var defs = await Api.LoadAnalyticsCatalogAsync();
             var execs = await Api.SearchReportExecutionsAsync(_tenantId, null);
             var schedules = await Api.SearchReportSchedulesAsync(_tenantId, null);
-            _reports = defs?.Items.ToList() ?? [];
+            _reports = defs.Items.ToList();
             _executions = execs?.Items.ToList() ?? [];
             _schedules = schedules?.Items.ToList() ?? [];
             ApplyFilter();
@@ -451,10 +454,11 @@
             .Where(r => string.IsNullOrWhiteSpace(_moduleFilter) || r.ModuleCode == _moduleFilter)
             .Where(r => string.IsNullOrWhiteSpace(_formatFilter) || r.OutputFormats.Contains(_formatFilter, StringComparison.OrdinalIgnoreCase))
             .Where(MatchesActiveView)
-            .OrderByDescending(ReportScore)
+            .OrderByDescending(r => r.CanPreview)
             .ThenBy(r => r.ModuleCode)
             .ThenBy(r => r.ReportName)
             .ToList();
+        if (_selected is null || !_filtered.Contains(_selected)) _selected = _filtered.FirstOrDefault();
     }
 
     private bool MatchesSearch(ReportDefinitionDto report)
@@ -470,6 +474,7 @@
 
     private bool MatchesActiveView(ReportDefinitionDto report) => _activeTab switch
     {
+        "available" => report.CanPreview,
         "executive" => IsExecutiveReport(report),
         "scheduled" => IsScheduled(report.ReportDefinitionId),
         "recent" => _executions.Any(e => e.ReportDefinitionId == report.ReportDefinitionId),

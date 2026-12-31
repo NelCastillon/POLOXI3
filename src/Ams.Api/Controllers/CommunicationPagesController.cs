@@ -197,7 +197,6 @@ END;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(schemaSql, cancellationToken: cancellationToken));
-        await cn.ExecuteAsync(new CommandDefinition(seedSql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
     }
 
     private async Task EnsureOutreachDataAsync(Guid tenantId, CancellationToken cancellationToken)
@@ -242,7 +241,6 @@ END;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(schemaSql, cancellationToken: cancellationToken));
-        await cn.ExecuteAsync(new CommandDefinition(seedSql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
     }
 
     [HttpGet("campaigns")]
@@ -414,12 +412,22 @@ AND NOT EXISTS(SELECT 1 FROM Core.Notification WHERE TenantId=@TenantId AND Enti
         return NoContent();
     }
 
+    private static async Task<int> UpdateWithAuditAsync(System.Data.IDbConnection cn, string sql, object parameters, CancellationToken ct, int expected = 1)
+    {
+        using var transaction = cn.BeginTransaction();
+        var count = await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, parameters, transaction, cancellationToken: ct));
+        if (count != expected) return 0;
+        transaction.Commit();
+        return count;
+    }
+
     [HttpGet("appointments")]
     public async Task<IActionResult> GetAppointments([FromQuery] Guid tenantId, [FromQuery] string? searchTerm, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureAppointmentDataAsync(tenantId, cancellationToken);
         const string sql = @"
-SELECT AppointmentId, TenantId, AccountName, ContactName, Type, Channel, Status, Duration, Producer, CsrOwner, Branch, Notes, Outcome, OutcomeNotes, FollowUp, SendConfirmation, SendReminder, ScheduledDate, ScheduledTime, ConfirmationStatus, ReminderStatus, SlaStatus, SourceSystem, SyncStatus, LastReminderSentUtc, LastSyncedDateUtc, CreatedDateUtc, ModifiedDateUtc
+SELECT AppointmentId, TenantId, AccountId, ContactId, AccountName, ContactName, Type, Channel, Status, Duration, Producer, CsrOwner, Branch, Notes, Outcome, OutcomeNotes, FollowUp, SendConfirmation, SendReminder, ScheduledDate, ScheduledTime, ConfirmationStatus, ReminderStatus, SlaStatus, SourceSystem, SyncStatus, LastReminderSentUtc, LastSyncedDateUtc, CreatedDateUtc, ModifiedDateUtc
 FROM Comms.Appointment
 WHERE TenantId = @TenantId AND IsDeleted = 0
   AND (@SearchTerm IS NULL OR @SearchTerm = '' OR AccountName LIKE '%' + @SearchTerm + '%' OR ContactName LIKE '%' + @SearchTerm + '%' OR Type LIKE '%' + @SearchTerm + '%' OR Producer LIKE '%' + @SearchTerm + '%' OR CsrOwner LIKE '%' + @SearchTerm + '%')
@@ -432,68 +440,84 @@ ORDER BY ScheduledDate, ScheduledTime, AccountName;";
     [HttpPost("appointments")]
     public async Task<IActionResult> CreateAppointment([FromBody] UpsertCommunicationAppointmentRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(request.TenantId)) return Forbid();
         await EnsureAppointmentDataAsync(request.TenantId, cancellationToken);
         var id = Guid.NewGuid();
         const string sql = @"
-INSERT INTO Comms.Appointment (AppointmentId,TenantId,AccountName,ContactName,Type,Channel,Status,Duration,Producer,CsrOwner,Branch,Notes,Outcome,OutcomeNotes,FollowUp,SendConfirmation,SendReminder,ScheduledDate,ScheduledTime,ConfirmationStatus,ReminderStatus,SlaStatus,SourceSystem,SyncStatus,LastSyncedDateUtc,CreatedDateUtc,IsDeleted)
-VALUES (@AppointmentId,@TenantId,@AccountName,@ContactName,@Type,@Channel,@Status,@Duration,@Producer,@CsrOwner,@Branch,@Notes,N'',N'',N'',@SendConfirmation,@SendReminder,@ScheduledDate,@ScheduledTime,CASE WHEN @SendConfirmation=1 THEN N'Pending' ELSE N'Not Required' END,CASE WHEN @SendReminder=1 THEN N'Scheduled' ELSE N'Not Required' END,@SlaStatus,N'AMS',N'Synced',SYSUTCDATETIME(),SYSUTCDATETIME(),0);
+INSERT INTO Comms.Appointment (AppointmentId,TenantId,AccountId,ContactId,AccountName,ContactName,Type,Channel,Status,Duration,Producer,CsrOwner,Branch,Notes,Outcome,OutcomeNotes,FollowUp,SendConfirmation,SendReminder,ScheduledDate,ScheduledTime,ConfirmationStatus,ReminderStatus,SlaStatus,SourceSystem,SyncStatus,LastSyncedDateUtc,CreatedDateUtc,IsDeleted)
+VALUES (@AppointmentId,@TenantId,@AccountId,@ContactId,@AccountName,@ContactName,@Type,@Channel,@Status,@Duration,@Producer,@CsrOwner,@Branch,@Notes,N'',N'',N'',@SendConfirmation,@SendReminder,@ScheduledDate,@ScheduledTime,CASE WHEN @SendConfirmation=1 THEN N'Pending' ELSE N'Not Required' END,CASE WHEN @SendReminder=1 THEN N'Pending' ELSE N'Not Required' END,@SlaStatus,N'AMS',N'Synced',SYSUTCDATETIME(),SYSUTCDATETIME(),0);
 INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,N'Created',N'Appointment scheduled from Tenant Appointment Control Center.',SYSUTCDATETIME(),0);
 INSERT INTO Comms.AppointmentProviderSync (TenantId,AppointmentId,ProviderName,SyncStatus,ExternalAppointmentId,LastSyncDateUtc,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,N'AMS Calendar',N'Synced',CONVERT(nvarchar(160),@AppointmentId),SYSUTCDATETIME(),N'Appointment synchronized to tenant schedule.',SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, ToAppointmentParams(id, request), cancellationToken: cancellationToken));
+        if (!await ResolveContactAsync(cn, request, cancellationToken)) return BadRequest("Select a current account and contact.");
+        using var tx = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql, ToAppointmentParams(id, request), tx, cancellationToken: cancellationToken));
+        tx.Commit();
         return Ok(new { id });
     }
 
     [HttpPut("appointments/{id:guid}")]
     public async Task<IActionResult> UpdateAppointment(Guid id, [FromBody] UpsertCommunicationAppointmentRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(request.TenantId)) return Forbid();
         await EnsureAppointmentDataAsync(request.TenantId, cancellationToken);
         const string sql = @"
 UPDATE Comms.Appointment
-SET AccountName=@AccountName, ContactName=@ContactName, Type=@Type, Channel=@Channel, Status=@Status, Duration=@Duration, Producer=@Producer, CsrOwner=@CsrOwner, Branch=@Branch, Notes=@Notes, SendConfirmation=@SendConfirmation, SendReminder=@SendReminder, ScheduledDate=@ScheduledDate, ScheduledTime=@ScheduledTime, ConfirmationStatus=CASE WHEN @SendConfirmation=1 AND ConfirmationStatus='Not Required' THEN N'Pending' WHEN @SendConfirmation=0 THEN N'Not Required' ELSE ConfirmationStatus END, ReminderStatus=CASE WHEN @SendReminder=1 AND ReminderStatus='Not Required' THEN N'Scheduled' WHEN @SendReminder=0 THEN N'Not Required' ELSE ReminderStatus END, SlaStatus=@SlaStatus, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME()
+SET AccountId=@AccountId, ContactId=@ContactId, AccountName=@AccountName, ContactName=@ContactName, Type=@Type, Channel=@Channel, Status=@Status, Duration=@Duration, Producer=@Producer, CsrOwner=@CsrOwner, Branch=@Branch, Notes=@Notes, SendConfirmation=@SendConfirmation, SendReminder=@SendReminder, ScheduledDate=@ScheduledDate, ScheduledTime=@ScheduledTime, ConfirmationStatus=CASE WHEN @SendConfirmation=1 AND ConfirmationStatus='Not Required' THEN N'Pending' WHEN @SendConfirmation=0 THEN N'Not Required' ELSE ConfirmationStatus END, ReminderStatus=CASE WHEN @SendReminder=0 THEN N'Not Required' WHEN ReminderStatus='Not Required' OR ScheduledDate<>@ScheduledDate OR ScheduledTime<>@ScheduledTime OR ContactId<>@ContactId THEN N'Pending' ELSE ReminderStatus END, SlaStatus=@SlaStatus, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME()
 WHERE AppointmentId=@AppointmentId AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
 INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,N'Updated',N'Appointment details updated.',SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, ToAppointmentParams(id, request), cancellationToken: cancellationToken));
+        if (!await ResolveContactAsync(cn, request, cancellationToken)) return BadRequest("Select a current account and contact.");
+        var affected = await UpdateWithAuditAsync(cn, sql, ToAppointmentParams(id, request), cancellationToken);
         return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("appointments/{id:guid}/outcome")]
     public async Task<IActionResult> LogAppointmentOutcome(Guid id, [FromQuery] Guid tenantId, [FromBody] AppointmentOutcomeRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureAppointmentDataAsync(tenantId, cancellationToken);
         var status = request.Outcome.StartsWith("Completed", StringComparison.OrdinalIgnoreCase) ? "Completed" : request.Outcome.StartsWith("No Answer", StringComparison.OrdinalIgnoreCase) ? "No Answer" : request.Outcome.StartsWith("Rescheduled", StringComparison.OrdinalIgnoreCase) ? "Rescheduled" : "Cancelled";
         const string sql = @"
 UPDATE Comms.Appointment SET Status=@Status, Outcome=@Outcome, OutcomeNotes=@Notes, FollowUp=@FollowUp, SlaStatus=CASE WHEN @Status='Completed' THEN N'Met' ELSE N'Closed' END, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE AppointmentId=@AppointmentId AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
 INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,N'Outcome Logged',@Outcome,SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { AppointmentId = id, TenantId = tenantId, Status = status, request.Outcome, Notes = request.Notes ?? string.Empty, FollowUp = request.FollowUp ?? "None" }, cancellationToken: cancellationToken));
+        var affected = await UpdateWithAuditAsync(cn, sql, new { AppointmentId = id, TenantId = tenantId, Status = status, request.Outcome, Notes = request.Notes ?? string.Empty, FollowUp = request.FollowUp ?? "None" }, cancellationToken);
         return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("appointments/{id:guid}/status")]
     public async Task<IActionResult> UpdateAppointmentStatus(Guid id, [FromQuery] Guid tenantId, [FromBody] AppointmentStatusRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureAppointmentDataAsync(tenantId, cancellationToken);
         const string sql = @"
 UPDATE Comms.Appointment SET Status=@Status, SlaStatus=CASE WHEN @Status='Cancelled' THEN N'Closed' WHEN @Status='Rescheduled' THEN N'At Risk' WHEN @Status='Completed' THEN N'Met' ELSE N'On Track' END, ConfirmationStatus=CASE WHEN @Status='Cancelled' THEN N'Cancelled' ELSE ConfirmationStatus END, ReminderStatus=CASE WHEN @Status='Cancelled' THEN N'Cancelled' ELSE ReminderStatus END, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE AppointmentId=@AppointmentId AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
 INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,@Status,COALESCE(@Reason,N''),SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { AppointmentId = id, TenantId = tenantId, request.Status, request.Reason }, cancellationToken: cancellationToken));
+        var affected = await UpdateWithAuditAsync(cn, sql, new { AppointmentId = id, TenantId = tenantId, request.Status, request.Reason }, cancellationToken);
         return affected == 0 ? NotFound() : NoContent();
     }
 
-    [HttpPost("appointments/{id:guid}/reminder")]
-    public async Task<IActionResult> SendAppointmentReminder(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
+    private static async Task<bool> ResolveContactAsync(System.Data.IDbConnection cn, UpsertCommunicationAppointmentRequest request, CancellationToken ct)
     {
-        await EnsureAppointmentDataAsync(tenantId, cancellationToken);
-        const string sql = @"
-UPDATE Comms.Appointment SET ReminderStatus=N'Sent', LastReminderSentUtc=SYSUTCDATETIME(), SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE AppointmentId=@AppointmentId AND TenantId=@TenantId AND IsDeleted=0;
-INSERT INTO Comms.AppointmentReminder (TenantId,AppointmentId,Channel,Status,ScheduledDateUtc,SentDateUtc,Message,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,N'Tenant Preference',N'Sent',SYSUTCDATETIME(),SYSUTCDATETIME(),N'Appointment reminder sent from Tenant Appointment Control Center.',SYSUTCDATETIME(),0);
-INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@AppointmentId,N'Reminder Sent',N'Manual reminder sent.',SYSUTCDATETIME(),0);";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { AppointmentId = id, TenantId = tenantId }, cancellationToken: cancellationToken));
-        return affected == 0 ? NotFound() : NoContent();
+        if (request.AccountId is null && request.ContactId is null) return true;
+        var pair = await cn.QuerySingleOrDefaultAsync<(string Account, string Contact)>(new CommandDefinition("""
+            SELECT a.AccountName,TRIM(CONCAT(c.FirstName,' ',c.LastName)) FROM Client.Account a
+            JOIN Client.Contact c ON c.TenantId=a.TenantId AND c.ContactId=@ContactId AND c.IsDeleted=0
+            WHERE a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.IsDeleted=0 AND (c.AccountId=a.AccountId OR EXISTS
+              (SELECT 1 FROM Client.AccountContact ac WHERE ac.TenantId=a.TenantId AND ac.ContactId=c.ContactId AND ac.AccountId=a.AccountId AND ac.IsActive=1 AND ac.IsDeleted=0))
+            """, new { request.TenantId, request.AccountId, request.ContactId }, cancellationToken: ct));
+        if (string.IsNullOrWhiteSpace(pair.Contact) || pair.Contact.Length>160 || pair.Account.Length>200) return false;
+        request.AccountName = pair.Account;
+        request.ContactName = pair.Contact;
+        return true;
     }
 
     private static object ToCampaignParams(Guid id, CommunicationCampaignDto request)
@@ -535,6 +559,8 @@ INSERT INTO Comms.AppointmentAuditLog (TenantId,AppointmentId,ActionName,Details
         {
             AppointmentId = id,
             request.TenantId,
+            request.AccountId,
+            request.ContactId,
             AccountName = request.AccountName.Trim(),
             ContactName = request.ContactName.Trim(),
             Type = string.IsNullOrWhiteSpace(request.Type) ? "Coverage Review" : request.Type.Trim(),
@@ -668,6 +694,7 @@ END;";
     [HttpGet("outreach")]
     public async Task<IActionResult> GetOutreach([FromQuery] Guid tenantId, [FromQuery] string? searchTerm, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureOutreachDataAsync(tenantId, cancellationToken);
         const string sql = @"
 SELECT OutreachContactId, TenantId, AccountName, ContactName, Email, Phone, Reason, Priority, AssignedTo, Producer, Branch, Status, LastOutcome, Notes, Attempts, OptedOut, LastContactDate, NextContactDate, SourceSystem, SyncStatus, LastSyncedDateUtc, CreatedDateUtc, ModifiedDateUtc
@@ -683,6 +710,7 @@ ORDER BY CASE Priority WHEN 'Critical' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' T
     [HttpPost("outreach")]
     public async Task<IActionResult> CreateOutreach([FromBody] UpsertCommunicationOutreachRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(request.TenantId)) return Forbid();
         await EnsureOutreachDataAsync(request.TenantId, cancellationToken);
         var id = Guid.NewGuid();
         const string sql = @"
@@ -698,84 +726,106 @@ INSERT INTO Comms.OutreachProviderSync (TenantId,OutreachContactId,ProviderName,
     [HttpPut("outreach/{id:guid}")]
     public async Task<IActionResult> UpdateOutreach(Guid id, [FromBody] UpsertCommunicationOutreachRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(request.TenantId)) return Forbid();
         await EnsureOutreachDataAsync(request.TenantId, cancellationToken);
         const string sql = @"
 UPDATE Comms.OutreachContact
 SET AccountName=@AccountName, ContactName=@ContactName, Email=@Email, Phone=@Phone, Reason=@Reason, Priority=@Priority, AssignedTo=@AssignedTo, Producer=@Producer, Branch=@Branch, Status=@Status, Notes=@Notes, OptedOut=@OptedOut, NextContactDate=@NextContactDate, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME()
 WHERE OutreachContactId=@OutreachContactId AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
 INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@OutreachContactId,N'Updated',N'Outreach record updated.',SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, ToOutreachParams(id, request), cancellationToken: cancellationToken));
+        var affected = await UpdateWithAuditAsync(cn, sql, ToOutreachParams(id, request), cancellationToken);
         return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("outreach/{id:guid}/log")]
     public async Task<IActionResult> LogOutreachAttempt(Guid id, [FromQuery] Guid tenantId, [FromBody] OutreachLogAttemptRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureOutreachDataAsync(tenantId, cancellationToken);
-        var status = request.Outcome.Equals("Opted Out", StringComparison.OrdinalIgnoreCase) ? "Opted Out" : request.Outcome.StartsWith("Reached — Completed", StringComparison.OrdinalIgnoreCase) || request.NextAction == "Remove from Queue" ? "Completed" : "In Progress";
+        var outcome = request.Outcome.Replace('—', '-').Trim();
+        var status = outcome.Equals("Opted Out", StringComparison.OrdinalIgnoreCase) ? "Opted Out" : outcome.Equals("Reached - Completed", StringComparison.OrdinalIgnoreCase) || request.NextAction == "Remove from Queue" ? "Completed" : "In Progress";
         const string sql = @"
 UPDATE Comms.OutreachContact
 SET Attempts=Attempts+1, LastOutcome=@Outcome, LastContactDate=SYSUTCDATETIME(), NextContactDate=@NextContactDate, Notes=CASE WHEN @Notes='' THEN Notes ELSE @Notes END, Status=@Status, OptedOut=CASE WHEN @Status='Opted Out' THEN 1 ELSE OptedOut END, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME()
 WHERE OutreachContactId=@OutreachContactId AND TenantId=@TenantId AND IsDeleted=0;
-INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@OutreachContactId,N'Attempt Logged',@Outcome,SYSUTCDATETIME(),0);";
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
+INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@OutreachContactId,N'Attempt Logged',@Outcome,SYSUTCDATETIME(),0);
+IF @AccountId IS NOT NULL OR @ContactId IS NOT NULL
+BEGIN
+    INSERT Client.AccountActivity (TenantId,AccountId,ActivityType,Title,RelatedEntityType,RelatedEntityId,OccurredAtUtc,CreatedByUserId,Metadata)
+    SELECT a.TenantId,a.AccountId,N'Communication',LEFT(CONCAT(N'Outreach: ',@Outcome),255),N'OutreachContact',@OutreachContactId,SYSUTCDATETIME(),@Actor,
+        (SELECT @ContactId ContactId FOR JSON PATH,WITHOUT_ARRAY_WRAPPER)
+    FROM Client.Account a JOIN Client.Contact c ON c.TenantId=a.TenantId AND c.ContactId=@ContactId AND c.IsDeleted=0
+    WHERE a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.IsDeleted=0 AND (c.AccountId=a.AccountId OR EXISTS
+      (SELECT 1 FROM Client.AccountContact ac WHERE ac.TenantId=a.TenantId AND ac.ContactId=c.ContactId AND ac.AccountId=a.AccountId AND ac.IsActive=1 AND ac.IsDeleted=0));
+    IF @@ROWCOUNT<>1 THROW 53704,'The selected account contact is not active.',1;
+END;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { OutreachContactId = id, TenantId = tenantId, request.Outcome, NextContactDate = request.NextContactDate, Notes = request.Notes?.Trim() ?? string.Empty, Status = status }, cancellationToken: cancellationToken));
+        int affected;
+        try
+        {
+            affected = await UpdateWithAuditAsync(cn, sql, new { OutreachContactId = id, TenantId = tenantId, request.Outcome, request.AccountId, request.ContactId, Actor = AuthenticatedRequestContext.GetUserId(User), NextContactDate = request.NextContactDate, Notes = request.Notes?.Trim() ?? string.Empty, Status = status }, cancellationToken);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 53704) { return Conflict(ex.Message); }
         return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("outreach/assign")]
     public async Task<IActionResult> AssignOutreach([FromQuery] Guid tenantId, [FromBody] OutreachAssignRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureOutreachDataAsync(tenantId, cancellationToken);
         const string sql = @"
 UPDATE Comms.OutreachContact SET AssignedTo=@AssignedTo, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND OutreachContactId IN @Ids AND IsDeleted=0;
-INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) SELECT @TenantId, value, N'Assigned', @AssignedTo, SYSUTCDATETIME(), 0 FROM STRING_SPLIT(@IdList, ',');";
+IF @@ROWCOUNT<>@Expected RETURN;
+INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) SELECT TenantId,OutreachContactId,N'Assigned',@AssignedTo,SYSUTCDATETIME(),0 FROM Comms.OutreachContact WHERE TenantId=@TenantId AND OutreachContactId IN @Ids AND IsDeleted=0;
+SELECT @@ROWCOUNT;";
         var ids = request.OutreachContactIds?.Where(x => x != Guid.Empty).Distinct().ToArray() ?? [];
         if (ids.Length == 0 || string.IsNullOrWhiteSpace(request.AssignedTo)) return BadRequest();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, Ids = ids, IdList = string.Join(',', ids), AssignedTo = request.AssignedTo.Trim() }, cancellationToken: cancellationToken));
+        var affected = await UpdateWithAuditAsync(cn, sql, new { TenantId = tenantId, Ids = ids, Expected = ids.Length, AssignedTo = request.AssignedTo.Trim() }, cancellationToken, ids.Length);
+        if (affected == 0) return Conflict("The selection changed. Refresh the outreach queue.");
         return Ok(new { count = affected });
     }
 
     [HttpPost("outreach/{id:guid}/status")]
     public async Task<IActionResult> UpdateOutreachStatus(Guid id, [FromQuery] Guid tenantId, [FromBody] OutreachStatusRequest request, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureOutreachDataAsync(tenantId, cancellationToken);
         const string sql = @"
 UPDATE Comms.OutreachContact SET Status=@Status, OptedOut=CASE WHEN @Status='Opted Out' THEN 1 ELSE OptedOut END, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE OutreachContactId=@OutreachContactId AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
 INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@OutreachContactId,@Status,COALESCE(@Reason,N''),SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { OutreachContactId = id, TenantId = tenantId, request.Status, request.Reason }, cancellationToken: cancellationToken));
+        var affected = await UpdateWithAuditAsync(cn, sql, new { OutreachContactId = id, TenantId = tenantId, request.Status, request.Reason }, cancellationToken);
         return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("outreach/batch-sms")]
-    public async Task<IActionResult> SendOutreachBatchSms([FromQuery] Guid tenantId, [FromBody] OutreachBatchSmsRequest request, CancellationToken cancellationToken)
+    public IActionResult SendOutreachBatchSms([FromQuery] Guid tenantId, [FromBody] OutreachBatchSmsRequest request, CancellationToken cancellationToken)
     {
-        await EnsureOutreachDataAsync(tenantId, cancellationToken);
-        if (!request.TcpaConsentConfirmed || string.IsNullOrWhiteSpace(request.Message)) return BadRequest();
-        var ids = request.OutreachContactIds?.Where(x => x != Guid.Empty).Distinct().ToArray() ?? [];
-        if (ids.Length == 0) return BadRequest();
-        const string sql = @"
-INSERT INTO Comms.OutreachDelivery (TenantId,OutreachContactId,Channel,TemplateName,Message,Status,SentDateUtc,CreatedDateUtc,IsDeleted)
-SELECT @TenantId, OutreachContactId, N'SMS', @TemplateName, @Message, N'Sent', SYSUTCDATETIME(), SYSUTCDATETIME(), 0 FROM Comms.OutreachContact WHERE TenantId=@TenantId AND OutreachContactId IN @Ids AND IsDeleted=0 AND (@HonorOptOut=0 OR OptedOut=0);
-UPDATE Comms.OutreachContact SET LastOutcome=N'SMS Sent', LastContactDate=SYSUTCDATETIME(), Attempts=Attempts+1, Status=CASE WHEN Status='Open' THEN N'In Progress' ELSE Status END, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND OutreachContactId IN @Ids AND IsDeleted=0 AND (@HonorOptOut=0 OR OptedOut=0);
-INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) SELECT @TenantId, OutreachContactId, N'Batch SMS Sent', @TemplateName, SYSUTCDATETIME(), 0 FROM Comms.OutreachContact WHERE TenantId=@TenantId AND OutreachContactId IN @Ids AND IsDeleted=0 AND (@HonorOptOut=0 OR OptedOut=0);";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, Ids = ids, Message = request.Message.Trim(), TemplateName = request.TemplateName?.Trim() ?? string.Empty, request.HonorOptOut }, cancellationToken: cancellationToken));
-        return Ok(new { count = affected });
+        if (!HasCampaignTenant(tenantId)) return Forbid();
+        return Problem(statusCode: 503, detail: "Outreach SMS delivery is not connected. Nothing was sent.");
     }
 
     [HttpDelete("outreach/{id:guid}")]
     public async Task<IActionResult> DeleteOutreach(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
+        if (!HasCampaignTenant(tenantId)) return Forbid();
         await EnsureOutreachDataAsync(tenantId, cancellationToken);
         const string sql = @"
 UPDATE Comms.OutreachContact SET IsDeleted=1, ModifiedDateUtc=SYSUTCDATETIME() WHERE OutreachContactId=@OutreachContactId AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT=0 RETURN;
+SELECT 1;
 INSERT INTO Comms.OutreachAuditLog (TenantId,OutreachContactId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@OutreachContactId,N'Deleted',N'Outreach record removed from active queue.',SYSUTCDATETIME(),0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { OutreachContactId = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        var affected = await UpdateWithAuditAsync(cn, sql, new { OutreachContactId = id, TenantId = tenantId }, cancellationToken);
         return affected == 0 ? NotFound() : NoContent();
     }
 }

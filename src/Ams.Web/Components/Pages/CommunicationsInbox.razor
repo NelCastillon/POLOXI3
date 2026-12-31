@@ -6,9 +6,11 @@
 @inject ApiClient Api
 @inject ConfirmationDialogService Confirmations
 @using Ams.Application.Features.Communications
+@using Ams.Application.Common.Dtos
 @using System.ComponentModel.DataAnnotations
 
-<PageTitle>Communications Inbox ? AMS</PageTitle>
+<PageTitle>Communications Inbox – AMS</PageTitle>
+<CommunicationWorkspace>
 
 @if (_toastVisible)
 {
@@ -25,7 +27,7 @@
 <!-- -- COMPOSE DIALOG ---------------------------------------------- -->
 @if (_showComposeDlg)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="() => _showComposeDlg = false">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal ci-action-modal" role="dialog" aria-modal="true" aria-labelledby="ci-compose-title" @onclick:stopPropagation="true">
         <div class="um-modal-header">
             <i class="bi @ChannelIcon(_compose.Channel)" aria-hidden="true"></i>
@@ -39,18 +41,19 @@
                     @foreach (var ch in _channels)
                     {
                         <button type="button" class="ci-ch-pill @(_compose.Channel == ch ? "ci-ch-active" : "")"
-                                @onclick="() => _compose.Channel = ch">
+                                @onclick="() => { _compose.Channel = ch; _compose.Template = string.Empty; }">
                             <i class="bi @ChannelIcon(ch)" aria-hidden="true"></i> @ch
                         </button>
                     }
                 </div>
                 <div class="um-form-grid" style="margin-top:.65rem;">
                     <div class="um-field"><label>Account / Contact <span class="text-danger">*</span></label>
-                        <InputSelect @bind-Value="_compose.Account" class="um-input"><option value="">Select account</option>@foreach (var account in _accountNames) { <option value="@account">@account</option> }</InputSelect>
+                        <InputSelect @bind-Value="_compose.Account" @bind-Value:after="() => _compose.ContactId = null" class="um-input"><option value="">Select account</option>@foreach (var account in _directory.Choices.Where(x => x.Kind == "Account")) { <option value="@account.Key">@account.Label</option> }</InputSelect>
+                        <label>Linked contact</label>
+                        <InputSelect @bind-Value="_compose.ContactId" class="um-input"><option value="">No recipient • record only</option>@foreach (var contact in _directory.Choices.Where(x => x.Kind == "Contact" && x.Channel == _compose.Account)) { <option value="@contact.Key">@contact.Label · @contact.Key?[..8]</option> }</InputSelect>
+                        <ValidationMessage For="() => _compose.ContactId" class="text-danger" />
                     </div>
-                    <div class="um-field"><label>To (Name or Address) <span class="text-danger">*</span></label>
-                        <InputText @bind-Value="_compose.ToAddress" class="um-input" placeholder="@(_compose.Channel=="SMS" ? "Phone number" : _compose.Channel=="Email" ? "email@domain.com" : "Recipient name")" />
-                    </div>
+                    <div class="um-field">This saves a conversation in AMS. It does not contact the client.</div>
                     @if (_compose.Channel == "Email")
                     {
                         <div class="um-field um-field--full"><label>Subject <span class="text-danger">*</span></label>
@@ -58,35 +61,23 @@
                         </div>
                     }
                     <div class="um-field"><label>Template</label>
-                        <InputSelect @bind-Value="_compose.Template" class="um-input"><option value="">Select template (optional)</option>@foreach (var template in _templates) { <option value="@template">@template</option> }</InputSelect>
+                        <InputSelect @bind-Value="_compose.Template" @bind-Value:after="ApplyComposeTemplate" class="um-input"><option value="">Select template (optional)</option>@foreach (var template in _directory.Templates(_compose.Channel)) { <option value="@template.Key">@template.Label</option> }</InputSelect>
                     </div>
                     <div class="um-field"><label>Priority</label>
-                        <InputSelect @bind-Value="_compose.Priority" class="um-input"><option>Normal</option><option>High</option><option>Urgent</option></InputSelect>
+                        <InputSelect @bind-Value="_compose.Priority" class="um-input">@foreach (var priority in _directory.Values("Priority")) { <option>@priority</option> }</InputSelect>
                     </div>
                     <div class="um-field um-field--full"><label>Message <span class="text-danger">*</span></label>
                         <InputTextArea @bind-Value="_compose.Body" class="um-input" rows="6" placeholder="@(_compose.Channel=="SMS" ? "Text message (160 chars recommended)?" : "Message body?")" />
                     </div>
-                    @if (_compose.Channel is "Email" or "Portal Message")
-                    {
-                        <div class="ci-attach-row">
-                            <button class="um-btn um-btn-ghost um-btn-xs">
-                                <i class="bi bi-paperclip" aria-hidden="true"></i> Attach File
-                            </button>
-                            @foreach (var a in _compose.Attachments)
-                            {
-                                <span class="ci-attach-chip">@a <button @onclick="() => RemoveAttachmentAsync(a)">?</button></span>
-                            }
-                        </div>
-                    }
                 </div>
             </div>
             <div class="um-modal-footer">
                 <button type="button" class="um-btn um-btn-ghost" @onclick="() => _showComposeDlg = false">Discard</button>
-                <button type="button" class="um-btn um-btn-ghost" @onclick="SaveDraft">
+                <button type="button" class="um-btn um-btn-ghost" @onclick="SaveDraft" disabled="@_savingMessage">
                     <i class="bi bi-floppy" aria-hidden="true"></i> Save Draft
                 </button>
-                <button type="submit" class="um-btn um-btn-primary">
-                    <i class="bi bi-send" aria-hidden="true"></i> Send
+                <button type="submit" class="um-btn um-btn-primary" disabled="@_savingMessage">
+                    <i class="bi bi-journal-plus" aria-hidden="true"></i> Record conversation
                 </button>
             </div>
         </EditForm>
@@ -97,7 +88,7 @@
 <!-- -- ASSIGN DIALOG ----------------------------------------------- -->
 @if (_showAssignDlg)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="() => _showAssignDlg = false">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal ci-compact-modal" role="dialog" aria-modal="true" aria-labelledby="ci-assign-title" @onclick:stopPropagation="true">
         <div class="um-modal-header"><i class="bi bi-person-check" aria-hidden="true"></i><span id="ci-assign-title">Assign Conversation</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="() => _showAssignDlg = false"><i class="bi bi-x-lg"></i></button></div>
         <EditForm Model="_assignForm" OnValidSubmit="ConfirmAssign">
@@ -204,27 +195,27 @@
 
         <div class="ci-nav-section">
             <div class="ci-nav-section-lbl">Views</div>
-            @NavItem("inbox",        "bi-inbox",           "All Inbox",    _messages.Count(m => !m.IsRead))
-            @NavItem("unassigned",   "bi-person-x",        "Unassigned",   _messages.Count(m => string.IsNullOrEmpty(m.AssignedTo) && !m.IsRead))
+            @NavItem("inbox",        "bi-inbox",           "All Inbox",    _messages.Count)
+            @NavItem("unassigned",   "bi-person-x",        "Unassigned",   UnassignedCount)
             @NavItem("escalated",    "bi-arrow-up-circle", "Escalated",    _messages.Count(m => m.IsEscalated))
-            @NavItem("mine",         "bi-person-check",    "Assigned to Me",_messages.Count(m => m.AssignedTo == _currentUser && !m.IsRead))
+            @NavItem("mine",         "bi-person-check",    "Assigned to Me",_messages.Count(m => m.AssignedTo == _currentUser))
             @NavItem("drafts",       "bi-floppy",          "Drafts",       _messages.Count(m => m.Status == "Draft"))
-            @NavItem("sent",         "bi-send",            "Sent",         0)
+            @NavItem("sent",         "bi-send",            "Sent",         _messages.Count(HasSent))
         </div>
 
         <div class="ci-nav-section">
             <div class="ci-nav-section-lbl">Group By</div>
-            @NavItem("by-account",   "bi-building",        "By Account",   0)
-            @NavItem("by-producer",  "bi-person-badge",    "By Producer",  0)
-            @NavItem("by-branch",    "bi-diagram-2",       "By Branch",    0)
+            @NavItem("by-account",   "bi-building",        "By Account",   _messages.Count)
+            @NavItem("by-producer",  "bi-person-badge",    "By Producer",  _messages.Count)
+            @NavItem("by-branch",    "bi-diagram-2",       "By Branch",    _messages.Count)
         </div>
 
         <div class="ci-nav-section">
             <div class="ci-nav-section-lbl">Channels</div>
-            @NavItem("ch-email",     "bi-envelope",        "Email",         _messages.Count(m => m.Channel=="Email"          && !m.IsRead))
-            @NavItem("ch-sms",       "bi-phone",           "SMS",           _messages.Count(m => m.Channel=="SMS"            && !m.IsRead))
-            @NavItem("ch-internal",  "bi-sticky",          "Internal Notes",_messages.Count(m => m.Channel=="Internal Note"  && !m.IsRead))
-            @NavItem("ch-portal",    "bi-globe",           "Portal",        _messages.Count(m => m.Channel=="Portal Message" && !m.IsRead))
+            @NavItem("ch-email",     "bi-envelope",        "Email",         _messages.Count(m => m.Channel == "Email"))
+            @NavItem("ch-sms",       "bi-phone",           "SMS",           _messages.Count(m => m.Channel == "SMS"))
+            @NavItem("ch-internal",  "bi-sticky",          "Internal Notes",_messages.Count(m => m.Channel == "Internal Note"))
+            @NavItem("ch-portal",    "bi-globe",           "Portal",        _messages.Count(m => m.Channel == "Portal Message"))
         </div>
 
     </aside>
@@ -242,11 +233,11 @@
             </select>
             <select class="e-input ci-sel" @bind="_statusFilter">
                 <option value="">All Status</option>
-                <option>Open</option><option>Pending</option><option>Resolved</option><option>Draft</option>
+                @foreach (var status in _messages.Select(m => m.Status).Distinct().Order()) { <option>@status</option> }
             </select>
             <select class="e-input ci-sel" @bind="_priorityFilter">
                 <option value="">All Priority</option>
-                <option>Urgent</option><option>High</option><option>Normal</option>
+                @foreach (var priority in _messages.Select(m => m.Priority).Distinct().Order()) { <option>@priority</option> }
             </select>
             <button class="um-btn um-btn-ghost um-btn-xs" @onclick="ResetFilters">
                 <i class="bi bi-x" aria-hidden="true"></i>
@@ -272,9 +263,7 @@
                 </div>
             }
 
-            @foreach (var msg in (_sortNewest
-                ? FilteredList.OrderByDescending(m => m.LastActivityAt)
-                : FilteredList.OrderBy(m => m.LastActivityAt)))
+            @foreach (var msg in OrderedList)
             {
                 <div class="ci-msg-row @(!msg.IsRead ? "ci-msg-unread" : "") @(_selected?.Id == msg.Id ? "ci-msg-selected" : "") @(msg.IsEscalated ? "ci-msg-escalated" : "")"
                      @onclick="() => SelectMessage(msg)">
@@ -531,7 +520,7 @@
                         @foreach (var ch in _channels)
                         {
                             <button class="ci-ch-pill ci-ch-pill-sm @(_reply.Channel == ch ? "ci-ch-active" : "")"
-                                    @onclick="() => _reply.Channel = ch">
+                                    @onclick="() => { _reply.Channel = ch; _reply.Template = string.Empty; }">
                                 <i class="bi @ChannelIcon(ch)" aria-hidden="true"></i>
                                 @if (ch != "Internal Note") { @ch } else { <span>Note</span> }
                             </button>
@@ -540,11 +529,8 @@
                     <div class="ci-reply-tools">
                         <select class="e-input ci-tpl-sel" @bind="_reply.Template" @bind:after="ApplyTemplate">
                             <option value="">Use template?</option>
-                            @foreach (var t in _templates) { <option>@t</option> }
+                            @foreach (var t in _directory.Templates(_reply.Channel)) { <option value="@t.Key">@t.Label</option> }
                         </select>
-                        <button class="um-btn um-btn-ghost um-btn-xs" title="Attach">
-                            <i class="bi bi-paperclip" aria-hidden="true"></i>
-                        </button>
                     </div>
                 </div>
 
@@ -580,7 +566,7 @@
                         <button class="um-btn um-btn-primary um-btn-sm" @onclick="SendReply"
                                 disabled="@(string.IsNullOrWhiteSpace(_reply.Body))">
                             <i class="bi @(_reply.Channel=="Internal Note" ? "bi-sticky" : "bi-send")" aria-hidden="true"></i>
-                            @(_reply.Channel=="Internal Note" ? "Add Note" : "Send Reply")
+                            @(_reply.Channel=="Internal Note" ? "Add Note" : "Record reply only")
                         </button>
                     </div>
                 </div>
@@ -591,6 +577,7 @@
 </div>
 </section>
 
+</CommunicationWorkspace>
 @code {
     Guid TenantId { get; set; }
     Guid TenantAdminUserId { get; set; }
@@ -619,7 +606,10 @@
     AssignForm _assignForm = new();
     EscalateForm _escalateForm = new();
 
-    const string _currentUser = "Sarah Kim";
+    private CommunicationDirectory _directory = new();
+    private string _currentUser => _directory.Actor;
+    private bool _savingMessage;
+    [SupplyParameterFromQuery(Name = "templateId")] public Guid? TemplateId { get; set; }
 
     ConversationThread? _selected = null;
 
@@ -627,12 +617,10 @@
     ReplyForm   _reply   = new();
 
     // -- Lookups ---------------------------------------------------
-    readonly string[] _channels     = { "Email", "SMS", "Internal Note", "Portal Message" };
-    readonly string[] _agents       = { "Sarah Kim", "James Park", "Kevin Obi", "Maria Santos", "Lisa Chen" };
-    readonly string[] _supervisors  = { "Diana Perez", "Robert Yamamoto" };
-    readonly string[] _escalationReasons = { "Complaint", "Coverage Dispute", "Legal Threat", "Regulatory Issue", "VIP Client", "Complex Situation", "Other" };
-    readonly string[] _accountNames = { "Sullivan Mfg. LLC", "Bridgewater Hotels", "Metro Freight Co.", "Apex Medical Group", "Dallas Roofing LLC", "Harbor View Marina", "Greenleaf Nurseries", "Sunrise Healthcare", "Pacific Coast Builders" };
-    readonly string[] _templates    = { "Policy Renewal Reminder", "Claim Acknowledgement", "Coverage Review Invitation", "Payment Due Reminder", "CAT Event Check-In", "Certificate Request Confirmation", "Auto Endorsement Confirmation", "Welcome ? New Client" };
+    string[] _channels => _directory.Values("Channel");
+    string[] _agents => _directory.Values("Agent");
+    string[] _supervisors => _directory.Values("Supervisor");
+    string[] _escalationReasons => _directory.Values("Escalation");
 
     // -- Data ------------------------------------------------------
     List<ConversationThread> _messages = new();
@@ -691,12 +679,11 @@
 
     sealed class ComposeForm
     {
+        public Guid? ContactId { get; set; }
         [Required, StringLength(40)]
         public string Channel    { get; set; } = "Email";
         [Required, StringLength(200)]
         public string Account    { get; set; } = "";
-        [Required, StringLength(254)]
-        public string ToAddress  { get; set; } = "";
         [StringLength(200)]
         public string Subject    { get; set; } = "";
         [StringLength(120)]
@@ -743,16 +730,27 @@
          && (string.IsNullOrEmpty(_statusFilter)   || m.Status    == _statusFilter)
          && (string.IsNullOrEmpty(_priorityFilter) || m.Priority  == _priorityFilter));
 
+    private static bool HasSent(ConversationThread m) => m.Thread.Any(t => t.Direction == "Outbound" && !t.IsAutomated && t.Channel != "Internal Note" && t.DeliveryStatus is "Sent" or "Delivered");
+
+    private IEnumerable<ConversationThread> OrderedList
+    {
+        get
+        {
+            var grouped = FilteredList.OrderBy(m => _view switch
+            {
+                "by-account" => m.AccountName, "by-producer" => m.Producer, "by-branch" => m.Branch, _ => string.Empty
+            }, StringComparer.OrdinalIgnoreCase);
+            return (_sortNewest ? grouped.ThenByDescending(m => m.LastActivityAt) : grouped.ThenBy(m => m.LastActivityAt)).ThenBy(m => m.Id);
+        }
+    }
+
     bool MatchView(ConversationThread m) => _view switch
     {
         "unassigned"  => string.IsNullOrEmpty(m.AssignedTo),
         "escalated"   => m.IsEscalated,
         "mine"        => m.AssignedTo == _currentUser,
         "drafts"      => m.Status == "Draft",
-        "sent"        => m.Thread.Any(t => t.Direction == "Outbound"),
-        "by-account"  => true,
-        "by-producer" => true,
-        "by-branch"   => true,
+        "sent"        => HasSent(m),
         "ch-email"    => m.Channel == "Email",
         "ch-sms"      => m.Channel == "SMS",
         "ch-internal" => m.Channel == "Internal Note",
@@ -762,7 +760,7 @@
 
     bool MatchKpi(ConversationThread m) => _activeKpi switch
     {
-        "unread" => !m.IsRead,
+        "unread" or "ch-email" or "ch-sms" or "ch-internal" or "ch-portal" => !m.IsRead,
         "aging" => m.SlaStatus is "At Risk" or "Breached",
         null => true,
         _ => true
@@ -807,6 +805,15 @@
         await ResolveCurrentUserContextAsync();
         Breadcrumbs.SetCrumbs(new("Home","/"), new("Communications","/communications/inbox"), new("Inbox",""));
         await LoadAsync();
+        if (TemplateId is Guid id && _loadError is null)
+        {
+            var template = _directory.Choices.FirstOrDefault(t => t.Kind == "Template" && t.Key == id.ToString());
+            if (template?.Channel is null) { ShowToast("Unavailable", "Template is not approved for use.", "danger"); return; }
+            OpenCompose();
+            _compose.Channel = template.Channel;
+            _compose.Template = id.ToString();
+            ApplyComposeTemplate();
+        }
     }
 
     private async Task LoadAsync()
@@ -814,8 +821,10 @@
         _loadError = null;
         try
         {
+            _directory = await Api.LoadCommunicationDirectoryAsync(true);
             var dtos = await Api.GetMessageThreadsAsync(_tenantId);
             _messages = (dtos ?? []).Select(MapThread).ToList();
+            if (_selected is not null) _selected = _messages.FirstOrDefault(m => m.Id == _selected.Id);
         }
         catch (Exception ex)
         {
@@ -826,10 +835,10 @@
         }
     }
 
-    private async Task RemoveAttachmentAsync(string attachment)
+    private void ApplyComposeTemplate()
     {
-        if (!await Confirmations.ConfirmAsync("Remove attachment", $"Remove attachment {attachment}?", "Remove")) return;
-        _compose.Attachments.Remove(attachment);
+        if (_directory.Templates(_compose.Channel).FirstOrDefault(t => t.Key == _compose.Template)?.Body is string body)
+            _compose.Body = body;
     }
 
     static ConversationThread MapThread(MessageThreadDto d) => new()
@@ -890,38 +899,45 @@
 
     void OpenCompose() { _compose = new(); _showComposeDlg = true; }
 
-    async Task SendMessage()
-    {
-        if (string.IsNullOrWhiteSpace(_compose.Body)) return;
-        await Api.SendMessageAsync(new SendMessageRequest(
-            _tenantId, _compose.Account, null, _compose.Channel,
-            string.IsNullOrEmpty(_compose.Subject) ? "(No subject)" : _compose.Subject,
-            _compose.Body, _compose.Priority, _currentUser, _compose.Template));
-        _showComposeDlg = false;
-        var account = _compose.Account;
-        var channel  = _compose.Channel;
-        _compose = new();
-        await LoadAsync();
-        ShowToast("Sent", $"{channel} sent to {account}.");
-    }
+    Task SendMessage() => SaveConversation(false);
+    Task SaveDraft() => SaveConversation(true);
 
-    async Task SaveDraft()
+    async Task SaveConversation(bool draft)
     {
-        _showComposeDlg = false;
-        ShowToast("Draft Saved", "Message saved as draft.", "info");
-        await Task.CompletedTask;
+        if (_savingMessage) return;
+        var account = _directory.Choices.FirstOrDefault(x => x.Kind == "Account" && x.Key == _compose.Account);
+        if (account is null || !Validator.TryValidateObject(_compose, new ValidationContext(_compose), null, true))
+        { ShowToast("Check details", "Select an account and complete the conversation fields.", "danger"); return; }
+        _savingMessage = true;
+        try
+        {
+            await Api.SendMessageAsync(new SendMessageRequest(_tenantId, account.Label, account.Key, _compose.Channel,
+                _compose.Subject, _compose.Body, _compose.Priority, _currentUser, _compose.Template, IsDraft: draft, ContactId: _compose.ContactId));
+            _showComposeDlg = false;
+            _compose = new();
+            ResetFilters();
+            if (draft) _view = "drafts";
+            await LoadAsync();
+            if (_loadError is null) ShowToast(draft ? "Draft saved" : "Conversation recorded", "Saved in AMS. No message was sent.");
+        }
+        catch (Exception ex) { ShowToast("Save failed", ex.Message, "danger"); }
+        finally { _savingMessage = false; }
     }
 
     async Task SendReply()
     {
-        if (_selected is null || string.IsNullOrWhiteSpace(_reply.Body)) return;
-        await Api.ReplyMessageAsync(_selected.Id,
-            new ReplyMessageRequest(_selected.Id, _currentUser, _reply.Channel, _reply.Body));
-        var ch = _reply.Channel;
-        _reply = new ReplyForm { Channel = _selected.Channel };
-        await LoadAsync();
-        _selected = _messages.FirstOrDefault(m => m.Id == _selected?.Id);
-        ShowToast("Reply Sent", $"{ch} reply sent.");
+        if (_savingMessage || _selected is null || string.IsNullOrWhiteSpace(_reply.Body)) return;
+        if (_selected.OptedOut && _reply.Channel != "Internal Note") return;
+        _savingMessage = true;
+        try
+        {
+            await Api.ReplyMessageAsync(_selected.Id, new ReplyMessageRequest(_selected.Id, _currentUser, _reply.Channel, _reply.Body, TemplateId: Guid.TryParse(_reply.Template, out var templateId) ? templateId : null));
+            _reply = new ReplyForm { Channel = _reply.Channel };
+            await LoadAsync();
+            if (_loadError is null) ShowToast("Reply recorded", "Saved in AMS. No message was sent.");
+        }
+        catch (Exception ex) { ShowToast("Reply failed", ex.Message, "danger"); }
+        finally { _savingMessage = false; }
     }
 
     void DiscardReply() { _reply = new ReplyForm { Channel = _selected?.Channel ?? "Email" }; }
@@ -995,6 +1011,7 @@
         }
 
         _activeKpi = key;
+        _search = string.Empty;
         _selected = null;
         _channelFilter = string.Empty;
         _statusFilter = string.Empty;

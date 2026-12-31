@@ -23,7 +23,7 @@ public sealed partial class DatabaseMigrator
         _logger = logger;
     }
 
-    internal static bool GoldenCompatible => AllMigrations[^1].Name == "0405_Carrier_Integrity";
+    internal static bool GoldenCompatible => AllMigrations[^1].Name == "0409_Carrier_Portal";
 
     public async Task MigrateAsync(CancellationToken cancellationToken = default)
     {
@@ -480,6 +480,9 @@ public sealed partial class DatabaseMigrator
             + "\nGO\n" + LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0403_FinancialSourceControls.sql")),
         new("0404_Ledger_Integrity", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0404_LedgerIntegrity.sql")),
         new("0405_Carrier_Integrity", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0405_CarrierIntegrity.sql")),
+        new("0407_Communication_Options", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0407_CommunicationOptions.sql")),
+        new("0408_Communication_Recipients", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0408_CommunicationRecipients.sql")),
+        new("0409_Carrier_Portal", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0409_CarrierPortal.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

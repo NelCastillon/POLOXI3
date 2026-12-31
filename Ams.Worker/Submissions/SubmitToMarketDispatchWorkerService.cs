@@ -96,19 +96,6 @@ DECLARE @HasCarrierExternalConnector BIT = CASE WHEN OBJECT_ID(N'Agency.CarrierE
 DECLARE @CompletableChannels NVARCHAR(MAX) = N'[""InternalQueue"",""Manual"",""Portal""]';
 DECLARE @SandboxConfirmation BIT = 0;
 
-IF @HasCarrierSetting = 1
-BEGIN
-    EXEC sp_executesql
-        N'SELECT @CompletableChannelsOut = COALESCE((SELECT TOP 1 COALESCE(SettingValue, DefaultValue) FROM Agency.CarrierSetting WHERE SettingCode = N''SUBMIT_TO_MARKET_WORKER_COMPLETABLE_CHANNELS'' AND CarrierId IS NULL AND IsActive = 1 AND IsDeleted = 0 ORDER BY ModifiedDateUtc DESC, CreatedDateUtc DESC), @CompletableChannelsOut);',
-        N'@CompletableChannelsOut NVARCHAR(MAX) OUTPUT',
-        @CompletableChannelsOut = @CompletableChannels OUTPUT;
-
-    EXEC sp_executesql
-        N'SELECT @SandboxConfirmationOut = CASE WHEN LOWER(COALESCE((SELECT TOP 1 COALESCE(SettingValue, DefaultValue) FROM Agency.CarrierSetting WHERE SettingCode = N''CARRIER_TRANSMISSION_SANDBOX_CONFIRMATION'' AND CarrierId IS NULL AND IsActive = 1 AND IsDeleted = 0 ORDER BY ModifiedDateUtc DESC, CreatedDateUtc DESC), N''false'')) IN (N''true'', N''1'', N''yes'', N''on'') THEN 1 ELSE 0 END;',
-        N'@SandboxConfirmationOut BIT OUTPUT',
-        @SandboxConfirmationOut = @SandboxConfirmation OUTPUT;
-END;
-
 ;WITH NextBatch AS
 (
     SELECT TOP (@MaxDispatches) d.SubmissionMarketDispatchId
@@ -128,6 +115,8 @@ END;
     WHERE d.IsDeleted = 0
       AND EXISTS (SELECT 1 FROM Core.Tenant tenant WHERE tenant.TenantId = d.TenantId AND tenant.IsActive = 1 AND tenant.IsDeleted = 0 AND tenant.StatusCode = N'Active')
       AND d.DispatchStatusCode IN (N'Pending', N'Failed')
+      AND EXISTS (SELECT 1 FROM Submissions.SubmissionMarket m JOIN Submissions.Submission s ON s.TenantId=m.TenantId AND s.SubmissionId=m.SubmissionId AND s.IsDeleted=0
+          WHERE m.TenantId=d.TenantId AND m.SubmissionId=d.SubmissionId AND m.SubmissionMarketId=d.SubmissionMarketId AND m.CarrierId=d.CarrierId AND m.IsDeleted=0)
       AND d.AttemptCount < d.MaxAttemptCount
       AND d.NextAttemptDateUtc <= SYSUTCDATETIME()
       AND disabled.IsDisabled IS NULL
@@ -184,6 +173,13 @@ BEGIN
         ) preferredConnector
         WHERE c.TenantId = d.TenantId
           AND (c.DefaultChannelCode = d.DispatchChannelCode OR c.ConnectorCode = preferredConnector.ConnectorCode)
+          AND (d.DispatchChannelCode<>N''API'' OR JSON_VALUE(d.PayloadJson,''$.quoteRequestId'') IS NULL OR
+               (c.DefaultChannelCode=N''API'' AND (c.ConnectorTypeCode=N''RatingApi'' OR
+                    (c.ConnectorTypeCode IN (N''API'',N''CarrierApi'') AND c.ConnectorCode=preferredConnector.ConnectorCode))
+                AND (c.CarrierId=d.CarrierId OR c.ConnectorCode=preferredConnector.ConnectorCode OR EXISTS(
+                    SELECT 1 FROM Agency.CarrierSetting rs WHERE rs.TenantId=d.TenantId AND rs.CarrierId=d.CarrierId
+                    AND rs.SettingCode=N''CARRIER_RATING_API_ENDPOINT'' AND rs.IsActive=1 AND rs.IsDeleted=0
+                    AND COALESCE(NULLIF(rs.SettingValue,N''''),rs.DefaultValue) LIKE N''https://%''))))
           AND c.IsActive = 1
           AND c.IsDeleted = 0
           AND (c.CarrierId = d.CarrierId OR c.CarrierId IS NULL)
@@ -193,6 +189,7 @@ END;
 
 UPDATE d
 SET DispatchStatusCode = CASE
+        WHEN d.DispatchChannelCode=N'API' AND JSON_VALUE(d.PayloadJson,'$.quoteRequestId') IS NOT NULL THEN CASE WHEN connector.CarrierExternalConnectorId IS NULL THEN N'Failed' ELSE N'ReadyForExternalConnector' END
         WHEN CHARINDEX(CONCAT(N'""', d.DispatchChannelCode, N'""'), tenantSetting.CompletableChannels) > 0 THEN N'Completed'
         WHEN d.DispatchChannelCode = N'Email' AND tenantSetting.SandboxConfirmation = 1 THEN N'Completed'
         WHEN @HasCarrierExternalConnector = 0 THEN N'ReadyForExternalConnector'
@@ -200,6 +197,7 @@ SET DispatchStatusCode = CASE
         ELSE N'ReadyForExternalConnector'
     END,
     CompletedDateUtc = CASE
+        WHEN d.DispatchChannelCode=N'API' AND JSON_VALUE(d.PayloadJson,'$.quoteRequestId') IS NOT NULL THEN NULL
         WHEN CHARINDEX(CONCAT(N'""', d.DispatchChannelCode, N'""'), tenantSetting.CompletableChannels) > 0 THEN SYSUTCDATETIME()
         WHEN d.DispatchChannelCode = N'Email' AND tenantSetting.SandboxConfirmation = 1 THEN SYSUTCDATETIME()
         ELSE NULL END,
@@ -246,14 +244,13 @@ INSERT INTO Submissions.CarrierTransmission
 SELECT NEWID(), d.TenantId, d.SubmissionId, d.SubmissionMarketId, d.SubmissionMarketDispatchId, d.CarrierId, connector.CarrierExternalConnectorId,
        CASE WHEN JSON_VALUE(d.PayloadJson, '$.quoteRequestId') IS NOT NULL THEN N'QuoteRequest' ELSE N'SubmitToMarket' END, d.DispatchChannelCode,
        CASE
-           WHEN d.DispatchStatusCode = N'Completed' THEN N'Delivered'
+           WHEN d.DispatchStatusCode = N'Completed' THEN N'Queued'
            WHEN d.DispatchStatusCode = N'ReadyForExternalConnector' THEN N'AwaitingExternalConnector'
            ELSE d.DispatchStatusCode END,
        d.Recipient, d.Subject, connector.EndpointUri, d.PayloadJson, COALESCE(documentPackage.DocumentPackageJson, N'[]'),
        CONCAT(N'AMS-', CONVERT(NVARCHAR(36), d.SubmissionMarketDispatchId)),
        d.AttemptCount, d.LastAttemptDateUtc,
-        CASE WHEN d.DispatchStatusCode IN (N'Completed', N'ReadyForExternalConnector') THEN SYSUTCDATETIME() ELSE NULL END,
-       CASE WHEN d.DispatchStatusCode = N'Completed' THEN SYSUTCDATETIME() ELSE NULL END,
+       NULL, NULL,
         CASE WHEN d.DispatchStatusCode = N'Failed' THEN SYSUTCDATETIME() ELSE NULL END, NULL, d.LastError, SYSUTCDATETIME(), 0
 FROM Submissions.SubmissionMarketDispatch d
 INNER JOIN #Batch b ON b.SubmissionMarketDispatchId = d.SubmissionMarketDispatchId
@@ -272,10 +269,10 @@ UPDATE qr
 SET StatusCode = CASE
         WHEN d.DispatchStatusCode = N'Failed' THEN N'Failed'
         WHEN t.StatusCode = N'Delivered' THEN N'Acknowledged'
-        ELSE N'Submitted' END,
+        ELSE N'PendingDispatch' END,
     RetryCount = d.AttemptCount,
     LastAttemptDateUtc = d.LastAttemptDateUtc,
-    DispatchedDateUtc = COALESCE(qr.DispatchedDateUtc, t.SentDateUtc, d.LastAttemptDateUtc, SYSUTCDATETIME()),
+    DispatchedDateUtc = COALESCE(qr.DispatchedDateUtc, t.SentDateUtc),
     AcknowledgedDateUtc = CASE WHEN t.StatusCode = N'Delivered' THEN COALESCE(qr.AcknowledgedDateUtc, t.ConfirmedDateUtc, SYSUTCDATETIME()) ELSE qr.AcknowledgedDateUtc END,
     LastError = CASE WHEN d.DispatchStatusCode = N'Failed' THEN COALESCE(d.LastError, t.LastError, N'Carrier dispatch failed.') ELSE NULL END,
     ClosedDateUtc = CASE WHEN d.DispatchStatusCode = N'Failed' THEN COALESCE(qr.ClosedDateUtc, SYSUTCDATETIME()) ELSE qr.ClosedDateUtc END,
@@ -285,6 +282,8 @@ INNER JOIN Submissions.SubmissionMarketDispatch d ON d.SubmissionMarketId = qr.S
 INNER JOIN #Batch b ON b.SubmissionMarketDispatchId = d.SubmissionMarketDispatchId
 INNER JOIN Submissions.CarrierTransmission t ON t.SubmissionMarketDispatchId = d.SubmissionMarketDispatchId AND t.IsDeleted = 0
 WHERE qr.IsDeleted = 0
+  AND d.TenantId=qr.TenantId AND d.SubmissionId=qr.SubmissionId AND d.CarrierId=qr.CarrierId
+  AND t.TenantId=d.TenantId AND t.SubmissionId=d.SubmissionId AND t.SubmissionMarketId=d.SubmissionMarketId AND t.CarrierId=d.CarrierId AND t.AttemptCount=d.AttemptCount
   AND JSON_VALUE(d.PayloadJson, '$.quoteRequestId') = CONVERT(NVARCHAR(36), qr.QuoteRequestId)
   AND qr.StatusCode IN (N'PendingDispatch', N'Submitted', N'Failed');
 
@@ -296,6 +295,8 @@ INNER JOIN Submissions.QuoteRequest qr ON qr.SubmissionMarketId = qrh.Submission
 INNER JOIN Submissions.SubmissionMarketDispatch d ON d.SubmissionMarketId = qr.SubmissionMarketId AND d.IsDeleted = 0
 INNER JOIN #Batch b ON b.SubmissionMarketDispatchId = d.SubmissionMarketDispatchId
 WHERE qrh.IsDeleted = 0
+  AND qrh.TenantId=qr.TenantId AND qrh.SubmissionId=qr.SubmissionId AND qrh.CarrierId=qr.CarrierId
+  AND d.TenantId=qr.TenantId AND d.SubmissionId=qr.SubmissionId AND d.CarrierId=qr.CarrierId
   AND JSON_VALUE(d.PayloadJson, '$.quoteRequestId') = CONVERT(NVARCHAR(36), qr.QuoteRequestId)
   AND qrh.StatusCode IN (N'PendingDispatch', N'Submitted', N'Failed');
 
@@ -323,48 +324,29 @@ WHERE NOT EXISTS
 INSERT INTO Submissions.CarrierTransmissionEvent
     (CarrierTransmissionEventId, TenantId, CarrierTransmissionId, SubmissionId, SubmissionMarketId, EventCode, EventMessage, EventPayloadJson, CreatedDateUtc, IsDeleted)
 SELECT NEWID(), t.TenantId, t.CarrierTransmissionId, t.SubmissionId, t.SubmissionMarketId,
-       CASE WHEN qr.StatusCode = N'Failed' THEN N'QuoteRequestDispatchFailed' WHEN qr.StatusCode = N'Acknowledged' THEN N'QuoteRequestAcknowledged' ELSE N'QuoteRequestSubmitted' END,
-       CASE WHEN qr.StatusCode = N'Failed' THEN COALESCE(qr.LastError, N'Quote request dispatch failed.') WHEN qr.StatusCode = N'Acknowledged' THEN N'Quote request delivery was acknowledged.' ELSE N'Quote request was submitted to the configured carrier connector.' END,
+       CASE WHEN qr.StatusCode = N'Failed' THEN N'QuoteRequestDispatchFailed' WHEN qr.StatusCode = N'Acknowledged' THEN N'QuoteRequestAcknowledged' ELSE N'QuoteRequestQueued' END,
+       CASE WHEN qr.StatusCode = N'Failed' THEN COALESCE(qr.LastError, N'Quote request dispatch failed.') WHEN qr.StatusCode = N'Acknowledged' THEN N'Quote request delivery was acknowledged.' ELSE N'Local handoff recorded. Carrier receipt is not confirmed.' END,
        CONCAT(N'{""quoteRequestId"":""', CONVERT(NVARCHAR(36), qr.QuoteRequestId), N'"",""statusCode"":""', qr.StatusCode, N'""}'),
        SYSUTCDATETIME(), 0
 FROM Submissions.CarrierTransmission t
 INNER JOIN #Batch b ON b.SubmissionMarketDispatchId = t.SubmissionMarketDispatchId
 INNER JOIN Submissions.SubmissionMarketDispatch d ON d.SubmissionMarketDispatchId = t.SubmissionMarketDispatchId
-INNER JOIN Submissions.QuoteRequest qr ON qr.SubmissionMarketId = t.SubmissionMarketId AND qr.IsDeleted = 0 AND JSON_VALUE(d.PayloadJson, '$.quoteRequestId') = CONVERT(NVARCHAR(36), qr.QuoteRequestId)
+INNER JOIN Submissions.QuoteRequest qr ON qr.SubmissionMarketId = t.SubmissionMarketId AND qr.TenantId=t.TenantId AND qr.SubmissionId=t.SubmissionId AND qr.CarrierId=t.CarrierId AND qr.IsDeleted = 0 AND JSON_VALUE(t.PayloadJson, '$.quoteRequestId') = CONVERT(NVARCHAR(36), qr.QuoteRequestId)
 WHERE NOT EXISTS
 (
     SELECT 1
     FROM Submissions.CarrierTransmissionEvent existing
     WHERE existing.CarrierTransmissionId = t.CarrierTransmissionId
-      AND existing.EventCode IN (N'QuoteRequestSubmitted', N'QuoteRequestAcknowledged', N'QuoteRequestDispatchFailed')
+      AND existing.EventCode IN (N'QuoteRequestQueued', N'QuoteRequestSubmitted', N'QuoteRequestAcknowledged', N'QuoteRequestDispatchFailed')
       AND existing.IsDeleted = 0
 );
-
-INSERT INTO Submissions.CarrierInboundResponse
-    (CarrierInboundResponseId, TenantId, SubmissionId, SubmissionMarketId, CarrierId, CarrierTransmissionId, SourceChannelCode, ResponseTypeCode, StatusCode,
-     CarrierReferenceNumber, PayloadJson, ReceivedDateUtc, ProcessedDateUtc, CreatedDateUtc, IsDeleted)
-SELECT NEWID(), t.TenantId, t.SubmissionId, t.SubmissionMarketId, t.CarrierId, t.CarrierTransmissionId, t.ChannelCode,
-       N'DeliveryConfirmation', N'Processed', t.ExternalReferenceNumber, N'{""source"":""sandbox-confirmation""}', SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME(), 0
-FROM Submissions.CarrierTransmission t
-INNER JOIN #Batch b ON b.SubmissionMarketDispatchId = t.SubmissionMarketDispatchId
-INNER JOIN #DispatchTenantSetting tenantSetting ON tenantSetting.TenantId = t.TenantId
-WHERE t.StatusCode = N'Delivered'
-  AND tenantSetting.SandboxConfirmation = 1
-  AND NOT EXISTS
-  (
-      SELECT 1
-      FROM Submissions.CarrierInboundResponse existing
-      WHERE existing.CarrierTransmissionId = t.CarrierTransmissionId
-        AND existing.ResponseTypeCode = N'DeliveryConfirmation'
-        AND existing.IsDeleted = 0
-  );
 
 INSERT INTO Submissions.SubmissionActionLog
     (ActionLogId, SubmissionId, TenantId, ActionCode, Notes, CreatedDateUtc, IsDeleted, RelatedEntityName, RelatedEntityId, ActionSource)
 SELECT NEWID(), d.SubmissionId, d.TenantId,
-       CASE WHEN d.DispatchStatusCode = N'Completed' THEN N'SubmitToMarketTransmissionDelivered' WHEN d.DispatchStatusCode = N'Failed' THEN N'SubmitToMarketTransmissionFailed' ELSE N'SubmitToMarketTransmissionQueued' END,
+       CASE WHEN d.DispatchStatusCode = N'Failed' THEN N'SubmitToMarketTransmissionFailed' ELSE N'SubmitToMarketTransmissionQueued' END,
        CASE WHEN d.DispatchStatusCode = N'Completed'
-             THEN N'Submit-to-market carrier transmission delivery was confirmed through the configured connector.'
+             THEN N'Local handoff completed. Carrier delivery has not been confirmed.'
              WHEN d.DispatchStatusCode = N'Failed'
               THEN COALESCE(d.LastError, N'Submit-to-market carrier transmission failed before connector execution.')
              ELSE CONCAT(N'Submit-to-market carrier transmission is ready for ', d.DispatchChannelCode, N' connector processing.') END,
@@ -383,7 +365,10 @@ WHERE NOT EXISTS
 
 SELECT COUNT(1) FROM #Batch;";
 
-        return await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { MaxDispatches = Math.Max(1, maxDispatches) }, cancellationToken: cancellationToken));
+        using var transaction = cn.BeginTransaction();
+        var count = await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { MaxDispatches = Math.Max(1, maxDispatches) }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
+        return count;
     }
 
     private sealed record DispatchWorkerSettings(int PollIntervalSeconds, int MaxDispatchesPerPoll);

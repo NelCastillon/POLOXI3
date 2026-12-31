@@ -16,7 +16,7 @@ public sealed class KnowledgeMigrationContractTests
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(9, resources.Length);
+        Assert.Equal(11, resources.Length);
         Assert.Contains("0001_InsuranceSemanticLayerFoundation", resources[0], StringComparison.Ordinal);
         Assert.Contains("0002_InsuranceSemanticLayerMvpCatalog", resources[1], StringComparison.Ordinal);
         Assert.Contains("0003_ImportStagingLifecycle", resources[2], StringComparison.Ordinal);
@@ -26,6 +26,20 @@ public sealed class KnowledgeMigrationContractTests
         Assert.Contains("0007_WorkflowKnowledgeBase", resources[6], StringComparison.Ordinal);
         Assert.Contains("0008_WorkflowKnowledgeNavigation", resources[7], StringComparison.Ordinal);
         Assert.Contains("0009_OperationsGuide", resources[8], StringComparison.Ordinal);
+        Assert.Contains("0010_GettingStarted", resources[9], StringComparison.Ordinal);
+        Assert.Contains("0011_CommunicationsGuide", resources[10], StringComparison.Ordinal);
+        var communications = Read(assembly, resources[10]);
+        Assert.Contains("g.TenantId IS NULL AND g.WorkflowCode='COMMUNICATIONS'", communications);
+        Assert.Contains("/communications/thread/{ThreadId}", communications);
+        Assert.Contains("PROVIDER_RESULT_UNKNOWN", communications);
+        Assert.Contains("APPOINTMENT_REMINDER", communications);
+        Assert.Contains("CLIENT_SERVICE", communications);
+        Assert.Contains("CAMPAIGN_TRACKING", communications);
+        var start = Read(assembly, resources[9]);
+        Assert.Contains("g.TenantId IS NULL", start, StringComparison.Ordinal);
+        Assert.Contains("TENANCY_AND_USERS", start, StringComparison.Ordinal);
+        foreach (var code in new[] { "TENANT_REVIEW", "BRANCH_CREATE", "TEAM_CREATE", "ROLE_MATRIX", "USER_CREATE", "USER_ROLE", "BRANCH_ACCESS", "TEAM_ACCESS", "FIRST_LOGIN", "OFFBOARD_DISABLE", "SESSION_REVOKE" })
+            Assert.Contains($"'{code}'", start, StringComparison.Ordinal);
         var operations = Read(assembly, resources[8]);
         Assert.Contains("EntityNames", operations, StringComparison.Ordinal);
         Assert.Contains("g.TenantId IS NULL", operations, StringComparison.Ordinal);

@@ -17,7 +17,12 @@ public sealed class NotificationRepository : INotificationRepository
         COALESCE(Priority,'Normal') AS Priority, COALESCE(Category,'General') AS Category,
         COALESCE(DeliveryProvider,'AMS') AS DeliveryProvider, COALESCE(DeliveryStatus,StatusCode) AS DeliveryStatus,
         COALESCE(PolicyStatus,'Compliant') AS PolicyStatus, COALESCE(SyncStatus,'Synced') AS SyncStatus,
-        COALESCE(AttemptCount,0) AS AttemptCount, LastAttemptDateUtc, DeliveredDateUtc, LastSyncedDateUtc
+        COALESCE(AttemptCount,0) AS AttemptCount, LastAttemptDateUtc, DeliveredDateUtc, LastSyncedDateUtc,
+        CAST(CASE WHEN StatusCode=N'Failed' AND ChannelCode=N'Email' AND DeliveryProvider=N'PLATFORM_SMTP'
+          AND NULLIF(TRIM(RecipientAddress),N'') IS NOT NULL AND ExternalCorrelationId IS NOT NULL
+          AND AttemptCount<MaxAttempts AND NextAttemptDateUtc IS NULL AND SentDateUtc IS NULL AND DeliveredDateUtc IS NULL
+          AND DeliveryStatus<>N'Provider review' AND ExternalCorrelationId NOT LIKE N'proposal-delivery:%'
+          AND (LeaseExpiresDateUtc IS NULL OR LeaseExpiresDateUtc<SYSUTCDATETIME()) THEN 1 ELSE 0 END AS bit) AS CanRetry
         """;
 
     public NotificationRepository(ISqlConnectionFactory connectionFactory)
@@ -73,37 +78,8 @@ BEGIN
 END;
 """;
 
-        const string seedSql = """
-IF NOT EXISTS (SELECT 1 FROM Core.NotificationTemplate WHERE IsDeleted = 0)
-BEGIN
-    INSERT INTO Core.NotificationTemplate (TemplateId,TenantId,TemplateCode,TemplateName,ChannelCode,SubjectTemplate,BodyTemplate,IsSystemTemplate,IsActive,CreatedDateUtc,IsDeleted) VALUES
-    (NEWID(),NULL,N'COMM_FAILURE',N'Communication Delivery Failure',N'InApp',N'Delivery failed',N'A tenant communication could not be delivered and requires review.',1,1,SYSUTCDATETIME(),0),
-    (NEWID(),NULL,N'APPOINTMENT_REMINDER',N'Appointment Reminder',N'Email',N'Upcoming appointment reminder',N'Your upcoming appointment is scheduled and ready for review.',1,1,SYSUTCDATETIME(),0),
-    (NEWID(),NULL,N'CAMPAIGN_SYNC',N'Campaign Sync Complete',N'InApp',N'Campaign sync complete',N'Marketing campaign data was synchronized successfully.',1,1,SYSUTCDATETIME(),0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Core.Notification WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Core.Notification (NotificationId,TenantId,RecipientUserId,TemplateId,ChannelCode,Subject,Body,EntityName,EntityId,StatusCode,IsRead,ReadDateUtc,SentDateUtc,ErrorMessage,Priority,Category,DeliveryProvider,DeliveryStatus,PolicyStatus,SyncStatus,AttemptCount,LastAttemptDateUtc,DeliveredDateUtc,LastSyncedDateUtc,CreatedDateUtc,CreatedByUserId,IsDeleted) VALUES
-    (NEWID(),@TenantId,@RecipientUserId,NULL,N'InApp',N'Inbox thread requires review',N'A high priority client thread is approaching SLA and needs tenant admin review.',N'MessageThread',NULL,N'Delivered',0,NULL,DATEADD(minute,-45,SYSUTCDATETIME()),NULL,N'High',N'Communications',N'AMS',N'Delivered',N'Compliant',N'Synced',1,DATEADD(minute,-45,SYSUTCDATETIME()),DATEADD(minute,-45,SYSUTCDATETIME()),SYSUTCDATETIME(),DATEADD(minute,-45,SYSUTCDATETIME()),@RecipientUserId,0),
-    (NEWID(),@TenantId,@RecipientUserId,NULL,N'Email',N'Appointment reminder queued',N'A renewal appointment reminder has been queued for delivery.',N'Appointment',NULL,N'Sent',1,DATEADD(hour,-2,SYSUTCDATETIME()),DATEADD(hour,-2,SYSUTCDATETIME()),NULL,N'Normal',N'Appointments',N'AMS Email',N'Sent',N'Compliant',N'Synced',1,DATEADD(hour,-2,SYSUTCDATETIME()),NULL,SYSUTCDATETIME(),DATEADD(hour,-2,SYSUTCDATETIME()),@RecipientUserId,0),
-    (NEWID(),@TenantId,@RecipientUserId,NULL,N'SMS',N'Policy service SMS failed',N'SMS delivery failed because the provider returned an invalid destination response.',N'Communication',NULL,N'Failed',0,NULL,DATEADD(hour,-5,SYSUTCDATETIME()),N'Provider rejected destination number.',N'Critical',N'Delivery Failure',N'AMS SMS',N'Failed',N'Review Required',N'Action Required',2,DATEADD(hour,-5,SYSUTCDATETIME()),NULL,SYSUTCDATETIME(),DATEADD(hour,-5,SYSUTCDATETIME()),@RecipientUserId,0),
-    (NEWID(),@TenantId,@RecipientUserId,NULL,N'InApp',N'Campaign sync complete',N'Campaign audience, content, and automation records were synchronized.',N'Campaign',NULL,N'Delivered',1,DATEADD(day,-1,SYSUTCDATETIME()),DATEADD(day,-1,SYSUTCDATETIME()),NULL,N'Low',N'Marketing',N'AMS',N'Delivered',N'Compliant',N'Synced',1,DATEADD(day,-1,SYSUTCDATETIME()),DATEADD(day,-1,SYSUTCDATETIME()),SYSUTCDATETIME(),DATEADD(day,-1,SYSUTCDATETIME()),@RecipientUserId,0);
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Core.NotificationSubscription WHERE TenantId = @TenantId AND RecipientUserId = @RecipientUserId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Core.NotificationSubscription (TenantId,RecipientUserId,Category,ChannelCode,IsEnabled,CreatedDateUtc,IsDeleted) VALUES
-    (@TenantId,@RecipientUserId,N'Communications',N'InApp',1,SYSUTCDATETIME(),0),
-    (@TenantId,@RecipientUserId,N'Appointments',N'Email',1,SYSUTCDATETIME(),0),
-    (@TenantId,@RecipientUserId,N'Delivery Failure',N'InApp',1,SYSUTCDATETIME(),0),
-    (@TenantId,@RecipientUserId,N'Marketing',N'InApp',1,SYSUTCDATETIME(),0);
-END;
-""";
-
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(schemaSql, cancellationToken: cancellationToken));
-        await cn.ExecuteAsync(new CommandDefinition(seedSql, new { TenantId = tenantId, RecipientUserId = Guid.Empty }, cancellationToken: cancellationToken));
     }
 
     public async Task<NotificationDto?> GetByIdAsync(Guid notificationId, CancellationToken cancellationToken = default)
@@ -138,7 +114,7 @@ END;
                                            OR Category LIKE '%' + @SearchTerm + '%'
                                            OR Priority = @SearchTerm)
             )
-            SELECT * FROM Cte ORDER BY CreatedDateUtc DESC
+            SELECT * FROM Cte ORDER BY CreatedDateUtc DESC, NotificationId DESC
             OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
             SELECT COUNT(1) FROM Core.Notification
             WHERE TenantId = @TenantId AND IsDeleted = 0
@@ -190,19 +166,21 @@ END;
 
     public async Task<Guid> CreateAsync(CreateNotificationRequest request, CancellationToken cancellationToken = default)
     {
+        if (request.ChannelCode != "InApp" || request.StatusCode != "Delivered" || request.RecipientUserId == Guid.Empty)
+            throw new InvalidOperationException("Manual creation requires an in-app recipient.");
         await EnsureNotificationSchemaAsync(request.TenantId, cancellationToken);
         const string sql = """
             INSERT INTO Core.Notification
                 (NotificationId, TenantId, RecipientUserId, TemplateId, ChannelCode, Subject, Body, EntityName, EntityId, StatusCode, IsRead, ReadDateUtc, SentDateUtc, ErrorMessage, Priority, Category, DeliveryProvider, DeliveryStatus, PolicyStatus, SyncStatus, AttemptCount, LastAttemptDateUtc, DeliveredDateUtc, LastSyncedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
             VALUES
-                (@NotificationId, @TenantId, @RecipientUserId, @TemplateId, @ChannelCode, @Subject, @Body, @EntityName, @EntityId, @StatusCode, 0, NULL, @SentDateUtc, @ErrorMessage, @Priority, @Category, @DeliveryProvider, @DeliveryStatus, @PolicyStatus, N'Synced', @AttemptCount, @LastAttemptDateUtc, @DeliveredDateUtc, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);
+                (@NotificationId, @TenantId, @RecipientUserId, @TemplateId, @ChannelCode, @Subject, @Body, @EntityName, @EntityId, @StatusCode, 0, NULL, NULL, NULL, @Priority, @Category, N'AMS', @StatusCode, N'Compliant', N'Synced', 0, NULL, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);
             INSERT INTO Core.NotificationAuditLog (TenantId,NotificationId,ActionName,Details,CreatedDateUtc,CreatedByUserId,IsDeleted) VALUES (@TenantId,@NotificationId,N'Created',N'Notification created from notification service.',SYSUTCDATETIME(),@CreatedByUserId,0);
-            INSERT INTO Core.NotificationDeliveryAttempt (TenantId,NotificationId,ProviderName,ChannelCode,StatusCode,AttemptDateUtc,ErrorMessage,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@NotificationId,@DeliveryProvider,@ChannelCode,@DeliveryStatus,SYSUTCDATETIME(),@ErrorMessage,SYSUTCDATETIME(),0);
             """;
         var id = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var deliveryStatus = request.StatusCode is "Sent" or "Delivered" ? request.StatusCode : request.StatusCode == "Failed" ? "Failed" : "Queued";
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { NotificationId = id, request.TenantId, request.RecipientUserId, request.TemplateId, request.ChannelCode, request.Subject, request.Body, request.EntityName, request.EntityId, request.StatusCode, request.SentDateUtc, request.ErrorMessage, request.CreatedByUserId, request.Priority, request.Category, DeliveryProvider = ResolveProvider(request.ChannelCode), DeliveryStatus = deliveryStatus, PolicyStatus = string.IsNullOrWhiteSpace(request.ErrorMessage) ? "Compliant" : "Review Required", AttemptCount = request.SentDateUtc.HasValue ? 1 : 0, LastAttemptDateUtc = request.SentDateUtc, DeliveredDateUtc = request.StatusCode == "Delivered" ? request.SentDateUtc : null }, cancellationToken: cancellationToken));
+        using var transaction = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { NotificationId = id, request.TenantId, request.RecipientUserId, request.TemplateId, request.ChannelCode, request.Subject, request.Body, request.EntityName, request.EntityId, request.StatusCode, request.CreatedByUserId, request.Priority, request.Category }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
         return id;
     }
 
@@ -227,23 +205,22 @@ END;
     public async Task RetryAsync(Guid notificationId, string? providerName = null, CancellationToken cancellationToken = default)
     {
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var current = await cn.QuerySingleOrDefaultAsync<NotificationDto>(new CommandDefinition($"SELECT {SelectColumns} FROM Core.Notification WHERE NotificationId=@NotificationId AND IsDeleted=0", new { NotificationId = notificationId }, cancellationToken: cancellationToken));
-        if (current is null) return;
-        await EnsureNotificationSchemaAsync(current.TenantId, cancellationToken);
-        var provider = string.IsNullOrWhiteSpace(providerName) ? ResolveProvider(current.ChannelCode) : providerName;
+        using var transaction = cn.BeginTransaction();
+        var current = await cn.QuerySingleOrDefaultAsync<NotificationDto>(new CommandDefinition($"SELECT {SelectColumns} FROM Core.Notification WITH (UPDLOCK,HOLDLOCK) WHERE NotificationId=@notificationId AND IsDeleted=0", new { notificationId }, transaction, cancellationToken: cancellationToken));
+        if (current?.CanRetry != true) throw new InvalidOperationException("This notification is not eligible for a manual retry.");
         const string sql = """
-UPDATE Core.Notification SET StatusCode=N'Queued', DeliveryStatus=N'Retrying', DeliveryProvider=@ProviderName, AttemptCount=AttemptCount+1, LastAttemptDateUtc=SYSUTCDATETIME(), ErrorMessage=NULL, SyncStatus=N'Synced', LastSyncedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME() WHERE NotificationId=@NotificationId AND IsDeleted=0;
-INSERT INTO Core.NotificationDeliveryAttempt (TenantId,NotificationId,ProviderName,ChannelCode,StatusCode,AttemptDateUtc,ErrorMessage,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@NotificationId,@ProviderName,@ChannelCode,N'Retrying',SYSUTCDATETIME(),NULL,SYSUTCDATETIME(),0);
-INSERT INTO Core.NotificationProviderSync (TenantId,NotificationId,ProviderName,SyncStatus,ExternalNotificationId,LastSyncDateUtc,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@NotificationId,@ProviderName,N'Retrying',CONVERT(nvarchar(160),@NotificationId),SYSUTCDATETIME(),N'Retry queued from Tenant Notification Control Center.',SYSUTCDATETIME(),0);
+UPDATE Core.Notification SET StatusCode=N'Queued',DeliveryStatus=N'Retrying',NextAttemptDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND NotificationId=@NotificationId AND IsDeleted=0;
 INSERT INTO Core.NotificationAuditLog (TenantId,NotificationId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES (@TenantId,@NotificationId,N'Retry Queued',@ProviderName,SYSUTCDATETIME(),0);
 """;
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { current.TenantId, current.NotificationId, ProviderName = provider, current.ChannelCode }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { current.TenantId, current.NotificationId, ProviderName = current.DeliveryProvider }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 
     public async Task MarkAllReadAsync(Guid tenantId, Guid recipientUserId, CancellationToken cancellationToken = default)
     {
         await EnsureNotificationSchemaAsync(tenantId, cancellationToken);
-        const string sql = "UPDATE Core.Notification SET IsRead = 1, ReadDateUtc = COALESCE(ReadDateUtc, SYSUTCDATETIME()), ModifiedDateUtc=SYSUTCDATETIME(), LastSyncedDateUtc=SYSUTCDATETIME() WHERE TenantId = @TenantId AND (@RecipientUserId='00000000-0000-0000-0000-000000000000' OR RecipientUserId = @RecipientUserId) AND IsRead = 0 AND IsDeleted = 0;";
+        if (recipientUserId == Guid.Empty) throw new ArgumentException("Recipient required.", nameof(recipientUserId));
+        const string sql = "UPDATE Core.Notification SET IsRead = 1, ReadDateUtc = COALESCE(ReadDateUtc, SYSUTCDATETIME()), ModifiedDateUtc=SYSUTCDATETIME(), LastSyncedDateUtc=SYSUTCDATETIME() WHERE TenantId = @TenantId AND RecipientUserId = @RecipientUserId AND IsRead = 0 AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, RecipientUserId = recipientUserId }, cancellationToken: cancellationToken));
     }
@@ -258,7 +235,8 @@ INSERT INTO Core.NotificationAuditLog (TenantId,NotificationId,ActionName,Detail
     public async Task DeleteReadAsync(Guid tenantId, Guid recipientUserId, CancellationToken cancellationToken = default)
     {
         await EnsureNotificationSchemaAsync(tenantId, cancellationToken);
-        const string sql = "UPDATE Core.Notification SET IsDeleted = 1, ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId = @TenantId AND (@RecipientUserId='00000000-0000-0000-0000-000000000000' OR RecipientUserId = @RecipientUserId) AND IsRead = 1 AND IsDeleted = 0;";
+        if (recipientUserId == Guid.Empty) throw new ArgumentException("Recipient required.", nameof(recipientUserId));
+        const string sql = "UPDATE Core.Notification SET IsDeleted = 1, ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId = @TenantId AND RecipientUserId = @RecipientUserId AND IsRead = 1 AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, RecipientUserId = recipientUserId }, cancellationToken: cancellationToken));
     }

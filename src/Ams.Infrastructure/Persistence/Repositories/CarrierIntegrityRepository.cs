@@ -7,7 +7,8 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 
 public sealed class CarrierIntegrityRepository(ISqlConnectionFactory factory) : ICarrierIntegrityRepository
 {
-    private const string Access = """
+    internal const string Access = "DECLARE @accessCode nvarchar(120)='CARRIER_CONFIG_MANAGE';\n" + TenantAccess;
+    internal const string TenantAccess = """
         DECLARE @now datetime2=SYSUTCDATETIME();
         IF NOT EXISTS(SELECT 1 FROM IAM.[User] u JOIN Core.Tenant t ON t.TenantId=u.TenantId
             WHERE u.UserId=@actor AND u.TenantId=@tenant AND u.IsActive=1 AND u.IsDeleted=0 AND t.IsActive=1 AND t.IsDeleted=0)
@@ -18,7 +19,7 @@ public sealed class CarrierIntegrityRepository(ISqlConnectionFactory factory) : 
           AND (ur.EffectiveStartDateUtc IS NULL OR ur.EffectiveStartDateUtc<=@now) AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc>@now)
           AND (ur.ScopeTypeCode IS NULL OR (ur.ScopeTypeCode='Tenant' AND (ur.ScopeValue IS NULL OR TRY_CONVERT(uniqueidentifier,ur.ScopeValue)=@tenant)));
         IF NOT EXISTS(SELECT 1 FROM @roles WHERE RoleCode='TENANT_ADMIN') AND NOT EXISTS(
-            SELECT 1 FROM IAM.Permission p WHERE p.TenantId=@tenant AND p.PermissionCode='CARRIER_CONFIG_MANAGE' AND p.IsActive=1 AND p.IsDeleted=0
+            SELECT 1 FROM IAM.Permission p WHERE p.TenantId=@tenant AND p.PermissionCode=@accessCode AND p.IsActive=1 AND p.IsDeleted=0
             AND NOT EXISTS(SELECT 1 FROM IAM.UserPermissionOverride o WHERE o.PermissionId=p.PermissionId AND o.UserId=@actor AND o.IsAllowed=0 AND (o.EffectiveStartDateUtc IS NULL OR o.EffectiveStartDateUtc<=@now) AND (o.EffectiveEndDateUtc IS NULL OR o.EffectiveEndDateUtc>@now))
             AND NOT EXISTS(SELECT 1 FROM IAM.UserPermission up WHERE up.TenantId=@tenant AND up.PermissionId=p.PermissionId AND up.UserId=@actor AND up.IsDeleted=0 AND up.IsGranted=0 AND (up.EffectiveStartDateUtc IS NULL OR up.EffectiveStartDateUtc<=@now) AND (up.ExpiresDateUtc IS NULL OR up.ExpiresDateUtc>@now))
             AND (EXISTS(SELECT 1 FROM IAM.RolePermission rp JOIN @roles r ON r.RoleId=rp.RoleId WHERE rp.TenantId=@tenant AND rp.PermissionId=p.PermissionId AND rp.IsAllowed=1 AND rp.IsDeleted=0)

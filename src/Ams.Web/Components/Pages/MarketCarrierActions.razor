@@ -1,0 +1,66 @@
+@namespace Ams.Web.Components.Pages
+@using Ams.Application.Features.Carriers
+@inject ApiClient Api
+
+<div class="d-flex flex-wrap gap-2 align-items-center" @onclick:stopPropagation="true">
+    <a class="um-btn um-btn-ghost um-btn-sm" href="/quotes/rating-results?submissionId=@SubmissionId&carrierId=@CarrierId&marketId=@MarketId">Market quotes</a>
+    <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => Load(null)">Carrier sites &amp; raters</button>
+    @if (_links is { Length: 0 }) { <span role="status">No approved links for this market.</span> }
+    @if (_links is not null)
+    {
+        @foreach (var link in _links)
+        {
+            <button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@_busy" @onclick="() => Load(link)">@link.Label</button>
+        }
+    }
+    @if (_confirmed is { } target)
+    {
+        <div class="w-100 text-break" role="status">
+            External site: @target.Destination. Opening it does not submit or rate this risk.
+            <a class="um-btn um-btn-primary um-btn-sm" href="@target.Destination" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Continue to site</a>
+            <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => _confirmed=null">Cancel</button>
+        </div>
+    }
+    @if (_loadError is not null) { <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div> }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Guid SubmissionId { get; set; }
+    [Parameter, EditorRequired] public Guid MarketId { get; set; }
+    [Parameter, EditorRequired] public Guid CarrierId { get; set; }
+    private (Guid,Guid,Guid) _context;
+    private MarketDestination[]? _links;
+    private MarketDestination? _confirmed;
+    private bool _busy;
+    private string? _loadError;
+
+    protected override void OnParametersSet()
+    {
+        if (_context==(SubmissionId,MarketId,CarrierId)) return;
+        _context=(SubmissionId,MarketId,CarrierId);
+        _links=null;
+        _confirmed=null;
+        _loadError=null;
+    }
+
+    private async Task Load(MarketDestination? selected)
+    {
+        var context=_context;
+        _busy=true;
+        _confirmed=null;
+        _loadError=null;
+        _links=null;
+        try
+        {
+            var rows=await Api.MarketLinksAsync(SubmissionId,MarketId,CarrierId);
+            if (context!=_context) return;
+            _links=rows;
+            if (selected is null) return;
+            if (rows.Contains(selected) && Uri.TryCreate(selected.Destination,UriKind.Absolute,out var uri) && uri.Scheme==Uri.UriSchemeHttps)
+                _confirmed=selected;
+            else _loadError="The approved destination changed. Review the current links.";
+        }
+        catch (Exception ex) { if (context==_context) _loadError=$"Carrier links unavailable: {ex.Message}"; }
+        finally { _busy=false; }
+    }
+}

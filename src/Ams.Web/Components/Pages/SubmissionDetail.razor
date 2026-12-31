@@ -306,6 +306,7 @@ else
                                         <span><i class="bi bi-bank" aria-hidden="true"></i><strong>@market.CarrierName</strong></span>
                                         @MarketStatusBadge(market.Status)
                                     </div>
+                                    <MarketCarrierActions SubmissionId="SubmissionId" MarketId="market.SubmissionMarketId" CarrierId="market.CarrierId" />
                                     <div class="sdd-market-meta">
                                         <span>Appetite @market.AppetiteScore</span>
                                         @if (market.IsRecommended)
@@ -400,7 +401,7 @@ else
                                     <div class="sdd-market-actions">
                                         <button type="button" class="sdd-btn sdd-btn--primary" @onclick="() => SubmitMarketAsync(market)"><i class="bi bi-send" aria-hidden="true"></i> Submit</button>
                                         <button type="button" class="sdd-btn sdd-btn--ghost" title="@QuoteRequestButtonTitle(market)" disabled="@IsQuoteRequestBlocked(market)" @onclick="() => RequestQuoteForMarket(market)"><i class="bi bi-journal-plus" aria-hidden="true"></i> Quote</button>
-                                        <button type="button" class="sdd-btn sdd-btn--ghost" @onclick="() => OpenQuoteResponseDialog(market)"><i class="bi bi-receipt" aria-hidden="true"></i> Record Response</button>
+                                        <button type="button" class="sdd-btn sdd-btn--ghost" disabled="@(!market.LatestQuoteRequestId.HasValue)" title="@(market.LatestQuoteRequestId.HasValue ? "Record a response for this request" : "Request a quote first")" @onclick="() => OpenQuoteResponseDialog(market)"><i class="bi bi-receipt" aria-hidden="true"></i> Record Response</button>
                                         <button type="button" class="sdd-btn sdd-btn--ghost" @onclick="() => OpenMarketPackageDialog(market)"><i class="bi bi-clipboard-data" aria-hidden="true"></i> Status</button>
                                         <button type="button" class="sdd-icon-btn" @onclick="() => ConfirmRemoveMarket(market)"><i class="bi bi-trash" aria-hidden="true"></i></button>
                                     </div>
@@ -1128,7 +1129,7 @@ else
                                       </div>
                                   </div>
                               </section>
-                              @if (_quoteLineForms.Count > 0)
+                              @if (_quoteLineForms.Count > 0 && !RecordSubmissionQuoteResponseRequest.IsNonOffer(_actionForm.QuoteStatus))
                               {
                                   <section class="sdd-field sdd-field--full sdd-quote-term-workbench" aria-label="Quote line terms">
                                       <div class="sdd-quote-term-workbench__head">
@@ -1436,6 +1437,8 @@ else
 
     [SupplyParameterFromQuery(Name = "quoteId")]
     public Guid? RequestedQuoteId { get; set; }
+    [SupplyParameterFromQuery(Name = "marketId")] public Guid? RequestedMarketId { get; set; }
+    [SupplyParameterFromQuery(Name = "requestId")] public Guid? RequestedRequestId { get; set; }
 
     bool _loading = true;
     bool _actionBusy;
@@ -1624,6 +1627,12 @@ else
                     OpenDocumentUpload();
                 else if (RequestedAction is "proposal" or "proposal-delivery")
                     OpenProposalWorkflow();
+                else if (RequestedAction == "market-response")
+                {
+                    var market = _markets.FirstOrDefault(m => m.SubmissionMarketId==RequestedMarketId && m.LatestQuoteRequestId==RequestedRequestId);
+                    if (market?.LatestQuoteRequestId is not null) OpenQuoteResponseDialog(market);
+                    else ShowToast("This market request is missing or has changed. Review the market before recording a response.", true);
+                }
                 else if (string.Equals(RequestedAction, "quote-review", StringComparison.OrdinalIgnoreCase) && RequestedQuoteId.HasValue)
                 {
                     var requestedQuote = _quotes.FirstOrDefault(quote => quote.QuoteId == RequestedQuoteId.Value);
@@ -2472,7 +2481,7 @@ else
         OpenActionDialog("quote-review");
         _actionForm.CarrierId = market.CarrierId;
         _actionForm.QuoteStatus = PreferredOptionCode(_quoteStatuses, "Received", _actionForm.QuoteStatus);
-        _actionForm.AnnualPremium = _submission?.TargetPremium;
+        _actionForm.AnnualPremium = null;
         _actionForm.Deductible = null;
         _actionForm.Limit = null;
         _actionForm.QuoteEffectiveDate = _submission?.EffectiveDate;
@@ -2502,7 +2511,6 @@ else
                 SubmissionLineId = line.SubmissionLineId,
                 LineOfBusiness = line.LineOfBusiness,
                 Status = PreferredOptionCode(_quoteStatuses, "Received", _actionForm.QuoteStatus),
-                QuotedPremium = market?.RequestedLines.FirstOrDefault(requested => requested.SubmissionLineId == line.SubmissionLineId)?.TargetPremium ?? line.TargetPremium,
                 SortOrder = sortOrder++
             });
         }
@@ -2625,7 +2633,11 @@ else
     bool ValidateQuoteReview()
     {
         _quoteValidationErrors.Clear();
-        SynchronizeQuoteStatusFromLines();
+        if (_selectedQuote is null && RecordSubmissionQuoteResponseRequest.IsNonOffer(_actionForm.QuoteStatus))
+        {
+            ValidateLength(_actionForm.Notes, 1000, "Response notes");
+            return _quoteValidationErrors.Count == 0;
+        }
 
         if (string.IsNullOrWhiteSpace(_actionForm.QuoteStatus))
             _quoteValidationErrors.Add("Quote status is required.");
@@ -2821,9 +2833,12 @@ else
                     throw new InvalidOperationException("Select a market before recording a carrier quote response.");
                 }
 
-                var lineTerms = _quoteLineForms.Select(line => line.ToRequest()).ToArray();
-                await Api.RecordSubmissionQuoteResponseAsync(SubmissionId, new RecordSubmissionQuoteResponseRequest(_submission.TenantId, marketId.Value, _selectedQuote?.QuoteId, _actionForm.QuoteStatus, _actionForm.AnnualPremium ?? _selectedQuote?.AnnualPremium ?? 0, _actionForm.Deductible, _actionForm.Limit, _actionForm.CommissionPercent, _actionForm.Subjectivities, _actionForm.Exclusions, _actionForm.CarrierRating, _actionForm.PaymentTerms, _actionForm.MinimumEarnedPremium, _actionForm.TaxesAndFees, _actionForm.BrokerFee, _actionForm.TriaIncluded, _actionForm.QuoteDocumentId, _actionForm.Notes, _actionForm.ExpiresDateUtc ?? DateTime.UtcNow.AddDays(30), "ManualEntry", null, _currentUser?.UserId, _actionForm.QuoteEffectiveDate, _actionForm.CoverageForms, _actionForm.IsBindable, lineTerms));
-                ShowToast("Quote terms updated.");
+                var lineTerms = RecordSubmissionQuoteResponseRequest.IsNonOffer(_actionForm.QuoteStatus)
+                    ? Array.Empty<SubmissionQuoteLineTermRequest>() : _quoteLineForms.Select(line => line.ToRequest()).ToArray();
+                if (_selectedMarket?.LatestQuoteRequestId is not Guid requestId || _selectedMarket.SubmissionMarketId!=marketId.Value)
+                    throw new InvalidOperationException("Select the current market request before recording a response.");
+                var response = await Api.RecordSubmissionQuoteResponseAsync(SubmissionId, new RecordSubmissionQuoteResponseRequest(_submission.TenantId, marketId.Value, _selectedQuote?.QuoteId, _actionForm.QuoteStatus, _actionForm.AnnualPremium ?? _selectedQuote?.AnnualPremium ?? 0, _actionForm.Deductible, _actionForm.Limit, _actionForm.CommissionPercent, _actionForm.Subjectivities, _actionForm.Exclusions, _actionForm.CarrierRating, _actionForm.PaymentTerms, _actionForm.MinimumEarnedPremium, _actionForm.TaxesAndFees, _actionForm.BrokerFee, _actionForm.TriaIncluded, _actionForm.QuoteDocumentId, _actionForm.Notes, _actionForm.ExpiresDateUtc ?? DateTime.UtcNow.AddDays(30), "ManualEntry", null, _currentUser?.UserId, _actionForm.QuoteEffectiveDate, _actionForm.CoverageForms, _actionForm.IsBindable, lineTerms, requestId));
+                ShowToast(response.Message);
             }
             else if (_actionMode == "proposal-delivery" && _actionForm.ProposalId.HasValue)
             {

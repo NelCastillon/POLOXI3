@@ -4427,6 +4427,10 @@ public sealed partial class ApiClient : IDisposable
     public Task<PagedResult<NotificationTemplateDto>?> SearchNotificationTemplatesAsync(string? searchTerm = null, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<PagedResult<NotificationTemplateDto>>($"api/notifications/templates?searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
 
+    public Task<PagedResult<ReportDefinitionDto>> LoadAnalyticsCatalogAsync(CancellationToken cancellationToken = default) =>
+        LoadRegisterPagesAsync<ReportDefinitionDto>(page => _httpClient.GetFromJsonAsync<PagedResult<ReportDefinitionDto>>(
+            $"api/reports/definitions?pageNumber={page}&pageSize=100", cancellationToken), row => row.ReportDefinitionId);
+
     public Task<PagedResult<ReportDefinitionDto>?> SearchReportDefinitionsAsync(string? searchTerm = null, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<PagedResult<ReportDefinitionDto>>($"api/reports/definitions?searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
 

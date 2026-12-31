@@ -56,6 +56,8 @@ public sealed class CommunicationCampaignReadinessDto
 
 public sealed class CommunicationAppointmentDto
 {
+    public Guid? AccountId { get; set; }
+    public Guid? ContactId { get; set; }
     public Guid AppointmentId { get; set; }
     public Guid TenantId { get; set; }
     public string AccountName { get; set; } = string.Empty;
@@ -88,6 +90,8 @@ public sealed class CommunicationAppointmentDto
 
 public sealed class UpsertCommunicationAppointmentRequest
 {
+    public Guid? AccountId { get; set; }
+    public Guid? ContactId { get; set; }
     public Guid AppointmentId { get; set; }
     public Guid TenantId { get; set; }
     public string AccountName { get; set; } = string.Empty;
@@ -156,7 +160,7 @@ public sealed class UpsertCommunicationOutreachRequest
     public DateTime? NextContactDate { get; set; }
 }
 
-public sealed record OutreachLogAttemptRequest(string Outcome, string? NextAction, DateTime? NextContactDate, string? Notes);
+public sealed record OutreachLogAttemptRequest(string Outcome, string? NextAction, DateTime? NextContactDate, string? Notes, Guid? AccountId = null, Guid? ContactId = null);
 
 public sealed record OutreachAssignRequest(IReadOnlyList<Guid> OutreachContactIds, string AssignedTo);
 

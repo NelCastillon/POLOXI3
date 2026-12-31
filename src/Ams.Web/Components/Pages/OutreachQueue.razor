@@ -7,6 +7,7 @@
 @inject BreadcrumbService Breadcrumbs
 
 <PageTitle>Tenant Outreach Control Center - AMS</PageTitle>
+<CommunicationWorkspace>
 
 @if (_toast is not null)
 {
@@ -62,6 +63,17 @@
                 <DataAnnotationsValidator />
                 <div class="um-modal-header"><i class="bi bi-telephone" aria-hidden="true"></i><span id="oq-log-title">Log Contact Attempt</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="CloseLog"><i class="bi bi-x-lg"></i></button></div>
                 <div class="um-modal-body"><div class="um-form-grid">
+                    <div class="um-field"><label>Record activity on account</label>
+                        <InputSelect class="um-input" @bind-Value="_logForm.AccountId" @bind-Value:after="() => { _logForm.ContactId = null; }"><option value="">Outreach history only</option>@foreach (var x in _directory.Choices.Where(x => x.Kind == "Account")) { <option value="@x.Key">@x.Label</option> }</InputSelect>
+                        <ValidationMessage For="() => _logForm.AccountId" class="text-danger" />
+                    </div>
+                    @if (_logForm.AccountId.HasValue)
+                    {
+                        <div class="um-field"><label>Contact for this attempt</label>
+                            <InputSelect class="um-input" @bind-Value="_logForm.ContactId"><option value="">Select contact</option>@foreach (var x in _directory.Choices.Where(x => x.Kind == "Contact" && Guid.TryParse(x.Channel, out var account) && account == _logForm.AccountId)) { <option value="@x.Key">@x.Label · @(x.Key?[..8])</option> }</InputSelect>
+                            <ValidationMessage For="() => _logForm.ContactId" class="text-danger" />
+                        </div>
+                    }
                     <div class="um-field um-field-full"><label>Outcome *</label><InputSelect class="um-input" @bind-Value="_logForm.Outcome"><option value="">Select outcome</option>@foreach (var outcome in _outcomes) { <option>@outcome</option> }</InputSelect></div>
                     <div class="um-field"><label>Next Action</label><InputSelect class="um-input" @bind-Value="_logForm.NextAction"><option>None</option>@foreach (var action in _nextActions) { <option>@action</option> }</InputSelect></div>
                     <div class="um-field"><label>Next Contact</label><InputDate class="um-input" @bind-Value="_logForm.NextContactDate" /></div>
@@ -150,7 +162,7 @@
         <span><strong>@Filtered.Count()</strong> visible - <strong>@_selectedIds.Count</strong> selected</span>
         <div>
             <button class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenAssign" disabled="@(!_selectedIds.Any())"><i class="bi bi-person-check"></i> Assign</button>
-            <button class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenSms" disabled="@(!_selectedIds.Any())"><i class="bi bi-phone"></i> Batch SMS</button>
+            <span class="small">Batch SMS delivery unavailable</span>
             <button class="um-btn um-btn-ghost um-btn-sm" @onclick="AskBatchComplete" disabled="@(!_selectedIds.Any())"><i class="bi bi-check2-all"></i> Complete</button>
         </div>
     </div>
@@ -195,6 +207,7 @@
     </div>
 </section>
 
+</CommunicationWorkspace>
 @code {
     private Guid _tenantId;
     private Guid _tenantAdminUserId;
@@ -222,16 +235,18 @@
     private AssignForm _assignForm = new();
     private SmsForm _smsForm = new();
 
-    private readonly string[] _reasons = ["Renewal - 90 Days", "Renewal - 60 Days", "Renewal - 30 Days", "At-Risk / Cancellation", "Non-Payment", "New Business Follow-Up", "Claims Follow-Up", "CAT Outreach", "Win-Back", "Coverage Gap Identified", "Audit Due", "Certificate Expiring", "General Follow-Up"];
-    private readonly string[] _priorities = ["Critical", "High", "Medium", "Low"];
-    private readonly string[] _statuses = ["Open", "In Progress", "Completed", "Deferred", "Opted Out"];
-    private readonly string[] _outcomes = ["Reached - Completed", "Reached - Call Back Requested", "No Answer - Voicemail Left", "No Answer - No Voicemail", "Line Disconnected", "Wrong Number", "Opted Out", "Referred to Producer"];
-    private readonly string[] _nextActions = ["Call Again Tomorrow", "Call Again This Week", "Send Email Follow-Up", "Send SMS", "Schedule Meeting", "Assign to Producer", "Remove from Queue"];
-    private readonly string[] _smsTemplates = ["Renewal Reminder", "Payment Due", "CAT Check-In", "Coverage Review", "Win-Back Offer"];
+    private Ams.Application.Common.Dtos.CommunicationDirectory _directory = new();
+    private string[] _reasons => _directory.Values("OutreachReason");
+    private string[] _priorities => _directory.Values("WorkPriority");
+    private string[] _statuses => _directory.Values("OutreachStatus");
+    private string[] _outcomes => _directory.Values("OutreachOutcome");
+    private string[] _nextActions => _directory.Values("NextAction");
+    private string[] _smsTemplates => _directory.Templates("SMS").Select(t => t.Label).ToArray();
 
-    private IEnumerable<string> Agents => _items.SelectMany(x => new[] { x.AssignedTo, x.Producer }).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().OrderBy(x => x).DefaultIfEmpty("Sarah Kim");
+    private IEnumerable<string> Agents => _directory.Values("Agent");
     private IEnumerable<OutreachItem> Filtered => _items.Where(MatchesFilters).Where(MatchesKpi);
-    private int DueTodayCount => _items.Count(x => x.NextContactDate?.Date <= DateTime.Today && x.Status == "Open");
+    private static bool DueToday(OutreachItem x) => x.NextContactDate?.Date == DateTime.Today && x.Status == "Open";
+    private int DueTodayCount => _items.Count(DueToday);
     private int OverdueCount => _items.Count(IsOverdue);
     private decimal ReachRate => _items.Count == 0 ? 0 : _items.Count(x => x.LastOutcome.StartsWith("Reached", StringComparison.OrdinalIgnoreCase)) * 100m / _items.Count;
     private string LastSyncLabel => _items.Count == 0 ? "Ready" : $"Synced {FormatAge(_items.Max(x => x.LastSyncedDateUtc ?? x.CreatedDateUtc))}";
@@ -251,9 +266,10 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchCommunicationOutreachAsync(_tenantId, _search);
+            _directory = await Api.LoadCommunicationDirectoryAsync(true);
+            var result = await Api.SearchCommunicationOutreachAsync(_tenantId, null);
             _items = result?.Items.Select(OutreachItem.FromDto).ToList() ?? [];
-            _selectedIds.RemoveWhere(id => _items.All(x => x.Id != id));
+            _selectedIds.IntersectWith(Filtered.Select(x => x.Id));
             _selected = _selected is null ? _items.FirstOrDefault() : _items.FirstOrDefault(x => x.Id == _selected.Id) ?? _items.FirstOrDefault();
         }
         catch (Exception ex)
@@ -276,7 +292,7 @@
 
     private bool MatchesKpi(OutreachItem item) => _kpiFilter switch
     {
-        "due" => item.NextContactDate?.Date <= DateTime.Today && item.Status == "Open",
+        "due" => DueToday(item),
         "overdue" => IsOverdue(item),
         "contacted" => item.Attempts > 0,
         "completed" => item.Status == "Completed",
@@ -284,7 +300,7 @@
         _ => true
     };
 
-    private void SetKpi(string filter, string label) { _kpiFilter = filter; _kpiFilterLabel = label; _selected = Filtered.FirstOrDefault(); }
+    private void SetKpi(string filter, string label) { _kpiFilter = filter; _kpiFilterLabel = label; _selectedIds.Clear(); _selected = Filtered.FirstOrDefault(); }
     private void Select(OutreachItem item) => _selected = item;
     private void ResetFilters() { _search = string.Empty; _reasonFilter = string.Empty; _statusFilter = string.Empty; _priorityFilter = string.Empty; _assignedFilter = string.Empty; SetKpi("all", "All outreach"); }
     private void OpenCreate() { _form = new(); _showForm = true; }
@@ -330,7 +346,8 @@
         try
         {
             _actionBusy = true;
-            await Api.LogCommunicationOutreachAttemptAsync(_tenantId, _selected.Id, new OutreachLogAttemptRequest(_logForm.Outcome, _logForm.NextAction, _logForm.NextContactDate, _logForm.Notes));
+            if (_logForm.AccountId.HasValue && !_logForm.ContactId.HasValue) throw new InvalidOperationException("Select a contact for the account activity.");
+            await Api.LogCommunicationOutreachAttemptAsync(_tenantId, _selected.Id, new OutreachLogAttemptRequest(_logForm.Outcome, _logForm.NextAction, _logForm.NextContactDate, _logForm.Notes, _logForm.AccountId, _logForm.ContactId));
             _showLog = false;
             ShowToast("Logged", "Contact attempt logged and synced.");
             await LoadAsync();
@@ -368,6 +385,8 @@
         try
         {
             _actionBusy = true;
+            _selectedIds.IntersectWith(Filtered.Select(x => x.Id));
+            if (_selectedIds.Count == 0) throw new InvalidOperationException("Select visible records first.");
             await Api.AssignCommunicationOutreachAsync(_tenantId, new OutreachAssignRequest(_selectedIds.ToArray(), _assignForm.AssignedTo));
             var count = _selectedIds.Count;
             _selectedIds.Clear();
@@ -398,6 +417,8 @@
         try
         {
             _actionBusy = true;
+            _selectedIds.IntersectWith(Filtered.Select(x => x.Id));
+            if (_selectedIds.Count == 0) throw new InvalidOperationException("Select visible records first.");
             foreach (var id in _selectedIds.ToArray())
             {
                 await Api.UpdateCommunicationOutreachStatusAsync(_tenantId, id, new OutreachStatusRequest("Completed", "Batch completed from Tenant Outreach Control Center."));
@@ -490,6 +511,8 @@
 
     private sealed class LogForm
     {
+        public Guid? AccountId { get; set; }
+        public Guid? ContactId { get; set; }
         [Required, StringLength(160)] public string Outcome { get; set; } = string.Empty;
         [StringLength(160)] public string NextAction { get; set; } = "None";
         public DateTime? NextContactDate { get; set; }

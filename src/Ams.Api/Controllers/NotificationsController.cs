@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Microsoft.AspNetCore.Authorization.Authorize, Ams.Api.Security.CommunicationScope]
 [Route("api/notifications")]
 public sealed class NotificationsController : ControllerBase
 {
@@ -28,7 +29,11 @@ public sealed class NotificationsController : ControllerBase
 
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateNotificationRequest request, CancellationToken cancellationToken)
-        => Ok(await _service.CreateAsync(request, cancellationToken));
+    {
+        if (request.ChannelCode != "InApp" || request.StatusCode != "Delivered")
+            return BadRequest("Manual notifications are in-app only. External delivery requires a configured workflow.");
+        return Ok(await _service.CreateAsync(request, cancellationToken));
+    }
 
     [HttpPost("{id:guid}/read")]
     public async Task<IActionResult> SetRead(Guid id, [FromQuery] bool isRead = true, CancellationToken cancellationToken = default)
@@ -38,16 +43,14 @@ public sealed class NotificationsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/status")]
-    public async Task<IActionResult> SetStatus(Guid id, [FromQuery] string? statusCode, [FromBody] NotificationStatusRequest? request, CancellationToken cancellationToken = default)
-    {
-        await _service.SetStatusAsync(id, request?.StatusCode ?? statusCode ?? "Delivered", cancellationToken);
-        return NoContent();
-    }
+    public IActionResult SetStatus(Guid id, [FromBody] NotificationStatusRequest? request)
+        => Conflict("Delivery status is recorded by the delivery workflow, not manually.");
 
     [HttpPost("{id:guid}/retry")]
     public async Task<IActionResult> Retry(Guid id, [FromBody] NotificationRetryRequest? request, CancellationToken cancellationToken = default)
     {
-        await _service.RetryAsync(id, request?.ProviderName, cancellationToken);
+        try { await _service.RetryAsync(id, null, cancellationToken); }
+        catch (InvalidOperationException ex) { return Conflict(ex.Message); }
         return NoContent();
     }
 

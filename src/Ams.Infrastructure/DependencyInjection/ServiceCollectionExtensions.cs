@@ -461,6 +461,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAgencyProfileService, AgencyProfileService>();
         services.AddScoped<ICarrierRepository, CarrierRepository>();
         services.AddScoped<ICarrierIntegrityRepository, CarrierIntegrityRepository>();
+        services.AddScoped<ICarrierPortalRepository, CarrierPortalRepository>();
         services.AddScoped<Ams.Application.Features.Finance.IFinancialIntegrityRepository, FinancialIntegrityRepository>();
         services.AddScoped<ICarrierService, CarrierService>();
         services.AddScoped<ILineOfBusinessRepository, LineOfBusinessRepository>();

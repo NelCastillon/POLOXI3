@@ -9,6 +9,7 @@
 @inject BreadcrumbService Breadcrumbs
 
 <PageTitle>Tenant Template Governance Center - AMS</PageTitle>
+<CommunicationWorkspace>
 
 @if (_toastVisible)
 {
@@ -141,6 +142,7 @@
     </div>
 </section>
 
+</CommunicationWorkspace>
 @code {
     Guid TenantId { get; set; }
     Guid TenantAdminUserId { get; set; }
@@ -166,10 +168,12 @@
     private Template? _previewTemplate;
     private Template? _deleteTarget;
     private Template? _cloneTarget;
-    private readonly string[] _categories = ["Renewal", "Claims", "Billing / Payment", "Policy Service", "CAT / Emergency", "Compliance", "Marketing", "Welcome / Onboarding", "Internal / Staff"];
-    private readonly string[] _channels = ["Email", "SMS", "Portal Message", "Internal Note"];
-    private readonly string[] _languages = ["English", "Spanish", "Bilingual"];
-    private readonly string[] _statuses = ["Active", "Draft", "Archived"];
+    private CommunicationDirectory _directory = new();
+    private string[] _categories => _directory.Values("TemplateCategory");
+    private string[] _channels => _directory.Values("Channel");
+    private string[] _languages => _directory.Values("Language");
+    private string[] _statuses => _directory.Values("TemplateStatus");
+    private string _activeKpi = "all";
     private List<Template> _templates = [];
     private Guid _tenantId;
 
@@ -177,6 +181,8 @@
         (string.IsNullOrEmpty(_search) || t.Name.Contains(_search, StringComparison.OrdinalIgnoreCase) || t.Body.Contains(_search, StringComparison.OrdinalIgnoreCase) || t.Subject.Contains(_search, StringComparison.OrdinalIgnoreCase) || t.OwnerTeam.Contains(_search, StringComparison.OrdinalIgnoreCase))
      && (string.IsNullOrEmpty(_channelFilter) || t.Channel == _channelFilter)
      && (string.IsNullOrEmpty(_categoryFilter) || t.Category == _categoryFilter)
+     && (_activeKpi != "review" || t.ApprovalStatus != "Approved" || t.ComplianceStatus != "Clear")
+     && (_activeKpi != "used" || t.UsageCount > 0)
      && (string.IsNullOrEmpty(_statusFilter) || t.Status == _statusFilter));
 
     private int ApprovedCount => _templates.Count(t => t.ApprovalStatus == "Approved");
@@ -197,6 +203,7 @@
         _loadError = null;
         try
         {
+            _directory = await Api.LoadCommunicationDirectoryAsync();
             var dtos = await Api.GetCommTemplatesAsync(_tenantId);
             _templates = (dtos ?? []).Select(MapTemplate).ToList();
         }
@@ -348,7 +355,7 @@
     private void ClosePreview() => _showPreviewDlg = false;
     private void CloseDeleteConfirm() => _showDeleteConfirm = false;
     private void CloseCloneConfirm() { if (_actionBusy) return; _showCloneConfirm = false; _cloneTarget = null; }
-    private void ResetFilters() { _search = string.Empty; _channelFilter = string.Empty; _categoryFilter = string.Empty; _statusFilter = string.Empty; }
+    private void ResetFilters() { _activeKpi = "all"; _search = string.Empty; _channelFilter = string.Empty; _categoryFilter = string.Empty; _statusFilter = string.Empty; }
     private void ShowToast(string title, string message, string kind = "success") { _toastTitle = title; _toastMessage = message; _toastKind = kind; _toastVisible = true; }
     private void HideToast() => _toastVisible = false;
 
@@ -358,8 +365,16 @@
     private static string ChannelIcon(string ch) => ch switch { "Email" => "bi-envelope", "SMS" => "bi-phone", "Internal Note" => "bi-sticky", "Portal Message" => "bi-globe", _ => "bi-chat-dots" };
     private static string ChannelCss(string ch) => ch switch { "Email" => "email", "SMS" => "sms", "Internal Note" => "note", "Portal Message" => "portal", _ => "gen" };
     private static string ApprovalCss(string status) => status.ToLower().Replace(" ", "-");
-    private RenderFragment KpiCard(string icon, string label, string value, string css, string key) => @<button type="button" class="tpl-kpi-card @css" @onclick="() => ApplyKpi(key)"><span><i class="bi @icon" aria-hidden="true"></i>@label</span><strong>@value</strong></button>;
-    private void ApplyKpi(string key) { ResetFilters(); if (key == "status-active") _statusFilter = "Active"; else if (key == "ch-sms") _channelFilter = "SMS"; else if (key == "review") _statusFilter = "Draft"; }
+    private RenderFragment KpiCard(string icon, string label, string value, string css, string key) => @<button type="button" class="tpl-kpi-card @css @(_activeKpi == key ? "pc-kpi-card--active" : "")" @onclick="() => ApplyKpi(key)"><span><i class="bi @icon" aria-hidden="true"></i>@label</span><strong>@value</strong></button>;
+    private void ApplyKpi(string key)
+    {
+        var reset = _activeKpi == key;
+        ResetFilters();
+        if (reset) return;
+        _activeKpi = key;
+        if (key == "status-active") _statusFilter = "Active";
+        if (key == "ch-sms") _channelFilter = "SMS";
+    }
 
     private async Task ResolveCurrentUserContextAsync()
     {

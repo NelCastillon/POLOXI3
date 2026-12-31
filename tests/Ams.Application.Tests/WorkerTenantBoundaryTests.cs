@@ -31,6 +31,19 @@ public sealed class WorkerTenantBoundaryTests
         Assert.DoesNotMatch(@"\bq\.TenantId\b", source);
     }
 
+    [Fact]
+    public void RatingClaims_RequireOriginalRequestAndNeverInventDelivery()
+    {
+        var rating = ReadWorker("ApiRatingConnectorWorkerService.cs");
+        Assert.DoesNotContain("INSERT INTO Submissions.QuoteRequest",rating);
+        Assert.Contains("r.RequestVersion=h.RequestVersion",rating);
+        Assert.Contains("qr.CarrierId=t.CarrierId",rating);
+        Assert.Contains("'$.quoteRequestId'",rating);
+        var dispatch = ReadWorker("SubmitToMarketDispatchWorkerService.cs");
+        Assert.DoesNotContain("sandbox-confirmation",dispatch);
+        Assert.DoesNotContain("THEN N'Delivered'",dispatch);
+    }
+
     private static string ReadWorker(string file)
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
