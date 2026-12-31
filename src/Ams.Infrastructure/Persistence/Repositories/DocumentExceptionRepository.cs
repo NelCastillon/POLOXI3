@@ -29,14 +29,14 @@ ORDER BY CASE WHEN Status = N'Resolved' THEN 1 ELSE 0 END, ReceivedDateUtc DESC;
         return result.AsList();
     }
 
-    public async Task<DocumentExceptionDto?> GetByIdAsync(Guid documentExceptionId, CancellationToken cancellationToken = default)
+    public async Task<DocumentExceptionDto?> GetByIdAsync(Guid tenantId, Guid documentExceptionId, CancellationToken cancellationToken = default)
     {
         const string sql = $@"
 SELECT {SelectColumns}
 FROM DMS.DocumentException
-WHERE DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleOrDefaultAsync<DocumentExceptionDto>(new CommandDefinition(sql, new { DocumentExceptionId = documentExceptionId }, cancellationToken: cancellationToken));
+        return await cn.QuerySingleOrDefaultAsync<DocumentExceptionDto>(new CommandDefinition(sql, new { TenantId = tenantId, DocumentExceptionId = documentExceptionId }, cancellationToken: cancellationToken));
     }
 
     public async Task<Guid> CreateAsync(CreateDocumentExceptionRequest request, CancellationToken cancellationToken = default)
@@ -45,10 +45,10 @@ WHERE DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
         const string sql = @"
 INSERT INTO DMS.DocumentException
     (DocumentExceptionId, TenantId, DocumentId, FileName, ContentType, FileSizeBytes, ExceptionType, ExceptionReason, Status, AiSuggestion, AiConfidence, AssignedToName, ReceivedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
-VALUES
-    (@DocumentExceptionId, @TenantId, @DocumentId, @FileName, @ContentType, @FileSizeBytes, @ExceptionType, @ExceptionReason, @Status, @AiSuggestion, @AiConfidence, @AssignedToName, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);";
+SELECT @DocumentExceptionId, @TenantId, @DocumentId, @FileName, @ContentType, @FileSizeBytes, @ExceptionType, @ExceptionReason, @Status, @AiSuggestion, @AiConfidence, @AssignedToName, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0
+WHERE @DocumentId IS NULL OR EXISTS (SELECT 1 FROM DMS.Document WHERE TenantId = @TenantId AND DocumentId = @DocumentId AND IsDeleted = 0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new
+        var inserted = await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
             DocumentExceptionId = id,
             request.TenantId,
@@ -64,10 +64,10 @@ VALUES
             request.AssignedToName,
             request.CreatedByUserId
         }, cancellationToken: cancellationToken));
-        return id;
+        return inserted > 0 ? id : Guid.Empty;
     }
 
-    public async Task ClassifyAsync(ClassifyDocumentExceptionRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> ClassifyAsync(Guid tenantId, ClassifyDocumentExceptionRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 UPDATE DMS.DocumentException
@@ -80,12 +80,12 @@ SET CategoryCode = @CategoryCode,
     ResolvedDateUtc = SYSUTCDATETIME(),
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, request.DocumentExceptionId, request.CategoryCode, request.DocumentTypeCode, request.LinkedEntity, request.Tags, request.Notes, request.ModifiedByUserId }, cancellationToken: cancellationToken)) > 0;
     }
 
-    public async Task UpdateStatusAsync(UpdateDocumentExceptionStatusRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> UpdateStatusAsync(Guid tenantId, UpdateDocumentExceptionStatusRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 UPDATE DMS.DocumentException
@@ -94,8 +94,8 @@ SET Status = @Status,
     ResolvedDateUtc = CASE WHEN @Status = N'Resolved' THEN COALESCE(ResolvedDateUtc, SYSUTCDATETIME()) ELSE NULL END,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND DocumentExceptionId = @DocumentExceptionId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, request.DocumentExceptionId, request.Status, request.Notes, request.ModifiedByUserId }, cancellationToken: cancellationToken)) > 0;
     }
 }

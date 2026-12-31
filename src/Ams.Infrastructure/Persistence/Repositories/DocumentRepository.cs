@@ -56,7 +56,7 @@ WHERE document.TenantId = @TenantId
       AND (@EntityId IS NULL OR EntityId = @EntityId)
       AND (@SearchTerm IS NULL OR @SearchTerm = '' OR FileName LIKE '%' + @SearchTerm + '%' OR DocumentTypeCode LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR Tags LIKE '%' + @SearchTerm + '%')
 )
-SELECT * FROM Cte ORDER BY CreatedDateUtc DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT * FROM Cte ORDER BY CreatedDateUtc DESC, DocumentId DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 
 SELECT COUNT(1) FROM DMS.Document
 WHERE TenantId = @TenantId AND IsDeleted = 0
@@ -65,8 +65,10 @@ WHERE TenantId = @TenantId AND IsDeleted = 0
   AND (@EntityId IS NULL OR EntityId = @EntityId)
   AND (@SearchTerm IS NULL OR @SearchTerm = '' OR FileName LIKE '%' + @SearchTerm + '%' OR DocumentTypeCode LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR Tags LIKE '%' + @SearchTerm + '%');";
 
+        pageNumber = Math.Max(pageNumber, 1);
+        pageSize = Math.Clamp(pageSize, 1, 250);
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, CategoryCode = categoryCode, EntityName = entityName, EntityId = entityId, SearchTerm = searchTerm, Offset = (Math.Max(pageNumber, 1) - 1) * pageSize, PageSize = pageSize }, cancellationToken: cancellationToken));
+        using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, CategoryCode = categoryCode, EntityName = entityName, EntityId = entityId, SearchTerm = searchTerm, Offset = ((long)pageNumber - 1) * pageSize, PageSize = pageSize }, cancellationToken: cancellationToken));
         var items = (await multi.ReadAsync<DocumentDto>()).AsList();
         var total = await multi.ReadSingleAsync<int>();
         return new PagedResult<DocumentDto> { Items = items, TotalCount = total, PageNumber = pageNumber, PageSize = pageSize };
@@ -83,13 +85,13 @@ VALUES (@DocumentId, @TenantId, @DocumentTypeCode, @CategoryCode, @FileName, @St
         return id;
     }
 
-    public async Task UpdateMetadataAsync(UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> UpdateMetadataAsync(Guid tenantId, UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 UPDATE DMS.Document SET Description = @Description, Tags = @Tags, RetentionDate = @RetentionDate, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId
-WHERE DocumentId = @DocumentId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND DocumentId = @DocumentId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { request.DocumentId, request.Description, request.Tags, request.RetentionDate, request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, request.DocumentId, request.Description, request.Tags, request.RetentionDate, request.ModifiedByUserId }, cancellationToken: cancellationToken)) > 0;
     }
 
     public async Task LinkToEntityAsync(Guid tenantId, Guid documentId, string entityName, Guid entityId, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
@@ -222,13 +224,13 @@ VALUES (@ShareLinkId, @TenantId, @DocumentId, @Token, @CreatedByUserId, @Expires
         return id;
     }
 
-    public async Task RevokeShareLinkAsync(Guid shareLinkId, CancellationToken cancellationToken = default)
+    public async Task<bool> RevokeShareLinkAsync(Guid tenantId, Guid shareLinkId, CancellationToken cancellationToken = default)
     {
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        if (!await TableExistsAsync(cn, DocumentShareLinkTable, cancellationToken)) return;
+        if (!await TableExistsAsync(cn, DocumentShareLinkTable, cancellationToken)) return false;
 
-        const string sql = "UPDATE DMS.DocumentShareLink SET IsRevoked = 1, RevokedDateUtc = SYSUTCDATETIME() WHERE ShareLinkId = @ShareLinkId AND IsDeleted = 0;";
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { ShareLinkId = shareLinkId }, cancellationToken: cancellationToken));
+        const string sql = "UPDATE DMS.DocumentShareLink SET IsRevoked = 1, RevokedDateUtc = COALESCE(RevokedDateUtc, SYSUTCDATETIME()) WHERE TenantId = @TenantId AND ShareLinkId = @ShareLinkId AND IsDeleted = 0;";
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, ShareLinkId = shareLinkId }, cancellationToken: cancellationToken)) > 0;
     }
 
     // ── Audit / access log ───────────────────────────────────

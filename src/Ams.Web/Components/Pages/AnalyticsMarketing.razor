@@ -9,13 +9,11 @@
 <PageTitle>Marketing Analytics ? AMS</PageTitle>
 
 <AppPageHeader Title="Marketing Analytics"
-               Subtitle="Enterprise marketing command center for ROI, attribution, lead conversion, campaigns, landing pages, cross-sell, win-back, referrals, reputation, reports, and scheduled delivery."
+               Subtitle="Recorded marketing activity and report availability"
                Icon="bi-megaphone-fill">
     <Actions>
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="SyncMarketingDataAsync" disabled="@_busy"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Sync Marketing Data</button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="OpenScheduleForSelected" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule Report</button>
-        <button class="um-btn um-btn-primary" type="button" @onclick="ExportMarketingPackAsync" disabled="@(!_marketingReports.Any() || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export Marketing Pack</button>
+        <a class="um-btn um-btn-primary" href="/analytics/reports"><i class="bi bi-collection" aria-hidden="true"></i> Reports Library</a>
     </Actions>
 </AppPageHeader>
 
@@ -32,7 +30,7 @@
     <section class="am-hero">
         <div class="am-hero-main">
             <div class="am-eyebrow"><i class="bi bi-broadcast-pin" aria-hidden="true"></i> Marketing growth cockpit</div>
-            <h2>@FormatCurrency(TotalRevenue) attributed revenue with @MarketingReadinessScore% execution readiness</h2>
+            <h2>Marketing operations</h2>
             <p>Rank marketing work by business impact: ROI, attribution, lead conversion, campaign engagement, landing page conversion, cross-sell premium, win-back saves, referrals, reviews, and report delivery.</p>
             <div class="am-hero-meta">
                 <span><i class="bi bi-cash-stack"></i> @FormatRoas(BlendedRoas) blended ROAS</span>
@@ -42,12 +40,6 @@
             </div>
         </div>
         <div class="am-hero-panel">
-            <div class="am-score-card">
-                <span>Marketing readiness score</span>
-                <strong>@MarketingReadinessScore%</strong>
-                <div class="am-score-track"><div style="@($"width:{MarketingReadinessScore}%")"></div></div>
-                <small>@MarketingReadinessSummary</small>
-            </div>
             <div class="am-priority-list">
                 @foreach (var item in PriorityItems)
                 {
@@ -99,7 +91,6 @@
             <option value="Normal">Normal</option>
         </select>
         <button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters"><i class="bi bi-x-lg" aria-hidden="true"></i> Clear</button>
-        <button type="button" class="um-btn um-btn-ghost" @onclick="RunMarketingReportsAsync" disabled="@(!_marketingReports.Any() || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run Marketing Reports</button>
     </section>
 
     <div class="am-tabs" role="tablist" aria-label="Marketing analytics views">
@@ -124,7 +115,7 @@
                 <div class="am-panel-header"><i class="bi @ActiveIcon" aria-hidden="true"></i><div><strong>@ActiveListTitle</strong><span>@FilteredItemCount.ToString("N0") marketing priorities ranked by revenue, ROAS, engagement, conversion, urgency, and workflow status.</span></div></div>
                 @if (!FilteredItems.Any())
                 {
-                    <div class="am-empty"><i class="bi bi-megaphone" aria-hidden="true"></i><strong>No marketing records match this view</strong><span>Adjust filters or sync seeded marketing data.</span></div>
+                    <div class="am-empty"><i class="bi bi-megaphone" aria-hidden="true"></i><strong>No marketing records match this view</strong><span>Adjust filters or refresh recorded data.</span></div>
                 }
                 else
                 {
@@ -172,7 +163,6 @@
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="FocusMarketingReport" disabled="@(_selectedReport is null)"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> Focus Report</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="RescoreSelectedCrossSellAsync" disabled="@(_selectedCrossSell is null || _busy)"><i class="bi bi-stars" aria-hidden="true"></i> Rescore Cross-sell</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="SendSelectedEmailBlastAsync" disabled="@(_selectedEmailBlast is null || _busy)"><i class="bi bi-send" aria-hidden="true"></i> Send Blast</button>
-                                <button type="button" class="um-btn um-btn-primary" @onclick="RunSelectedReportAsync" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
                             </div>
                         </div>
                     </article>
@@ -184,7 +174,6 @@
                         <button type="button" class="um-btn um-btn-ghost" @onclick="RescoreSelectedCrossSellAsync" disabled="@(_selectedCrossSell is null || _busy)"><i class="bi bi-stars" aria-hidden="true"></i> Rescore Cross-sell</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick="PublishSelectedLandingPageAsync" disabled="@(_selectedLandingPage is null || _busy)"><i class="bi bi-globe2" aria-hidden="true"></i> Publish Landing Page</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick="ReplySelectedReviewAsync" disabled="@(_selectedReview is null || _busy)"><i class="bi bi-chat-quote" aria-hidden="true"></i> Reply Review</button>
-                        <button type="button" class="um-btn um-btn-primary" @onclick="SyncMarketingDataAsync" disabled="@_busy"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Sync Seeds</button>
                     </div>
                 </article>
             </aside>
@@ -412,16 +401,14 @@
     private EditContext _scheduleEditContext = default!;
     private bool _busy => _loading || _saving;
 
-    private decimal TotalRevenue => _analytics.Items.Sum(i => i.Revenue) + _marketingItems.Sum(i => i.Revenue);
-    private decimal TotalSpend => _analytics.Items.Sum(i => i.Spend) + _marketingItems.Sum(i => i.Spend);
-    private decimal BlendedRoas => TotalSpend > 0 ? TotalRevenue / TotalSpend : 0;
-    private int TotalReach => _analytics.Items.Sum(i => i.Reached) + _emailBlasts.Sum(e => e.RecipientCount);
-    private int TotalConversions => _analytics.Items.Sum(i => i.Conversions) + _landingPages.Sum(p => p.ConversionCount);
+    private decimal TotalRevenue => _analytics.Items.Sum(i => i.Revenue);
+    private decimal TotalSpend => _analytics.Items.Sum(i => i.Spend);
+    private decimal? BlendedRoas => TotalSpend > 0 ? TotalRevenue / TotalSpend : null;
+    private int TotalReach => _analytics.Items.Sum(i => i.Reached);
+    private int TotalConversions => _analytics.Items.Sum(i => i.Conversions);
     private int CriticalCount => _marketingItems.Count(i => i.Priority == "Critical");
     private int ActiveReportCount => _marketingReports.Count;
     private int ScheduledReportCount => _marketingReports.Count(r => IsScheduled(r.ReportDefinitionId));
-    private int MarketingReadinessScore => Math.Clamp(60 + Math.Min(12, _marketingItems.Count * 2) + Math.Min(10, ScheduledReportCount * 4) + Math.Min(10, _analytics.Items.Count) + Math.Min(8, _emailBlasts.Count(e => e.Status.Contains("Sent", StringComparison.OrdinalIgnoreCase))), 0, 100);
-    private string MarketingReadinessSummary => MarketingReadinessScore >= 90 ? "Marketing execution is board ready" : MarketingReadinessScore >= 80 ? "Marketing workflow is healthy with optimization opportunities" : "Sync data, run reports, and schedule delivery to improve readiness";
     private IEnumerable<string> Segments => _marketingItems.Select(i => i.Segment).Concat(_analytics.Items.Select(i => i.SegmentName)).Concat(_segments.Select(s => s.Name)).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().OrderBy(s => s);
     private IEnumerable<MarketingAnalyticsRecord> PriorityItems => _marketingItems.OrderByDescending(ItemScore).ThenBy(i => i.DueDateUtc).Take(4);
     private IEnumerable<MarketingAnalyticsMetricDto> MetricsByImportance => _analytics.Items.OrderByDescending(i => i.Roas).ThenByDescending(i => i.Revenue);
@@ -545,29 +532,6 @@
         {
             _loading = false;
         }
-    }
-
-    private async Task SyncMarketingDataAsync()
-    {
-        _saving = true;
-        try
-        {
-            await Api.EnsureMarketingAnalyticsSeedAsync(_tenantId);
-            await Api.EnsureMarketingEmailBlastSeedAsync(_tenantId);
-            await Api.EnsureMarketingLandingPageSeedAsync(_tenantId);
-            await Api.EnsureMarketingSegmentSeedAsync(_tenantId);
-            await Api.EnsureMarketingCrossSellSeedAsync(_tenantId);
-            await Api.EnsureMarketingWinBackSeedAsync(_tenantId);
-            await Api.EnsureMarketingReferralSeedAsync(_tenantId);
-            await Api.EnsureMarketingReviewSeedAsync(_tenantId);
-            ShowToast("Marketing seed data synchronized.");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"Marketing sync failed: {ex.Message}", true);
-        }
-        finally { _saving = false; }
     }
 
     private static MarketingAnalyticsRecord? DeserializeMarketingRecord(Guid id, string json)
@@ -886,7 +850,7 @@
 
     private static double EmailEngagementPct(MarketingEmailBlastDto blast) => blast.SentCount <= 0 ? 0 : (double)(blast.OpenCount + blast.ClickCount) / blast.SentCount * 100;
     private static string FormatCurrency(decimal value) => value >= 1000000 ? $"${value / 1000000m:N1}M" : $"${value / 1000m:N0}K";
-    private static string FormatRoas(decimal value) => value <= 0 ? "0.0x" : $"{value:N1}x";
+    private static string FormatRoas(decimal? value) => value is decimal ratio ? $"{ratio:N1}x" : "—";
     private string FormatDate(DateTime value) => value.InZone(Temporal.Zone).ToString("MMM d");
     private static string FormatRelative(DateTime? utc)
     {

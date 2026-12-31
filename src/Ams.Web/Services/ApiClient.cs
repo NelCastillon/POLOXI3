@@ -73,6 +73,15 @@ public sealed partial class ApiClient : IDisposable
     {
         _httpClient = httpClient;
     }
+
+    public async Task<(List<OperationalOptionDto> Stages, List<OperationalOptionDto> Priorities, List<OperationalOptionDto> Statuses)> GetTaskOptionsAsync(Guid tenantId)
+    {
+        var stages = GetOperationalOptionsAsync(tenantId, "TaskStage");
+        var priorities = GetOperationalOptionsAsync(tenantId, "WorkPriority");
+        var statuses = GetOperationalOptionsAsync(tenantId, "TaskStatus");
+        await Task.WhenAll(stages, priorities, statuses);
+        return (await stages ?? [], await priorities ?? [], await statuses ?? []);
+    }
     public void Dispose() => _httpClient.Dispose();
 
     // -- Automation Scheduler ---------------------------------
@@ -178,6 +187,15 @@ public sealed partial class ApiClient : IDisposable
     // -- Dashboard --------------------------------------------
     public Task<DashboardKpiDto?> GetDashboardKpiAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<DashboardKpiDto>($"api/dashboard?tenantId={tenantId}", cancellationToken);
+
+    public Task<List<DashboardSavedViewDto>?> GetDashboardSavedViewsAsync(Guid tenantId, string dashboardCode, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<List<DashboardSavedViewDto>>($"api/dashboard/saved-views/{Uri.EscapeDataString(dashboardCode)}?tenantId={tenantId}", cancellationToken);
+
+    public async Task SaveDashboardViewAsync(Guid tenantId, string dashboardCode, SaveDashboardViewRequest request, CancellationToken cancellationToken = default)
+    {
+        using var response = await _httpClient.PutAsJsonAsync($"api/dashboard/saved-views/{Uri.EscapeDataString(dashboardCode)}?tenantId={tenantId}", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+    }
 
     public Task<ExecutiveDashboardPageDto?> GetExecutiveDashboardPageAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<ExecutiveDashboardPageDto>($"api/dashboard/executive?tenantId={tenantId}", cancellationToken);
@@ -1289,11 +1307,11 @@ public sealed partial class ApiClient : IDisposable
     public Task<PagedResult<DuplicateGroupDto>?> SearchDuplicatesAsync(DuplicateSearchRequest request, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<PagedResult<DuplicateGroupDto>>($"api/duplicates?tenantId={request.TenantId}&entityType={Uri.EscapeDataString(request.EntityType ?? string.Empty)}&searchTerm={Uri.EscapeDataString(request.SearchTerm ?? string.Empty)}&confidenceBand={Uri.EscapeDataString(request.ConfidenceBand ?? string.Empty)}&statusCode={Uri.EscapeDataString(request.StatusCode ?? string.Empty)}&pageNumber={request.PageNumber}&pageSize={request.PageSize}", cancellationToken);
 
-    public async Task<PagedResult<DuplicateGroupDto>?> ScanDuplicatesAsync(DuplicateScanRequest request, CancellationToken cancellationToken = default)
+    public async Task<int> ScanDuplicatesAsync(DuplicateScanRequest request, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PostAsJsonAsync("api/duplicates/scan", request, cancellationToken);
         await EnsureSuccessWithDetailsAsync(response, cancellationToken);
-        return await response.Content.ReadFromJsonAsync<PagedResult<DuplicateGroupDto>>(cancellationToken: cancellationToken);
+        return await response.Content.ReadFromJsonAsync<int>(cancellationToken: cancellationToken);
     }
 
     public async Task SetDuplicatePrimaryAsync(Guid groupId, DuplicateSetPrimaryRequest request, CancellationToken cancellationToken = default)
@@ -1622,10 +1640,15 @@ public sealed partial class ApiClient : IDisposable
         => _httpClient.GetFromJsonAsync<PortalBrandingSettingsDto>($"api/portal-admin/branding?tenantId={tenantId}", ct);
 
     public Task<PortalMobileSettingsDto?> GetPortalMobileSettingsAsync(Guid tenantId, CancellationToken ct = default)
-        => _httpClient.GetFromJsonAsync<PortalMobileSettingsDto>($"api/portal-admin/mobile?tenantId={tenantId}", ct);
+        => GetOptionalPortalSettingsAsync<PortalMobileSettingsDto>($"api/portal-admin/mobile?tenantId={tenantId}", ct);
 
-    public Task<PortalMyAccountDto?> GetPortalMyAccountAsync(Guid tenantId, CancellationToken ct = default)
-        => _httpClient.GetFromJsonAsync<PortalMyAccountDto>($"api/portal-admin/my-account?tenantId={tenantId}", ct);
+    public async Task<PortalMyAccountDto?> GetPortalMyAccountAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        using var response = await _httpClient.GetAsync($"api/portal-admin/my-account?tenantId={tenantId}", ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<PortalMyAccountDto>(cancellationToken: ct);
+    }
 
     public async Task UpdatePortalMyAccountAsync(Guid tenantId, PortalMyAccountDto account, CancellationToken ct = default)
     {
@@ -1634,7 +1657,15 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PortalWhiteLabelConfigurationDto?> GetPortalWhiteLabelConfigurationAsync(Guid tenantId, CancellationToken ct = default)
-        => _httpClient.GetFromJsonAsync<PortalWhiteLabelConfigurationDto>($"api/portal-admin/white-label?tenantId={tenantId}", ct);
+        => GetOptionalPortalSettingsAsync<PortalWhiteLabelConfigurationDto>($"api/portal-admin/white-label?tenantId={tenantId}", ct);
+
+    private async Task<T?> GetOptionalPortalSettingsAsync<T>(string path, CancellationToken ct) where T : class
+    {
+        using var response = await _httpClient.GetAsync(path, ct);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<T>(cancellationToken: ct);
+    }
 
     public async Task UpdatePortalWhiteLabelConfigurationAsync(UpdatePortalWhiteLabelConfigurationRequest request, CancellationToken ct = default)
     {
@@ -1907,8 +1938,22 @@ public sealed partial class ApiClient : IDisposable
     }
 
     // -- Operations -------------------------------------------
-    public Task<PagedResult<TaskItemDto>?> SearchTaskItemsAsync(Guid tenantId, string? searchTerm = null, string? stageCode = null, string? statusCode = null, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<TaskItemDto>>($"api/ops/tasks?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&stageCode={Uri.EscapeDataString(stageCode ?? string.Empty)}&statusCode={Uri.EscapeDataString(statusCode ?? string.Empty)}&pageNumber={pageNumber}&pageSize={pageSize}", cancellationToken);
+    public Task<PagedResult<TaskItemDto>?> SearchTaskItemsAsync(Guid tenantId, string? searchTerm = null, string? stageCode = null, string? statusCode = null, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default, bool mine = false)
+        => _httpClient.GetFromJsonAsync<PagedResult<TaskItemDto>>($"api/ops/tasks?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&stageCode={Uri.EscapeDataString(stageCode ?? string.Empty)}&statusCode={Uri.EscapeDataString(statusCode ?? string.Empty)}&pageNumber={pageNumber}&pageSize={pageSize}&mine={(mine ? "true" : "false")}", cancellationToken);
+
+    public async Task<List<TaskItemDto>> LoadTaskItemsAsync(Guid tenantId, bool mine = false, CancellationToken cancellationToken = default)
+    {
+        const int pageSize = 250;
+        var items = new List<TaskItemDto>();
+        for (var page = 1; ; page++)
+        {
+            var result = await SearchTaskItemsAsync(tenantId, pageNumber: page, pageSize: pageSize, cancellationToken: cancellationToken, mine: mine)
+                ?? throw new InvalidOperationException("The task service did not return a page.");
+            items.AddRange(result.Items);
+            if (result.Items.Count < pageSize || (long)page * pageSize >= result.TotalCount)
+                return items.DistinctBy(item => item.TaskItemId).ToList();
+        }
+    }
 
     public Task<TaskItemDto?> GetTaskItemByIdAsync(Guid id, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<TaskItemDto>($"api/ops/tasks/{id}", cancellationToken);
@@ -2155,10 +2200,9 @@ public sealed partial class ApiClient : IDisposable
         response.EnsureSuccessStatusCode();
     }
 
-    public Task<CsrWorkbenchDto?> GetCsrWorkbenchAsync(Guid tenantId, Guid? userId = null, bool teamScope = false, string? branchId = null, string? teamId = null, CancellationToken cancellationToken = default)
+    public Task<CsrWorkbenchDto?> GetCsrWorkbenchAsync(Guid tenantId, bool teamScope = false, string? branchId = null, string? teamId = null, CancellationToken cancellationToken = default)
     {
         var url = $"api/workbench/csr?tenantId={tenantId}&teamScope={teamScope}";
-        if (userId.HasValue) url += $"&userId={userId.Value}";
         if (!string.IsNullOrWhiteSpace(branchId)) url += $"&branchId={Uri.EscapeDataString(branchId)}";
         if (!string.IsNullOrWhiteSpace(teamId)) url += $"&teamId={Uri.EscapeDataString(teamId)}";
         return _httpClient.GetFromJsonAsync<CsrWorkbenchDto>(url, cancellationToken);
@@ -2205,7 +2249,7 @@ public sealed partial class ApiClient : IDisposable
 
     // -- Billing ----------------------------------------------
     public Task<PagedResult<InvoiceDto>?> SearchInvoicesAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<InvoiceDto>>($"api/invoices?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<InvoiceDto>("api/invoices", tenantId, searchTerm, cancellationToken);
 
     public Task<PagedResult<TimeEntryDto>?> SearchTimeEntriesAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<PagedResult<TimeEntryDto>>($"api/timeentries?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
@@ -2252,7 +2296,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<PaymentDto>?> SearchPaymentsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<PaymentDto>>($"api/payments?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<PaymentDto>("api/payments", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreatePaymentAsync(CreatePaymentRequest request, CancellationToken cancellationToken = default)
     {
@@ -2366,7 +2410,7 @@ public sealed partial class ApiClient : IDisposable
         => _httpClient.GetFromJsonAsync<PagedResult<RetainerDrawdownDto>>($"api/billing/retainer-drawdowns?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
 
     public Task<PagedResult<BillingAdjustmentDto>?> SearchBillingAdjustmentsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<BillingAdjustmentDto>>($"api/billing/adjustments?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<BillingAdjustmentDto>("api/billing/adjustments", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateBillingAdjustmentAsync(CreateBillingAdjustmentRequest request, CancellationToken cancellationToken = default)
     {
@@ -2388,7 +2432,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<ArAgingSnapshotDto>?> SearchArAgingSnapshotsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<ArAgingSnapshotDto>>($"api/billing/ar-aging?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<ArAgingSnapshotDto>("api/billing/ar-aging", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateArAgingSnapshotAsync(CreateArAgingSnapshotRequest request, CancellationToken cancellationToken = default)
     {
@@ -2420,7 +2464,7 @@ public sealed partial class ApiClient : IDisposable
         => _httpClient.GetFromJsonAsync<PagedResult<DelinquencyFlagDto>>($"api/billing/delinquency?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
 
     public Task<PagedResult<CollectionsNoteDto>?> SearchCollectionsNotesAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<CollectionsNoteDto>>($"api/billing/collections?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<CollectionsNoteDto>("api/billing/collections", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateCollectionsNoteAsync(CreateCollectionsNoteRequest request, CancellationToken cancellationToken = default)
     {
@@ -2459,7 +2503,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<JournalEntryDto>?> SearchJournalEntriesAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<JournalEntryDto>>($"api/finance/journalentries?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<JournalEntryDto>("api/finance/journalentries", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateJournalEntryAsync(CreateJournalEntryRequest request, CancellationToken cancellationToken = default)
     {
@@ -2491,7 +2535,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<ApInvoiceDto>?> SearchApInvoicesAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<ApInvoiceDto>>($"api/finance/ap-invoices?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<ApInvoiceDto>("api/finance/ap-invoices", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateApInvoiceAsync(CreateApInvoiceRequest request, CancellationToken cancellationToken = default)
     {
@@ -2526,7 +2570,14 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<AccountingPeriodDto>?> SearchAccountingPeriodsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<AccountingPeriodDto>>($"api/finance/accounting-periods?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<AccountingPeriodDto>("api/finance/accounting-periods", tenantId, searchTerm, cancellationToken);
+
+    public async Task<Guid> OpenNextMonthAsync(Guid tenantId, DateOnly expectedStart, CancellationToken cancellationToken = default)
+    {
+        using var response = await _httpClient.PostAsync($"api/finance/accounting-periods/open-next?tenantId={tenantId}&expectedStart={expectedStart.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}", null, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
+    }
 
     public async Task<Guid> CreateAccountingPeriodAsync(CreateAccountingPeriodRequest request, CancellationToken cancellationToken = default)
     {
@@ -2609,23 +2660,44 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<TrialBalanceSnapshotDto>?> SearchTrialBalanceSnapshotsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<TrialBalanceSnapshotDto>>($"api/finance/trial-balance?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<TrialBalanceSnapshotDto>("api/finance/trial-balance", tenantId, searchTerm, cancellationToken);
 
-    public async Task<Guid> CreateTrialBalanceSnapshotAsync(CreateTrialBalanceSnapshotRequest request, CancellationToken cancellationToken = default)
+    public async Task<int> CaptureTrialBalanceAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync("api/finance/trial-balance", request, cancellationToken);
+        using var response = await _httpClient.PostAsync($"api/finance/trial-balance/capture?tenantId={tenantId}", null, cancellationToken);
         await EnsureSuccessWithDetailsAsync(response, cancellationToken);
-        return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
+        return await response.Content.ReadFromJsonAsync<int>(cancellationToken: cancellationToken);
     }
 
-    public async Task UpdateTrialBalanceSnapshotAsync(Guid id, UpdateTrialBalanceSnapshotRequest request, CancellationToken cancellationToken = default)
+    public Task<List<FinancialSourceDto>?> GetFinancialSourcesAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<List<FinancialSourceDto>>($"api/finance/trial-balance/sources?tenantId={tenantId}", cancellationToken);
+
+    public Task<PagedResult<BillingAccountDto>?> LoadBillingAccountsAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadFinancialPagesAsync<BillingAccountDto>("api/billing/accounts", tenantId, null, cancellationToken);
+
+    public Task<IReadOnlyList<GLAccountDto>> LoadGLAccountsAsync(Guid tenantId, string? searchTerm, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchGLAccountsAsync(tenantId, searchTerm, page, 250, cancellationToken), account => account.GLAccountId);
+
+    private async Task<PagedResult<T>?> LoadFinancialPagesAsync<T>(string endpoint, Guid tenantId, string? searchTerm, CancellationToken cancellationToken, string? statusCode = null)
     {
-        var response = await _httpClient.PutAsJsonAsync($"api/finance/trial-balance/{id}", request, cancellationToken);
-        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
+        var statusFilter = string.IsNullOrWhiteSpace(statusCode) ? string.Empty : $"&statusCode={Uri.EscapeDataString(statusCode)}";
+        var rows = new List<T>();
+        int? total = null;
+        for (var number = 1; ; number++)
+        {
+            var page = await _httpClient.GetFromJsonAsync<PagedResult<T>>($"{endpoint}?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&pageNumber={number}&pageSize=250{statusFilter}", cancellationToken)
+                ?? throw new InvalidOperationException("The financial API did not return a page.");
+            total ??= page.TotalCount;
+            if (page.PageNumber != number || page.PageSize < 1 || page.TotalCount != total || page.Items.Count != Math.Min(page.PageSize, page.TotalCount - rows.Count))
+                throw new InvalidOperationException("Incomplete or changed financial results. Refresh to retry.");
+            rows.AddRange(page.Items);
+            if (rows.Count == total)
+                return new PagedResult<T> { Items = rows, PageNumber = 1, PageSize = Math.Max(1, rows.Count), TotalCount = rows.Count };
+        }
     }
 
     public Task<PagedResult<BankReconciliationDto>?> SearchBankReconciliationsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<BankReconciliationDto>>($"api/finance/bank-reconciliation?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<BankReconciliationDto>("api/finance/bank-reconciliation", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateBankReconciliationAsync(CreateBankReconciliationRequest request, CancellationToken cancellationToken = default)
     {
@@ -2645,7 +2717,7 @@ public sealed partial class ApiClient : IDisposable
 
     // -- Commission -------------------------------------------
     public Task<PagedResult<CommissionPlanDto>?> SearchCommissionPlansAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<CommissionPlanDto>>($"api/commissionplans?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<CommissionPlanDto>("api/commissionplans", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateCommissionPlanAsync(CreateCommissionPlanRequest request, CancellationToken cancellationToken = default)
     {
@@ -2661,7 +2733,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<CommissionPayeeDto>?> SearchCommissionPayeesAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<CommissionPayeeDto>>($"api/commissions/payees?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<CommissionPayeeDto>("api/commissions/payees", tenantId, searchTerm, cancellationToken);
 
     public async Task EnsureCommissionSeedAsync(Guid tenantId, Guid? createdByUserId = null, CancellationToken cancellationToken = default)
     {
@@ -2683,7 +2755,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<CommissionTransactionDto>?> SearchCommissionTransactionsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<CommissionTransactionDto>>($"api/commissions/transactions?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<CommissionTransactionDto>("api/commissions/transactions", tenantId, searchTerm, cancellationToken);
 
     public Task<IReadOnlyList<CommissionLedgerRowDto>?> SearchCommissionLedgerAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<IReadOnlyList<CommissionLedgerRowDto>>($"api/commissions/ledger?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
@@ -2712,7 +2784,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<CommissionPayoutDto>?> SearchCommissionPayoutsAsync(Guid tenantId, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<CommissionPayoutDto>>($"api/commissions/payouts?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<CommissionPayoutDto>("api/commissions/payouts", tenantId, searchTerm, cancellationToken);
 
     public async Task<Guid> CreateCommissionPayoutAsync(CreateCommissionPayoutRequest request, CancellationToken cancellationToken = default)
     {
@@ -2819,7 +2891,7 @@ public sealed partial class ApiClient : IDisposable
     }
 
     public Task<PagedResult<CommissionPayoutBatchDto>?> SearchCommissionPayoutBatchesAsync(Guid tenantId, string? searchTerm = null, string? statusCode = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<CommissionPayoutBatchDto>>($"api/commissions/payout-batches?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&statusCode={Uri.EscapeDataString(statusCode ?? string.Empty)}", cancellationToken);
+        => LoadFinancialPagesAsync<CommissionPayoutBatchDto>("api/commissions/payout-batches", tenantId, searchTerm, cancellationToken, statusCode);
 
     public async Task EnsureCommissionPayoutBatchesSeedAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
@@ -2948,8 +3020,54 @@ public sealed partial class ApiClient : IDisposable
     public Task<PagedResult<SubmissionDto>?> SearchSubmissionsAsync(Guid tenantId, string? searchTerm = null, string? status = null, string? lineOfBusiness = null, int pageNumber = 1, int pageSize = 50, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<PagedResult<SubmissionDto>>($"api/submissions?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&status={Uri.EscapeDataString(status ?? string.Empty)}&lineOfBusiness={Uri.EscapeDataString(lineOfBusiness ?? string.Empty)}&pageNumber={pageNumber}&pageSize={pageSize}", cancellationToken);
 
+    public Task<PagedResult<SubmissionDto>> LoadSubmissionRegisterAsync(Guid tenantId, string? searchTerm, CancellationToken cancellationToken = default)
+        => LoadRegisterPagesAsync<SubmissionDto>(page => SearchSubmissionsAsync(tenantId, searchTerm, pageNumber: page, pageSize: 250, cancellationToken: cancellationToken), row => row.SubmissionId);
+
     public Task<PagedResult<PolicyRegisterDto>?> SearchPolicyRegisterAsync(Guid tenantId, string? searchTerm = null, string? status = null, string? lineOfBusiness = null, int pageNumber = 1, int pageSize = 250, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<PagedResult<PolicyRegisterDto>>($"api/submissions/policies?tenantId={tenantId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&status={Uri.EscapeDataString(status ?? string.Empty)}&lineOfBusiness={Uri.EscapeDataString(lineOfBusiness ?? string.Empty)}&pageNumber={pageNumber}&pageSize={pageSize}", cancellationToken);
+
+    public Task<IReadOnlyList<PolicyRegisterDto>> LoadPolicyRegisterAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchPolicyRegisterAsync(tenantId, pageNumber: page, cancellationToken: cancellationToken), policy => policy.PolicyId);
+
+    public Task<IReadOnlyList<PolicyCertificateDto>> LoadPolicyCertificatesAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchPolicyCertificatesAsync(tenantId, pageNumber: page, pageSize: 250, cancellationToken: cancellationToken), certificate => certificate.CertificateId);
+
+    public Task<IReadOnlyList<CancellationReasonDto>> LoadCancellationReasonsAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchCancellationReasonsAsync(tenantId, pageNumber: page, pageSize: 100, cancellationToken: cancellationToken), reason => reason.CancellationReasonId);
+
+    public Task<IReadOnlyList<AccountDto>> LoadPolicyAccountsAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchAccountsAsync(tenantId, pageNumber: page, pageSize: 250, cancellationToken: cancellationToken), account => account.AccountId);
+
+    public Task<IReadOnlyList<UserDto>> LoadPolicyUsersAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchUsersAsync(tenantId, pageNumber: page, pageSize: 250, cancellationToken: cancellationToken), user => user.UserId);
+
+    public Task<IReadOnlyList<CoverageTypeDto>> LoadPolicyCoverageTypesAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchCoverageTypesAsync(tenantId, pageNumber: page, pageSize: 250, cancellationToken: cancellationToken), type => type.CoverageTypeId);
+
+    private static async Task<IReadOnlyList<T>> LoadPolicyCatalogAsync<T>(Func<int, Task<PagedResult<T>?>> loadPage, Func<T, Guid> getId)
+    {
+        var records = new List<T>();
+        var seen = new HashSet<Guid>();
+        int? total = null, size = null;
+        for (var pageNumber = 1; ; pageNumber++)
+        {
+            var page = await loadPage(pageNumber) ?? throw new InvalidOperationException("The policy API returned no page.");
+            total ??= page.TotalCount;
+            size ??= page.PageSize;
+            if (page.PageNumber != pageNumber || page.PageSize < 1 || page.TotalCount < 0 || page.TotalCount != total || page.PageSize != size)
+                throw new InvalidOperationException("The policy API returned invalid paging information.");
+
+            var remaining = page.TotalCount - (long)(pageNumber - 1) * page.PageSize;
+            if (page.Items.Count != Math.Min(remaining, page.PageSize))
+                throw new InvalidOperationException("The policy API returned an incomplete page.");
+            var before = records.Count;
+            records.AddRange(page.Items.Where(record => seen.Add(getId(record))));
+            if (page.Items.Count > 0 && before == records.Count)
+                throw new InvalidOperationException("The policy API repeated a page.");
+            if (remaining <= page.PageSize)
+                return records;
+        }
+    }
 
     public Task<IReadOnlyList<PolicyCreationSourceDto>?> GetPolicyCreationSourcesAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<IReadOnlyList<PolicyCreationSourceDto>>($"api/submissions/policy-creation-sources?tenantId={tenantId}", cancellationToken);
@@ -3515,7 +3633,13 @@ public sealed partial class ApiClient : IDisposable
 
     // -- Documents --------------------------------------------
     public Task<PagedResult<DocumentDto>?> SearchDocumentsAsync(Guid tenantId, string? categoryCode = null, string? entityName = null, Guid? entityId = null, string? searchTerm = null, CancellationToken cancellationToken = default)
-        => _httpClient.GetFromJsonAsync<PagedResult<DocumentDto>>($"api/documents?tenantId={tenantId}&categoryCode={Uri.EscapeDataString(categoryCode ?? string.Empty)}&entityName={Uri.EscapeDataString(entityName ?? string.Empty)}&entityId={entityId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}", cancellationToken);
+        => SearchDocumentPageAsync(tenantId, categoryCode, entityName, entityId, searchTerm, 1, 25, cancellationToken);
+
+    public Task<IReadOnlyList<DocumentDto>> LoadDocumentRegisterAsync(Guid tenantId, CancellationToken cancellationToken = default)
+        => LoadPolicyCatalogAsync(page => SearchDocumentPageAsync(tenantId, null, null, null, null, page, 250, cancellationToken), document => document.DocumentId);
+
+    private Task<PagedResult<DocumentDto>?> SearchDocumentPageAsync(Guid tenantId, string? categoryCode, string? entityName, Guid? entityId, string? searchTerm, int pageNumber, int pageSize, CancellationToken cancellationToken)
+        => _httpClient.GetFromJsonAsync<PagedResult<DocumentDto>>($"api/documents?tenantId={tenantId}&categoryCode={Uri.EscapeDataString(categoryCode ?? string.Empty)}&entityName={Uri.EscapeDataString(entityName ?? string.Empty)}&entityId={entityId}&searchTerm={Uri.EscapeDataString(searchTerm ?? string.Empty)}&pageNumber={pageNumber}&pageSize={pageSize}", cancellationToken);
 
     public Task<DocumentDto?> GetDocumentByIdAsync(Guid documentId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<DocumentDto>($"api/documents/{documentId}", cancellationToken);
@@ -3563,8 +3687,8 @@ public sealed partial class ApiClient : IDisposable
 
     public async Task UpdateDocumentMetadataAsync(UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PutAsJsonAsync("api/documents/metadata", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PutAsJsonAsync("api/documents/metadata", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
     }
 
     public async Task ArchiveDocumentAsync(Guid documentId, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
@@ -3679,48 +3803,39 @@ public sealed partial class ApiClient : IDisposable
 
     public async Task<Guid> SendESignRequestAsync(SendESignRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync("api/esign", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsJsonAsync("api/esign", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
         var result = await response.Content.ReadFromJsonAsync<IdResult>(cancellationToken: cancellationToken);
         return result!.Id;
     }
 
     public async Task VoidESignRequestAsync(Guid tenantId, Guid eSignRequestId, string? voidReason, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync($"api/esign/{eSignRequestId}/void", new VoidESignRequest(tenantId, eSignRequestId, voidReason), cancellationToken);
-        response.EnsureSuccessStatusCode();
-    }
-
-    public async Task RemindESignRequestAsync(Guid tenantId, Guid eSignRequestId, CancellationToken cancellationToken = default)
-    {
-        var response = await _httpClient.PostAsync($"api/esign/{eSignRequestId}/remind?tenantId={tenantId}", null, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsJsonAsync($"api/esign/{eSignRequestId}/void", new VoidESignRequest(tenantId, eSignRequestId, voidReason), cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
     }
 
     // -- ACORD Forms -------------------------------------------
     public Task<IReadOnlyList<AcordFormDto>?> GetAcordFormsAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<IReadOnlyList<AcordFormDto>>($"api/acordforms?tenantId={tenantId}", cancellationToken);
 
+    public Task<AcordFormOptions?> GetAcordFormOptionsAsync(CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<AcordFormOptions>("api/acordforms/options", cancellationToken);
+
     public Task<AcordFormDto?> GetAcordFormByIdAsync(Guid acordFormId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<AcordFormDto>($"api/acordforms/{acordFormId}", cancellationToken);
 
     public async Task<Guid> CreateAcordFormAsync(CreateAcordFormRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync("api/acordforms", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsJsonAsync("api/acordforms", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
     }
 
     public async Task UpdateAcordFormStatusAsync(UpdateAcordFormStatusRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync($"api/acordforms/{request.AcordFormId}/status", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
-    }
-
-    public async Task PrefillAcordFormAsync(PrefillAcordFormRequest request, CancellationToken cancellationToken = default)
-    {
-        var response = await _httpClient.PostAsJsonAsync($"api/acordforms/{request.AcordFormId}/prefill", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsJsonAsync($"api/acordforms/{request.AcordFormId}/status", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
     }
 
     // -- Document Exceptions -----------------------------------
@@ -3758,15 +3873,15 @@ public sealed partial class ApiClient : IDisposable
 
     public async Task<Guid> CreateDocumentPacketAsync(CreateDocumentPacketRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync("api/document-packets", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsJsonAsync("api/document-packets", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
     }
 
     public async Task<Guid> AddDocumentPacketDocumentAsync(AddDocumentPacketDocumentRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync($"api/document-packets/{request.DocumentPacketId}/documents", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsJsonAsync($"api/document-packets/{request.DocumentPacketId}/documents", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<Guid>(cancellationToken: cancellationToken);
     }
 
@@ -3778,8 +3893,8 @@ public sealed partial class ApiClient : IDisposable
 
     public async Task ReorderDocumentPacketDocumentsAsync(ReorderDocumentPacketDocumentsRequest request, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PutAsJsonAsync($"api/document-packets/{request.DocumentPacketId}/documents/reorder", request, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PutAsJsonAsync($"api/document-packets/{request.DocumentPacketId}/documents/reorder", request, cancellationToken);
+        await EnsureSuccessWithDetailsAsync(response, cancellationToken);
     }
 
     public async Task SendDocumentPacketAsync(SendDocumentPacketRequest request, CancellationToken cancellationToken = default)
@@ -3901,6 +4016,32 @@ public sealed partial class ApiClient : IDisposable
 
     public Task<List<CampaignRecipientDto>?> GetCampaignRecipientsAsync(Guid campaignId, Guid tenantId)
         => _httpClient.GetFromJsonAsync<List<CampaignRecipientDto>>($"api/communications/campaigns/{campaignId}/recipients?tenantId={tenantId}");
+
+    public async Task<CampaignSegmentPreviewDto?> PreviewCampaignSegmentAsync(Guid campaignId, Guid tenantId, bool renewals)
+    {
+        using var response = await _httpClient.GetAsync($"api/communications/campaigns/{campaignId}/segment-preview?tenantId={tenantId}&renewals={renewals}");
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(await response.Content.ReadAsStringAsync());
+        return await response.Content.ReadFromJsonAsync<CampaignSegmentPreviewDto>();
+    }
+
+    public async Task<int> ApproveCampaignSegmentAsync(Guid campaignId, Guid tenantId, ApproveCampaignSegmentRequest request)
+    {
+        using var response = await _httpClient.PostAsJsonAsync($"api/communications/campaigns/{campaignId}/segment-approvals?tenantId={tenantId}", request);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(await response.Content.ReadAsStringAsync());
+        return await response.Content.ReadFromJsonAsync<int>();
+    }
+
+    public Task<CampaignMeasurementDto?> GetCampaignMeasurementAsync(Guid campaignId, Guid tenantId)
+        => _httpClient.GetFromJsonAsync<CampaignMeasurementDto>($"api/communications/campaigns/{campaignId}/measurement?tenantId={tenantId}");
+
+    public Task<List<CampaignPolicyCandidateDto>?> GetCampaignPolicyCandidatesAsync(Guid campaignId, Guid tenantId, string? search)
+        => _httpClient.GetFromJsonAsync<List<CampaignPolicyCandidateDto>>($"api/communications/campaigns/{campaignId}/policy-attribution-candidates?tenantId={tenantId}&search={Uri.EscapeDataString(search ?? string.Empty)}");
+
+    public async Task AttributeCampaignPolicyAsync(Guid campaignId, Guid tenantId, CampaignPolicyAttributionRequest request)
+    {
+        using var response = await _httpClient.PostAsJsonAsync($"api/communications/campaigns/{campaignId}/policy-attributions?tenantId={tenantId}", request);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(await response.Content.ReadAsStringAsync());
+    }
 
     public Task<List<CampaignRecipientDto>?> GetCampaignRecipientCandidatesAsync(Guid campaignId, Guid tenantId, bool renewals, string? search)
         => _httpClient.GetFromJsonAsync<List<CampaignRecipientDto>>($"api/communications/campaigns/{campaignId}/recipient-candidates?tenantId={tenantId}&renewals={renewals}&search={Uri.EscapeDataString(search ?? string.Empty)}");
@@ -4508,10 +4649,10 @@ public sealed partial class ApiClient : IDisposable
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task RecalculateMarketingSegmentAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task RecalculateMarketingSegmentAsync(Guid id, Guid tenantId, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsync($"api/marketing/segments/{id}/recalculate", null, cancellationToken);
-        response.EnsureSuccessStatusCode();
+        using var response = await _httpClient.PostAsync($"api/marketing/segments/{id}/recalculate?tenantId={tenantId}", null, cancellationToken);
+        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(await response.Content.ReadAsStringAsync(cancellationToken));
     }
 
     public async Task ArchiveMarketingSegmentAsync(Guid id, CancellationToken cancellationToken = default)

@@ -52,6 +52,12 @@ public sealed class FinancialCompletionTests
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => new PromotionTransaction(factory).ExecuteAsync(tenant, Guid.NewGuid(), async () =>
         {
             using var cn = await factory.CreateOpenConnectionAsync();
+            await cn.ExecuteAsync("""
+                IF @@TRANCOUNT=0 THROW 52800,'Expected the rollback transaction.',1;
+                IF NOT EXISTS(SELECT 1 FROM Finance.AccountingPeriod WHERE TenantId=@tenant AND IsDeleted=0 AND StartDate<='20990102' AND EndDate>='20990101')
+                    INSERT Finance.AccountingPeriod(AccountingPeriodId,TenantId,PeriodCode,PeriodName,StartDate,EndDate,StatusCode,IsDeleted,CreatedDateUtc)
+                    VALUES(NEWID(),@tenant,N'TEST-REV',N'Rollback reversal','20990101','20990102',N'Open',0,SYSUTCDATETIME());
+                """, new { tenant });
             var chart = await cn.QueryFirstAsync<Guid>("SELECT ChartOfAccountId FROM Finance.ChartOfAccount WHERE TenantId=@tenant AND IsDeleted=0 AND IsActive=1 AND IsPostable=1;", new { tenant });
             var original = Guid.NewGuid();
             await cn.ExecuteAsync("INSERT Finance.JournalEntry(JournalEntryId,TenantId,EntryNumber,EntryDate,Description,TotalDebit,TotalCredit,StatusCode,IsDeleted) VALUES(@original,@tenant,@number,'20990101',N'Rollback only',100,100,N'Posted',0); INSERT Finance.JournalEntryLine(JournalEntryLineId,JournalEntryId,[LineNo],ChartOfAccountId,DebitAmount,CreditAmount,TenantId) VALUES(NEWID(),@original,1,@chart,100,0,@tenant),(NEWID(),@original,2,@chart,0,100,@tenant);", new { original, tenant, chart, number = $"TEST-{original:N}" });
@@ -59,6 +65,7 @@ public sealed class FinancialCompletionTests
             var request = new ReverseJournalEntryRequest { TenantId = tenant, ReversalDate = new DateOnly(2099, 1, 2), Reason = "Rollback correction" };
             var reversal = await journals.ReverseAsync(original, request);
             Assert.Equal(reversal, await journals.ReverseAsync(original, request));
+            Assert.Equal(2, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Finance.JournalControl WHERE TenantId=@tenant AND JournalEntryId IN (@original,@reversal) AND ControlStatus=N'GL verified'", new { tenant, original, reversal }));
             Assert.Equal(original, await cn.QuerySingleAsync<Guid>("SELECT SourceEventId FROM Finance.JournalEntry WHERE JournalEntryId=@reversal;", new { reversal }));
             Assert.Equal("Posted", await cn.QuerySingleAsync<string>("SELECT StatusCode FROM Finance.JournalEntry WHERE JournalEntryId=@original;", new { original }));
             Assert.Equal(100m, await cn.QuerySingleAsync<decimal>("SELECT CreditAmount FROM Finance.JournalEntryLine WHERE JournalEntryId=@reversal AND [LineNo]=1;", new { reversal }));

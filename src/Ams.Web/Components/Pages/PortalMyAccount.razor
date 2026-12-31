@@ -14,7 +14,7 @@
     <Actions>
         <button class="um-btn um-btn-ghost" type="button" @onclick='() => Nav.NavigateTo("/portal/users")'><i class="bi bi-people" aria-hidden="true"></i> Portal Users</button>
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
-        <button class="um-btn um-btn-primary" type="submit" form="pma-form" disabled="@_busy"><i class="bi bi-check-lg" aria-hidden="true"></i> Save account</button>
+        <button class="um-btn um-btn-primary" type="submit" form="pma-form" disabled="@(_busy || !_hasAccount)"><i class="bi bi-check-lg" aria-hidden="true"></i> Save account</button>
     </Actions>
 </AppPageHeader>
 
@@ -28,6 +28,23 @@
 }
 
 <div class="pma-page">
+    @if (!_hasAccount)
+    {
+        @if (_loading)
+        {
+            <div class="pma-loading" role="status">Loading account...</div>
+        }
+        else if (_loadError is not null)
+        {
+            <div class="alert alert-danger pma-load-error" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+        }
+        else
+        {
+            <div class="alert alert-info" role="status">No portal account profile is configured for this tenant.</div>
+        }
+    }
+    else
+    {
     <section class="pma-hero">
         <div class="pma-hero-main">
             <div class="pma-eyebrow"><i class="bi bi-shield-check" aria-hidden="true"></i> Tenant admin console</div>
@@ -226,6 +243,7 @@
             }
         </EditForm>
     }
+    }
 </div>
 
 @code {
@@ -241,6 +259,7 @@
     private Guid _tenantId;
     private bool _loading;
     private bool _saving;
+    private bool _hasAccount;
     private string _activeTab = "overview";
     private string _activeKpi = "all";
     private string? _loadError;
@@ -317,11 +336,15 @@
     {
         _loading = true;
         _loadError = null;
+        _hasAccount = false;
         try
         {
+            var account = await Api.GetPortalMyAccountAsync(_tenantId);
+            if (account is null) return;
             _timezones = await Api.GetTimeZoneOptionsAsync();
-            _account = await Api.GetPortalMyAccountAsync(_tenantId) ?? new PortalMyAccountDto { TenantId = _tenantId };
+            _account = account;
             _form = AccountFormModel.FromDto(_account);
+            _hasAccount = true;
         }
         catch (Exception ex)
         {

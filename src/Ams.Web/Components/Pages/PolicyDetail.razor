@@ -255,7 +255,7 @@ else
             </div>
         </div>
         <div class="pd-cockpit-grid">
-            @CockpitCard("Premium posture", _policy.WrittenPremium.ToString("C0"), $"Annual {_policy.AnnualPremium:C0} / Balance {_policy.BalanceDue:C0}", "bi-cash-coin", _policy.BalanceDue > 0 ? "attention" : "success")
+            @CockpitCard("Written premium", _policy.WrittenPremium?.ToString("C0") ?? "Not recorded", $"Annual {_policy.AnnualPremium:C0} / Balance {_policy.BalanceDue:C0}", "bi-cash-coin", _policy.BalanceDue > 0 ? "attention" : "success")
             @CockpitCard("Coverage operations", _coverages.Count.ToString(), $"{_endorsements.Count} endorsement(s), {_documents.Count} document(s)", "bi-shield-check", "info")
             @CockpitCard("Claims exposure", _policy.OpenClaims.ToString(), _policy.OpenClaims > 0 ? "Open claim monitoring required" : "No active claim exceptions", "bi-exclamation-diamond", _policy.OpenClaims > 0 ? "attention" : "success")
             @CockpitCard("Service owner", _policy.Producer, $"CSR: {_policy.Csr} / Branch: {_policy.Branch}", "bi-person-workspace", "neutral")
@@ -313,7 +313,7 @@ else
                                 <div class="pd-field-grid">
                                     @F("Effective Date",   _policy.EffDate.ToString("MM/dd/yyyy"))
                                     @F("Expiration Date",  _policy.ExpDate.ToString("MM/dd/yyyy"))
-                                    @F("Issue Date",       _policy.IssueDate?.ToString("MM/dd/yyyy") ?? "?")
+                                    @F("Issue Date",       _policy.IssueDate?.ToString("MM/dd/yyyy") ?? "Not recorded")
                                     @F("Bind Date",        _policy.BindDate?.ToString("MM/dd/yyyy") ?? "?")
                                     @F("Cancel Date",      _policy.CancelDate?.ToString("MM/dd/yyyy") ?? "?")
                                     @F("Reinstate Date",   _policy.ReinstateDate?.ToString("MM/dd/yyyy") ?? "?")
@@ -325,7 +325,7 @@ else
                             <div class="pd-info-card">
                                 <h3 class="pd-card-hdr">Premium &amp; Billing</h3>
                                 <div class="pd-field-grid">
-                                    @F("Written Premium",  _policy.WrittenPremium.ToString("C2"))
+                                    @F("Written Premium",  _policy.WrittenPremium?.ToString("C2") ?? "Not recorded")
                                     @F("Annual Premium",   _policy.AnnualPremium.ToString("C2"))
                                     @F("Agency Fee",       _policy.AgencyFee?.ToString("C2") ?? "Not available")
                                     @F("Taxes &amp; Fees", _policy.TaxesFees?.ToString("C2") ?? "Not available")
@@ -596,7 +596,7 @@ else
                     <div class="pd-tab-body">
                         <div class="pd-billing-summary">
                             <div class="pd-bill-kpi pd-bill-kpi--prem">
-                                <div class="pd-bill-val">@_policy.WrittenPremium.ToString("C2")</div>
+                                <div class="pd-bill-val">@(_policy.WrittenPremium?.ToString("C2") ?? "Not recorded")</div>
                                 <div class="pd-bill-lbl">Total Billed</div>
                             </div>
                             <div class="pd-bill-kpi pd-bill-kpi--paid">
@@ -717,8 +717,8 @@ else
                                     <div class="pd-field-grid">
                                         @F("Status",           _renewal.Status)
                                         @F("Quoted Premium",   _renewal.QuotedPremium?.ToString("C0") ?? "?")
-                                        @F("Expiring Premium", _policy.WrittenPremium.ToString("C0"))
-                                        @F("Change",           _renewal.QuotedPremium.HasValue ? $"{(_renewal.QuotedPremium.Value - _policy.WrittenPremium):+#,##0.00;-#,##0.00;$0}" : "?")
+                                        @F("Expiring Premium", _policy.WrittenPremium?.ToString("C0") ?? "Not recorded")
+                                        @F("Change",           (_renewal.QuotedPremium - _policy.WrittenPremium)?.ToString("+#,##0.00;-#,##0.00;$0") ?? "Not recorded")
                                         @if (_renewal.PlacementSubmissionId is { } submissionId)
                                         {
                                             <a href="@($"/submissions/{submissionId}")">Open renewal placement submission</a>
@@ -2024,10 +2024,29 @@ else
     private int _policyLoadVersion;
     private Guid _loadedPolicyId;
     [Inject] private EnterpriseTimeDisplay TimeDisplay { get; set; } = default!;
+    [SupplyParameterFromQuery(Name = "logActivity")] public bool LogActivityOnOpen { get; set; }
+    [SupplyParameterFromQuery(Name = "uploadDocument")] public bool UploadDocumentOnOpen { get; set; }
+    private Guid? _activityShortcutPolicyId;
+    private Guid? _uploadShortcutPolicyId;
     protected override async Task OnParametersSetAsync()
     {
         await TimeDisplay.InitializeAsync();
         await LoadAsync();
+        if (!LogActivityOnOpen)
+            _activityShortcutPolicyId = null;
+        else if (_policy is not null && _loadedPolicyId == PolicyId && _activityShortcutPolicyId != PolicyId)
+        {
+            _activityShortcutPolicyId = PolicyId;
+            _actForm = new();
+            _showActForm = true;
+        }
+        if (!UploadDocumentOnOpen)
+            _uploadShortcutPolicyId = null;
+        else if (!LogActivityOnOpen && _policy is not null && _loadedPolicyId == PolicyId && _uploadShortcutPolicyId != PolicyId)
+        {
+            _uploadShortcutPolicyId = PolicyId;
+            OpenDocumentUpload();
+        }
     }
 
     private async Task LoadAsync()
@@ -2143,8 +2162,7 @@ else
     {
         if (_policy is null) return;
         _account360 = await Api.GetAccount360Async(_tenantId, _policy.AccountId);
-        var users = await Api.SearchUsersAsync(_tenantId, pageSize: 1000);
-        _assignmentUsers = users?.Items.ToList() ?? [];
+            _assignmentUsers = (await Api.LoadPolicyUsersAsync(_tenantId)).ToList();
         _serviceAssignmentForm = new()
         {
             AccountManagerUserId = Assignment("ACCOUNT_MANAGER")?.UserId,
@@ -2231,7 +2249,7 @@ else
             }).ToList();
         _policy.OpenClaims = _claims.Count(x => !x.ClosedDate.HasValue);
 
-        var renewalCase = (renewalsTask.Result?.Cases ?? []).FirstOrDefault(x => x.PolicyId == policyId);
+        var renewalCase = FindPolicyRenewal(renewalsTask.Result, policyId, policy);
         _renewal = renewalCase is null ? null : new RenewalPipeline
         {
             Status = renewalCase.Stage,
@@ -2244,7 +2262,7 @@ else
         _documents = (enterpriseDocumentsTask.Result ?? []).Select(MapEnterpriseDocumentRow).OrderByDescending(x => x.UploadedAt).ToList();
 
         _submissions = submissionsTask.Result
-            .Where(x => x.SubmissionId.ToString().Equals(_policy.SubmissionRef, StringComparison.OrdinalIgnoreCase) || string.Equals(x.SubmissionNumber, _policy.SubmissionRef, StringComparison.OrdinalIgnoreCase))
+            .Where(x => x.SubmissionId == policy.SubmissionId)
             .OrderByDescending(x => x.CreatedDateUtc)
             .Select(MapSubmissionRow)
             .ToList();
@@ -2432,28 +2450,28 @@ else
             Carrier = row.CarrierName,
             Lob = row.LineOfBusiness,
             Status = row.Status,
-            PolicyType = row.LineOfBusiness,
-            Program = row.LineOfBusiness,
+            PolicyType = row.PolicyType ?? string.Empty,
+            SubmissionId = row.SubmissionId,
+            PolicyTermId = row.PolicyTermId,
             IsPackage = row.LineOfBusiness.Contains("Package", StringComparison.OrdinalIgnoreCase),
             EffDate = row.EffectiveDate,
             ExpDate = row.ExpirationDate,
-            IssueDate = row.BoundDateUtc,
+            IssueDate = row.IssuedDateUtc,
             BindDate = row.BoundDateUtc,
             TermMonths = termMonths,
             WrittenPremium = row.WrittenPremium,
             AnnualPremium = row.AnnualPremium,
-            BillingPlan = "Not recorded",
+            BillingPlan = row.BillingPlanCode ?? "Not recorded",
             PaymentMethod = "Not recorded",
             PrimaryInsured = row.AccountName,
             InsuredType = row.AccountType,
             Producer = row.ProducerName,
             Csr = row.CsrName,
             Branch = row.Branch,
-            AccountManager = row.AssignedToUserName,
-            Source = "Bound policy workflow",
-            SubmissionRef = row.SubmissionId == Guid.Empty ? null : row.SubmissionId.ToString(),
-            QuoteNumber = row.QuoteId == Guid.Empty ? null : row.QuoteId.ToString(),
-            CreatedBy = row.AssignedToUserName ?? row.ProducerName,
+            AccountManager = row.AccountManagerName,
+            Source = row.PolicySourceName,
+            SubmissionRef = row.SubmissionNumber,
+            QuoteNumber = row.QuoteNumber,
             CreatedAt = row.BoundDateUtc,
             OpenClaims = 0,
         };
@@ -2540,7 +2558,6 @@ else
             _policy.AgencyFee = _accounting?.FeeAmount;
             _policy.TaxesFees = _accounting?.TaxAmount;
             _policy.BalanceDue = _accounting?.OutstandingBalance;
-            _policy.BillingPlan = _accounting?.BillingTypeCode ?? "Not recorded";
         }
         _invoices = _accounting?.Invoices.Select(i => new InvoiceRow
         {
@@ -2708,13 +2725,13 @@ else
     {
         try
         {
-            var result = await Api.SearchCoverageTypesAsync(_tenantId, null, pageSize: 500);
+            var result = await Api.LoadPolicyCoverageTypesAsync(_tenantId);
             _coverageTemplates = (await Api.GetPolicyCoverageDetailTemplatesAsync(_tenantId) ?? [])
                 .OrderBy(x => x.SortOrder)
                 .ThenBy(x => x.CoverageName)
                 .ToList();
 
-            _coverageLookups = (result?.Items ?? [])
+            _coverageLookups = result
                 .Where(x => x.IsActive)
                 .OrderBy(x => x.SortOrder)
                 .ThenBy(x => x.CoverageName)
@@ -2844,12 +2861,14 @@ else
                     await ShowErrorToast("Cancellation reason is required.");
                     return;
                 }
-                await CreateLifecycleTransactionAsync("Cancellation", "Draft", _actionReason, _actionNote, _policy.WrittenPremium, -_policy.WrittenPremium, 0m);
+                var cancellationPremium = RequireWrittenPremium(_policy);
+                await CreateLifecycleTransactionAsync("Cancellation", "Draft", _actionReason, _actionNote, cancellationPremium, -cancellationPremium, 0m);
                 refreshLifecycleData = true;
                 toastMessage = "Cancellation draft created. Record carrier confirmation and supporting documents before completing it.";
                 break;
             case "reinstate":
-                await CreateLifecycleTransactionAsync("Reinstatement", "Draft", _actionReason, _actionNote, 0m, _policy.WrittenPremium, _policy.WrittenPremium);
+                var reinstatementPremium = RequireWrittenPremium(_policy);
+                await CreateLifecycleTransactionAsync("Reinstatement", "Draft", _actionReason, _actionNote, 0m, reinstatementPremium, reinstatementPremium);
                 refreshLifecycleData = true;
                 toastMessage = "Reinstatement draft created. Record carrier confirmation and supporting documents before completing it.";
                 break;
@@ -2861,8 +2880,9 @@ else
                 break;
             case "bindRenewal":
                 var renewalCase = await EnsureRenewalCaseAsync();
-                var renewedPremium = renewalCase.ProposedPremium ?? _policy.WrittenPremium;
-                await CreateLifecycleTransactionAsync("Renewal", "PendingReview", "Renewal", _actionNote, _policy.WrittenPremium, renewedPremium - _policy.WrittenPremium, renewedPremium);
+                var expiringPremium = RequireWrittenPremium(_policy);
+                var renewedPremium = renewalCase.ProposedPremium ?? throw new InvalidOperationException("Record a proposed renewal premium before submitting for review.");
+                await CreateLifecycleTransactionAsync("Renewal", "PendingReview", "Renewal", _actionNote, expiringPremium, renewedPremium - expiringPremium, renewedPremium);
                 refreshLifecycleData = true;
                 toastMessage = "Renewal transaction submitted for review.";
                 break;
@@ -2966,20 +2986,30 @@ else
         return await Api.CreatePolicyLifecycleTransactionAsync(request);
     }
 
+    private static decimal RequireWrittenPremium(PolicyRecord policy) => policy.WrittenPremium
+        ?? throw new InvalidOperationException("Record the written premium on the matching policy term first.");
+
+    private static RenewalRetentionCaseDto? FindPolicyRenewal(RenewalRetentionCenterDto? center, Guid policyId, PolicyRecord policy)
+        => center?.Cases.Where(x => x.PolicyId == policyId && x.AccountId == policy.AccountId &&
+            (x.SourcePolicyTermId.HasValue ? x.SourcePolicyTermId == policy.PolicyTermId : x.ExpirationDate.Date == policy.ExpDate.Date))
+            .OrderByDescending(x => x.SourcePolicyTermId.HasValue).ThenByDescending(x => x.InitiatedDateUtc).FirstOrDefault();
+
     private async Task<RenewalRetentionCaseDto> EnsureRenewalCaseAsync()
     {
         if (_policy is null) throw new InvalidOperationException("A policy must be loaded before starting renewal servicing.");
         var center = await Api.GetRenewalRetentionCenterAsync(_tenantId);
-        var existing = center?.Cases.FirstOrDefault(x => x.PolicyId == PolicyId);
+        var existing = FindPolicyRenewal(center, PolicyId, _policy);
         if (existing is not null) return existing;
+        string DefaultOption(string group) => center?.Options.FirstOrDefault(x => x.OptionGroupCode == group && x.IsDefault)?.OptionCode
+            ?? throw new InvalidOperationException($"Configure a default renewal {group} before creating a case.");
 
         var retentionCaseId = await Api.CreateRenewalRetentionCaseAsync(new CreateRenewalRetentionCaseRequest
         {
             TenantId = _tenantId, PolicyId = PolicyId, AccountId = _policy.AccountId,
             AccountName = _policy.Account, PolicyNumber = _policy.PolicyNumber, LineOfBusiness = _policy.Lob,
             Carrier = _policy.Carrier, Producer = _policy.Producer, Csr = _policy.Csr,
-            ExpirationDate = _policy.ExpDate, CurrentPremium = _policy.WrittenPremium,
-            Stage = "Intake", Priority = "Normal", OutreachStatus = "Not Started", Sentiment = "Neutral",
+            ExpirationDate = _policy.ExpDate, CurrentPremium = RequireWrittenPremium(_policy),
+            Stage = DefaultOption("Stage"), Priority = DefaultOption("Priority"), OutreachStatus = DefaultOption("OutreachStatus"), Sentiment = DefaultOption("Sentiment"),
             AssignedToName = _policy.Csr, CreatedByUserId = _currentUserId
         });
         center = await Api.GetRenewalRetentionCenterAsync(_tenantId);
@@ -3905,7 +3935,9 @@ else
         public DateTime? CancelDate   { get; set; }
         public DateTime? ReinstateDate{ get; set; }
         public int      TermMonths    { get; set; }
-        public decimal  WrittenPremium{ get; set; }
+        public decimal? WrittenPremium { get; set; }
+        public Guid? SubmissionId { get; set; }
+        public Guid? PolicyTermId { get; set; }
         public decimal  AnnualPremium { get; set; }
         public decimal? AgencyFee     { get; set; }
         public decimal? TaxesFees     { get; set; }

@@ -35,4 +35,29 @@ public sealed class CampaignDispatchBoundaryTests
     [Fact]
     public async Task CandidateRead_RejectsForeignTenant()
         => Assert.IsType<ForbidResult>(await Controller(Guid.NewGuid(), true, true).GetCandidates(Guid.NewGuid(), Guid.NewGuid(), true, null, default));
+
+    [Fact]
+    public async Task SegmentPreview_RejectsForeignTenant()
+        => Assert.IsType<ForbidResult>(await Controller(Guid.NewGuid(), true, true).PreviewSegment(Guid.NewGuid(), Guid.NewGuid(), false, default));
+
+    [Fact]
+    public async Task SegmentApproval_RejectsEmptySelection()
+    {
+        var tenant = Guid.NewGuid();
+        Assert.IsType<BadRequestObjectResult>(await Controller(tenant, true, true).ApproveSegment(Guid.NewGuid(), tenant, new([], false), default));
+    }
+
+    [Fact]
+    public async Task Measurement_RequiresManagePermission()
+    {
+        var tenant = Guid.NewGuid();
+        Assert.IsType<ForbidResult>(await Controller(tenant, true, false).GetMeasurement(Guid.NewGuid(), tenant, default));
+    }
+
+    [Fact]
+    public async Task Attribution_RequiresEvidence()
+    {
+        var tenant = Guid.NewGuid();
+        Assert.IsType<BadRequestObjectResult>(await Controller(tenant, true, true).AttributePolicy(Guid.NewGuid(), tenant, new(Guid.NewGuid(), Guid.NewGuid(), " "), default));
+    }
 }

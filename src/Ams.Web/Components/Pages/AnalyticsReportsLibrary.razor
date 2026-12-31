@@ -9,12 +9,11 @@
 <PageTitle>Reports Library ? AMS</PageTitle>
 
 <AppPageHeader Title="Reports Library"
-               Subtitle="Enterprise reporting command center for executive dashboards, operational reports, scheduled delivery, exports, and audit-ready report runs."
+               Subtitle="Preview and export operational reports with verified data sources."
                Icon="bi-collection-fill">
     <Actions>
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="OpenScheduleForSelected" disabled="@(_selected is null)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule</button>
-        <button class="um-btn um-btn-primary" type="button" @onclick="ExportVisibleAsync" disabled="@(!_filtered.Any() || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export View</button>
+        <button class="um-btn um-btn-primary" type="button" @onclick="ExportVisibleAsync" disabled="@(!_filtered.Any(IsExportable) || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export Available Reports</button>
     </Actions>
 </AppPageHeader>
 
@@ -32,21 +31,14 @@
         <div class="arl-hero-main">
             <div class="arl-eyebrow"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Analytics reporting</div>
             <h2>@_reports.Count.ToString("N0") enterprise report definitions</h2>
-            <p>Prioritize reports by executive value, operational cadence, export readiness, scheduled delivery, and recent run activity using DB-backed report definitions, executions, and schedules.</p>
+            <p>Catalog entries without a verified source or the required permissions cannot be previewed or exported. Stored runs and scheduled delivery are unavailable.</p>
             <div class="arl-hero-meta">
-                <span><i class="bi bi-calendar-check"></i> @_schedules.Count(s => s.IsActive).ToString("N0") active schedules</span>
                 <span><i class="bi bi-play-circle"></i> @_executions.Count.ToString("N0") recent runs</span>
                 <span><i class="bi bi-file-earmark-excel"></i> @ExportableCount.ToString("N0") exportable</span>
                 <span><i class="bi bi-lightning-charge"></i> @ExecutiveCount.ToString("N0") executive priority</span>
             </div>
         </div>
         <div class="arl-hero-panel">
-            <div class="arl-score-card">
-                <span>Reporting health score</span>
-                <strong>@ReportingHealthScore%</strong>
-                <div class="arl-score-track"><div style="width:@ReportingHealthScore%"></div></div>
-                <small>@ReportingHealthSummary</small>
-            </div>
             <div class="arl-priority-list">
                 @foreach (var report in PriorityReports)
                 {
@@ -82,23 +74,23 @@
     <section class="arl-command-bar">
         <div class="arl-search-wrap">
             <i class="bi bi-search" aria-hidden="true"></i>
-            <input class="arl-search" placeholder="Search reports, modules, types, formats, or descriptions?" @bind="_search" @bind:event="oninput" />
+            <input class="arl-search" placeholder="Search reports, modules, types, formats, or descriptions" @bind="_search" @bind:event="oninput" @bind:after="ApplyFilter" />
         </div>
-        <select class="arl-select" @bind="_moduleFilter">
+        <select class="arl-select" @bind="_moduleFilter" @bind:after="ApplyFilter">
             <option value="">All modules</option>
             @foreach (var module in Modules)
             {
                 <option value="@module">@module</option>
             }
         </select>
-        <select class="arl-select" @bind="_formatFilter">
+        <select class="arl-select" @bind="_formatFilter" @bind:after="ApplyFilter">
             <option value="">All formats</option>
-            <option value="PDF">PDF</option>
-            <option value="Excel">Excel</option>
-            <option value="CSV">CSV</option>
+            @foreach (var format in _reports.Select(r => r.OutputFormats).Where(f => !string.IsNullOrWhiteSpace(f)).Distinct())
+            {
+                <option value="@format">@format</option>
+            }
         </select>
         <button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters"><i class="bi bi-x-lg" aria-hidden="true"></i> Clear</button>
-        <button type="button" class="um-btn um-btn-ghost" @onclick="RunPriorityReportsAsync" disabled="@(!_filtered.Any() || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run Priority</button>
     </section>
 
     <div class="arl-tabs" role="tablist" aria-label="Report views">
@@ -147,7 +139,7 @@
             <aside class="arl-side">
                 @if (_selected is null)
                 {
-                    <div class="arl-panel"><div class="arl-empty arl-empty--side"><i class="bi bi-cursor" aria-hidden="true"></i><strong>Select a report</strong><span>Choose a report to preview, run, schedule, export, and inspect delivery workflow.</span></div></div>
+                    <div class="arl-panel"><div class="arl-empty arl-empty--side"><i class="bi bi-cursor" aria-hidden="true"></i><strong>Select a report</strong><span>Choose a report to see its availability and recorded export history.</span></div></div>
                 }
                 else
                 {
@@ -168,10 +160,8 @@
                                 <dt>Action</dt><dd>@ReportAction(_selected)</dd>
                             </dl>
                             <div class="arl-detail-actions">
-                                <button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenPreviewAsync(_selected)" disabled="@_busy"><i class="bi bi-eye" aria-hidden="true"></i> Preview</button>
-                                <button type="button" class="um-btn um-btn-ghost" @onclick="() => RunReportAsync(_selected)" disabled="@_busy"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
-                                <button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenSchedule(_selected)" disabled="@_busy"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule</button>
-                                <button type="button" class="um-btn um-btn-primary" @onclick="() => ExportReportAsync(_selected)" disabled="@_busy"><i class="bi bi-file-earmark-excel" aria-hidden="true"></i> Export</button>
+                                <button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenPreviewAsync(_selected)" disabled="@(_busy || !_selected.CanPreview)"><i class="bi bi-eye" aria-hidden="true"></i> Preview</button>
+                                <button type="button" class="um-btn um-btn-primary" @onclick="() => ExportReportAsync(_selected)" disabled="@(_busy || !_selected.CanExport)"><i class="bi bi-file-earmark-excel" aria-hidden="true"></i> Export</button>
                             </div>
                         </div>
                     </article>
@@ -188,27 +178,23 @@
                             }
                             @if (!SelectedExecutions.Any())
                             {
-                                <div class="arl-workflow-row arl-workflow-row--muted"><i class="bi bi-dash-circle" aria-hidden="true"></i><div><strong>No recent runs</strong><span>Run the report to create an execution record.</span></div></div>
+                                <div class="arl-workflow-row arl-workflow-row--muted"><i class="bi bi-dash-circle" aria-hidden="true"></i><div><strong>No recent executions</strong><span>Downloading an individual report records an execution.</span></div></div>
                             }
                         </div>
                     </article>
 
                     <article class="arl-panel">
-                        <div class="arl-panel-header"><i class="bi bi-calendar-check" aria-hidden="true"></i><div><strong>Scheduled delivery</strong><span>Pause, resume, or delete report delivery.</span></div></div>
+                        <div class="arl-panel-header"><i class="bi bi-calendar-check" aria-hidden="true"></i><div><strong>Saved schedules</strong><span>Delivery is unavailable. Existing schedules are shown for reference.</span></div></div>
                         <div class="arl-schedule-list">
                             @foreach (var schedule in SelectedSchedules)
                             {
                                 <div class="arl-schedule-row">
                                     <div><strong>@schedule.FrequencyCode @schedule.OutputFormat</strong><span>@schedule.DeliveryEmail ?? next @FormatDate(schedule.NextRunDateUtc)</span></div>
-                                    <div class="arl-row-actions">
-                                        <button type="button" class="um-btn um-btn-ghost um-btn-xs" @onclick="() => ToggleScheduleAsync(schedule)" disabled="@_busy" title="@(schedule.IsActive ? "Pause" : "Activate")"><i class="bi @(schedule.IsActive ? "bi-pause-circle" : "bi-play-circle")" aria-hidden="true"></i></button>
-                                        <button type="button" class="um-btn um-btn-ghost um-btn-xs" @onclick="() => DeleteScheduleAsync(schedule)" disabled="@_busy" title="Delete"><i class="bi bi-trash" aria-hidden="true"></i></button>
-                                    </div>
                                 </div>
                             }
                             @if (!SelectedSchedules.Any())
                             {
-                                <button type="button" class="arl-add-schedule" @onclick="() => OpenSchedule(_selected)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Add scheduled delivery</button>
+                                <p>No saved schedules for this report.</p>
                             }
                         </div>
                     </article>
@@ -329,11 +315,9 @@
             </div>
             <div class="um-modal-footer">
                 <button type="button" class="um-btn um-btn-ghost" @onclick="ClosePreview">Close</button>
-                @if (_previewReport is not null)
+                @if (_previewReport is { CanExport: true })
                 {
-                    <button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenSchedule(_previewReport)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule</button>
-                    <button type="button" class="um-btn um-btn-ghost" @onclick="() => RunReportAsync(_previewReport)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
-                    <button type="button" class="um-btn um-btn-primary" @onclick="() => ExportReportAsync(_previewReport)"><i class="bi bi-file-earmark-excel" aria-hidden="true"></i> Download Excel</button>
+                    <button type="button" class="um-btn um-btn-primary" @onclick="() => ExportReportAsync(_previewReport)" disabled="@_busy"><i class="bi bi-file-earmark-excel" aria-hidden="true"></i> Download Excel</button>
                 }
             </div>
         </div>
@@ -392,8 +376,6 @@
     private int RecentRunCount => _executions.Count;
     private int ScheduledCount => _schedules.Count(s => s.IsActive);
     private int OperationalCount => _reports.Count(IsOperationalReport);
-    private int ReportingHealthScore => _reports.Count == 0 ? 0 : Math.Clamp(72 + Math.Min(14, ScheduledCount * 2) + Math.Min(10, RecentRunCount) + (ExportableCount > 0 ? 4 : 0), 0, 100);
-    private string ReportingHealthSummary => ReportingHealthScore >= 92 ? "Reporting workflows are enterprise ready" : ReportingHealthScore >= 82 ? "Core reporting is healthy with delivery opportunities" : "Schedule and run priority reports to improve readiness";
     private IEnumerable<ReportExecutionDto> SelectedExecutions => _selected is null ? [] : _executions.Where(e => e.ReportDefinitionId == _selected.ReportDefinitionId).OrderByDescending(e => e.CreatedDateUtc);
     private IEnumerable<ReportScheduleDto> SelectedSchedules => _selected is null ? [] : _schedules.Where(s => s.ReportDefinitionId == _selected.ReportDefinitionId).OrderBy(s => s.NextRunDateUtc);
     private IEnumerable<ReportDefinitionDto> PriorityReports => _reports.OrderByDescending(r => ReportScore(r)).ThenBy(r => r.ReportName).Take(4);
@@ -403,9 +385,9 @@
     [
         new("all", "Reports", "bi-file-earmark-bar-graph", _reports.Count.ToString("N0"), "definitions", "Show all report definitions"),
         new("executive", "Executive", "bi-lightning-charge", ExecutiveCount.ToString("N0"), "high value", "Filter executive and analytics reports"),
-        new("scheduled", "Scheduled", "bi-calendar-check", ScheduledCount.ToString("N0"), "active deliveries", "Filter scheduled reports"),
+        new("scheduled", "Saved Schedules", "bi-calendar-check", ScheduledCount.ToString("N0"), "enabled configurations", "Filter reports with enabled schedule configurations"),
         new("recent", "Recent Runs", "bi-play-circle", RecentRunCount.ToString("N0"), "executions", "Filter recently run reports"),
-        new("exports", "Exportable", "bi-download", ExportableCount.ToString("N0"), "Excel or CSV", "Filter exportable reports"),
+        new("exports", "Exportable", "bi-download", ExportableCount.ToString("N0"), "Excel", "Filter exportable reports"),
         new("operational", "Operational", "bi-gear-wide-connected", OperationalCount.ToString("N0"), "workflow reports", "Filter operational reports")
     ];
 
@@ -537,6 +519,7 @@
     private async Task OpenPreviewAsync(ReportDefinitionDto report)
     {
         _selected = report;
+        if (!report.CanPreview) return;
         _previewReport = report;
         _preview = null;
         _previewError = null;
@@ -617,6 +600,7 @@
 
     private async Task ExportReportAsync(ReportDefinitionDto report)
     {
+        if (!report.CanExport) return;
         _saving = true;
         try
         {
@@ -637,19 +621,18 @@
 
     private async Task ExportVisibleAsync()
     {
+        var reportIds = _filtered.Where(IsExportable).Select(r => r.ReportDefinitionId).ToList();
+        if (reportIds.Count == 0) return;
         _saving = true;
         try
         {
             var file = await Api.DownloadReportsExcelAsync(new DownloadReportsRequest
             {
                 TenantId = _tenantId,
-                ReportDefinitionIds = _filtered.Select(r => r.ReportDefinitionId).ToList(),
-                SearchTerm = _search,
-                ModuleCode = _moduleFilter,
-                Format = _formatFilter
+                ReportDefinitionIds = reportIds
             });
             await DownloadFileAsync(file);
-            ShowToast($"Excel downloaded for {_filtered.Count} report(s).");
+            ShowToast($"Excel downloaded for {reportIds.Count} report(s).");
             await LoadAsync();
         }
         catch (Exception ex)
@@ -724,13 +707,8 @@
         }
     }
 
-    private async Task DownloadFileAsync(ReportDownloadFile file)
-    {
-        var fileName = file.FileName.Replace("'", string.Empty).Replace("\"", string.Empty);
-        var base64 = Convert.ToBase64String(file.Content);
-        var script = $"(() => {{ const a = document.createElement(\"a\"); a.href = \"data:application/vnd.ms-excel;base64,{base64}\"; a.download = \"{fileName}\"; document.body.appendChild(a); a.click(); a.remove(); }})()";
-        await Js.InvokeVoidAsync("eval", script);
-    }
+    private async Task DownloadFileAsync(ReportDownloadFile file) =>
+        await Js.InvokeVoidAsync("amsDownloadFile", Convert.ToBase64String(file.Content), file.FileName, "application/vnd.ms-excel");
 
     private void ShowToast(string message, bool danger = false)
     {
@@ -741,7 +719,7 @@
     private void ClearToast() => _toastMessage = null;
 
     private bool IsScheduled(Guid reportDefinitionId) => _schedules.Any(s => s.ReportDefinitionId == reportDefinitionId && s.IsActive);
-    private static bool IsExportable(ReportDefinitionDto report) => report.OutputFormats.Contains("Excel", StringComparison.OrdinalIgnoreCase) || report.OutputFormats.Contains("CSV", StringComparison.OrdinalIgnoreCase);
+    private static bool IsExportable(ReportDefinitionDto report) => report.CanExport;
     private static bool IsExecutiveReport(ReportDefinitionDto report) => report.ModuleCode is "Agency" or "Finance" or "Sales" || report.ReportTypeCode is "Dashboard" or "Analytics" or "Financial";
     private static bool IsOperationalReport(ReportDefinitionDto report) => report.ModuleCode is "Retention" or "Claims" or "Policy" || report.ReportTypeCode is "Operational" or "Detail";
     private static string PreferredFormat(ReportDefinitionDto report) => report.OutputFormats.Contains("Excel", StringComparison.OrdinalIgnoreCase) ? "Excel" : report.OutputFormats.Contains("CSV", StringComparison.OrdinalIgnoreCase) ? "CSV" : "PDF";
@@ -764,13 +742,9 @@
         return score >= 76 ? "Critical" : score >= 62 ? "High" : score >= 44 ? "Normal" : "Low";
     }
 
-    private string ReportAction(ReportDefinitionDto report)
-    {
-        if (!IsScheduled(report.ReportDefinitionId) && IsExecutiveReport(report)) return "Schedule executive delivery and run current-period export.";
-        if (!_executions.Any(e => e.ReportDefinitionId == report.ReportDefinitionId)) return "Run report to create an audit-ready execution record.";
-        if (IsExportable(report)) return "Ready for Excel/CSV export and downstream analysis.";
-        return "Review definition and keep active for operational reporting.";
-    }
+    private static string ReportAction(ReportDefinitionDto report) => report.CanExport ? "Preview or download Excel."
+        : report.CanPreview ? "Preview available; export requires permission."
+        : "Preview and export unavailable.";
 
     private string LastRunLabel(Guid reportDefinitionId)
         => _executions.Where(e => e.ReportDefinitionId == reportDefinitionId).OrderByDescending(e => e.CreatedDateUtc).FirstOrDefault() is { } execution
@@ -779,7 +753,7 @@
 
     private string ScheduleLabel(Guid reportDefinitionId)
         => _schedules.Where(s => s.ReportDefinitionId == reportDefinitionId && s.IsActive).OrderBy(s => s.NextRunDateUtc).FirstOrDefault() is { } schedule
-            ? $"{schedule.FrequencyCode} delivery"
+            ? $"{schedule.FrequencyCode} configuration"
             : "Not scheduled";
 
     private static string FormatBytes(long? bytes) => bytes is null ? "?" : bytes < 1024 * 1024 ? $"{bytes / 1024m:N1} KB" : $"{bytes / 1024m / 1024m:N1} MB";

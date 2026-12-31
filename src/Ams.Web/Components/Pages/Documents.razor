@@ -29,10 +29,6 @@
                           CreatedByUserId="_tenantAdminUserId"
                           Title="Upload Document"
                           IntroText="Upload, classify, retain, and audit tenant documents through the governed document workflow."
-                          DefaultDocumentTypeCode="General"
-                          DefaultCategoryCode="Other"
-                          DefaultRetentionDate="@DateOnly.FromDateTime(DateTime.Today.AddYears(7))"
-                          AllowEntityNameEntry="true"
                           OnUploaded="HandleDocumentUploadedAsync"
                           OnUploadFailed="HandleDocumentUploadFailed" />
 
@@ -277,7 +273,7 @@
         @KpiCard("bi-folder2-open", "Total", _rows.Count.ToString(), "Repository inventory", "dh-kpi-total", null)
         @KpiCard("bi-check-circle-fill", "Active", _rows.Count(r => r.StatusCode == "Active").ToString(), "Ready for servicing", "dh-kpi-active", "Active")
         @KpiCard("bi-archive-fill", "Archived", _rows.Count(r => r.StatusCode == "Archived").ToString(), "Retained for audit", "dh-kpi-archived", "Archived")
-        @KpiCard("bi-stars", "Classified", _rows.Count(r => !string.IsNullOrWhiteSpace(r.CategoryCode)).ToString(), "AI indexed metadata", "dh-kpi-classified", "__classified")
+        @KpiCard("bi-stars", "Classified", _rows.Count(r => !string.IsNullOrWhiteSpace(r.CategoryCode)).ToString(), "Has a stored category", "dh-kpi-classified", "__classified")
         @KpiCard("bi-exclamation-triangle-fill", "Unclassified", _rows.Count(r => string.IsNullOrWhiteSpace(r.CategoryCode)).ToString(), "Needs review", "dh-kpi-unclassified", "__unclassified")
         @KpiCard("bi-calendar-check", "This Week", _rows.Count(r => r.CreatedDateUtc >= DateTime.UtcNow.AddDays(-7)).ToString(), "Recent uploads", "dh-kpi-week", "__week")
     </section>
@@ -604,25 +600,11 @@
     private readonly DocumentModule[] _docModules =
     [
         new("ACORD Forms Center", "Browse, pre-fill, complete, and route standard ACORD forms.", "/documents/forms", "bi-file-earmark-medical", "ACORD"),
-        new("E-Signature Queue", "Send signature requests, monitor completion, void requests, and escalate.", "/documents/esign", "bi-pen", "E-Sign"),
+        new("E-Signature Queue", "Send signature requests, monitor completion, void requests, and escalate.", "/documents/esign/Queue", "bi-pen", "E-Sign"),
         new("OCR Exceptions", "Resolve failed OCR, apply AI suggestions, and correct indexing.", "/documents/exceptions", "bi-exclamation-triangle", "OCR"),
         new("Packet Builder", "Assemble renewal, claims, onboarding, and service document packets.", "/documents/packets", "bi-collection", "Packet"),
         new("Document Workflow", "Configure templates, queues, retention policies, and workflow audit trails.", "/tenant/documents/workflow", "bi-diagram-3", "Workflow"),
         new("Storage Settings", "Manage tenant storage providers, retention defaults, and indexing controls.", "/tenant/documents/storage", "bi-hdd", "Storage")
-    ];
-
-    private static readonly CategoryOption[] Categories =
-    [
-        new("", "All Categories"),
-        new("Policy", "Policy"),
-        new("Certificate", "Certificate"),
-        new("Endorsement", "Endorsement"),
-        new("Binder", "Binder"),
-        new("Claim", "Claim"),
-        new("Compliance", "Compliance"),
-        new("Proposal", "Proposal"),
-        new("Contract", "Contract"),
-        new("Other", "Other")
     ];
 
     protected override async Task OnInitializedAsync()
@@ -645,9 +627,9 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchDocumentsAsync(_tenantId);
+            var documents = await Api.LoadDocumentRegisterAsync(_tenantId);
             _rows.Clear();
-            _rows.AddRange((result?.Items ?? []).OrderByDescending(x => x.CreatedDateUtc));
+            _rows.AddRange(documents);
             await LoadWorkflowAsync();
             _page = 1;
         }
@@ -764,9 +746,9 @@
     private static bool Contains(string? value, string search) => value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
     private string ViewTabClass(string key) => _activeTab == key ? "dh-view-tab dh-view-tab--active" : "dh-view-tab";
     private string WorkflowCardClass(string filterKey) => _activeTab == filterKey ? "dh-workflow-card dh-workflow-card--active" : "dh-workflow-card";
-    private void SetActiveTab(string key) { _activeTab = key; _page = 1; }
+    private void SetActiveTab(string key) { _activeTab = key; _kpiFilter = null; _page = 1; }
     private void SetActiveView(string view) { _activeView = view; _page = 1; }
-    private void SetKpiFilter(string? key) { _kpiFilter = Equals(_kpiFilter, key) ? null : key; _page = 1; }
+    private void SetKpiFilter(string? key) { _kpiFilter = Equals(_kpiFilter, key) ? null : key; _activeTab = "all"; _activeView = "Library"; _page = 1; }
     private void ClearFilters() { _searchText = null; _kpiFilter = null; _activeTab = "all"; _page = 1; }
     private void PreviousPage() => _page = Math.Max(1, _page - 1);
     private void NextPage() => _page = Math.Min(TotalPages, _page + 1);
@@ -1101,9 +1083,9 @@
     }
 
     private RenderFragment KpiCard(string icon, string label, string value, string caption, string cssClass, string? filterKey) =>
-        @<button type="button" class="dh-kpi-card @cssClass @(Equals(_kpiFilter, filterKey) ? "dh-kpi-card--active" : string.Empty)" title="Filter by @label" @onclick="() => SetKpiFilter(filterKey)">
+        @<button type="button" class="dh-kpi-card @cssClass @(Equals(_kpiFilter, filterKey) && _activeTab == "all" ? "dh-kpi-card--active" : string.Empty)" aria-pressed="@(Equals(_kpiFilter, filterKey) && _activeTab == "all" ? "true" : "false")" disabled="@(_loading || _loadError is not null)" title="Filter by @label" @onclick="() => SetKpiFilter(filterKey)">
             <span class="dh-kpi-icon"><i class="bi @icon" aria-hidden="true"></i></span>
-            <span class="dh-kpi-copy"><span class="dh-kpi-label">@label</span><strong class="dh-kpi-value">@value</strong><span class="dh-kpi-caption">@caption</span></span>
+            <span class="dh-kpi-copy"><span class="dh-kpi-label">@label</span><strong class="dh-kpi-value">@(_loading || _loadError is not null ? "—" : value)</strong><span class="dh-kpi-caption">@caption</span></span>
         </button>;
 
     private RenderFragment CtxBtn(DocumentDto row) => builder =>
@@ -1254,7 +1236,6 @@
     private sealed record TabDef(string Key, string Label, string Icon);
     private sealed record WorkflowLane(string Key, string Label, string Description, string Icon, string FilterKey);
     private sealed record DocumentModule(string Title, string Description, string Url, string Icon, string Type);
-    private sealed record CategoryOption(string Code, string Label);
     private sealed record CategoryMetric(string Key, int Count);
 
     private sealed class MetadataFormModel

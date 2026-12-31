@@ -57,10 +57,29 @@ ORDER BY us.ScopeTypeCode;";
     public async Task<Guid> AssignAsync(AssignUserScopeRequest request, CancellationToken cancellationToken = default)
     {
         var id = Guid.NewGuid();
-        const string sql = @"INSERT INTO IAM.UserScope (UserScopeId, TenantId, UserId, ScopeTypeCode, ScopeValue, IsActive, GrantedByUserId, GrantedDateUtc, ExpiresDateUtc, CreatedDateUtc, IsDeleted)
-VALUES (@UserScopeId, @TenantId, @UserId, @ScopeTypeCode, @ScopeValue, 1, @GrantedByUserId, GETUTCDATE(), @ExpiresDateUtc, GETUTCDATE(), 0);";
+        const string sql = """
+            IF @ReplacesUserScopeId IS NOT NULL
+            BEGIN
+                UPDATE IAM.UserScope
+                SET IsActive = 0, IsDeleted = 1, ModifiedByUserId = @GrantedByUserId, ModifiedDateUtc = SYSUTCDATETIME()
+                WHERE UserScopeId = @ReplacesUserScopeId AND TenantId = @TenantId
+                  AND ScopeTypeCode = @ScopeTypeCode AND IsActive = 1 AND IsDeleted = 0;
+                IF @@ROWCOUNT <> 1
+                BEGIN
+                    SELECT CAST(0 AS bit);
+                    RETURN;
+                END;
+            END;
+
+            INSERT IAM.UserScope (UserScopeId, TenantId, UserId, ScopeTypeCode, ScopeValue, IsActive, GrantedByUserId, GrantedDateUtc, ExpiresDateUtc, CreatedDateUtc, IsDeleted)
+            VALUES (@UserScopeId, @TenantId, @UserId, @ScopeTypeCode, @ScopeValue, 1, @GrantedByUserId, SYSUTCDATETIME(), @ExpiresDateUtc, SYSUTCDATETIME(), 0);
+            SELECT CAST(1 AS bit);
+            """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserScopeId = id, request.TenantId, request.UserId, request.ScopeTypeCode, request.ScopeValue, request.GrantedByUserId, request.ExpiresDateUtc }, cancellationToken: cancellationToken));
+        using var transaction = cn.BeginTransaction();
+        var saved = await cn.ExecuteScalarAsync<bool>(new CommandDefinition(sql, new { UserScopeId = id, request.TenantId, request.UserId, request.ReplacesUserScopeId, request.ScopeTypeCode, request.ScopeValue, request.GrantedByUserId, request.ExpiresDateUtc }, transaction, cancellationToken: cancellationToken));
+        if (!saved) return Guid.Empty;
+        transaction.Commit();
         return id;
     }
 

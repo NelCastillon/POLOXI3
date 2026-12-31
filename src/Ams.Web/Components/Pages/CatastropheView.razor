@@ -10,6 +10,7 @@
 @inject ApiClient Api
 
 <PageTitle>Catastrophe Command Center - AMS</PageTitle>
+<ClaimsWorkspaceNav />
 
 <div class="cat-toast-stack" aria-live="polite" aria-atomic="true">
     @foreach (var toast in _toasts)
@@ -68,16 +69,14 @@
             <div class="cat-modal-body">
                 <div class="cat-form-banner"><i class="bi bi-map" aria-hidden="true"></i><div><strong>Identify affected insureds</strong><span>Use geography, LOB, and TIV thresholds to tag insureds into the selected CAT event workflow.</span></div></div>
                 <div class="cat-form-grid">
-                    <div class="cat-field"><label>State(s)</label><input class="cat-input" @bind="_geoTag.States" placeholder="TX, OK, LA" /></div>
-                    <div class="cat-field"><label>ZIP list / range</label><input class="cat-input" @bind="_geoTag.Zips" placeholder="77001-77099 or 77001,77025" /></div>
+                    <div class="cat-field"><label>ZIP codes (comma-separated)</label><input class="cat-input" @bind="_geoTag.Zips" /></div>
                     <div class="cat-field"><label>County list</label><input class="cat-input" @bind="_geoTag.Counties" placeholder="Harris, Fort Bend" /></div>
-                    <div class="cat-field"><label>Radius miles</label><InputNumber class="cat-input" @bind-Value="_geoTag.RadiusMiles" /></div>
-                    <div class="cat-field"><label>LOB filter</label><select class="cat-input" @bind="_geoTag.LobFilter"><option value="">All LOBs</option>@foreach (var lob in _lobOptions){<option value="@lob">@lob</option>}</select></div>
+                    <div class="cat-field"><label>LOB filter</label><select class="cat-input" @bind="_geoTag.LobFilter"><option value="">All LOBs</option>@foreach (var lob in LobOptions){<option value="@lob">@lob</option>}</select></div>
                     <div class="cat-field"><label>Minimum TIV</label><InputNumber class="cat-input" @bind-Value="_geoTag.MinTiv" /></div>
                 </div>
-                <div class="cat-geo-preview"><i class="bi bi-crosshair" aria-hidden="true"></i><span>Preview: <strong>@PreviewGeoTagCount</strong> insured(s) match these criteria</span><button type="button" class="cat-btn cat-btn-light" @onclick="PreviewGeoTag"><i class="bi bi-search" aria-hidden="true"></i> Preview</button></div>
+                <div class="cat-geo-preview"><i class="bi bi-crosshair" aria-hidden="true"></i><span>Only untagged records matching all supplied filters will be updated.</span></div>
             </div>
-            <div class="cat-modal-footer"><button type="button" class="cat-btn cat-btn-light" @onclick="CloseGeoTagDialog" disabled="@_savingGeoTag">Cancel</button><button type="button" class="cat-btn cat-btn-blue" @onclick="ApplyGeoTagAsync" disabled="@_savingGeoTag"><i class="bi bi-geo-alt" aria-hidden="true"></i> @(_savingGeoTag ? "Tagging..." : $"Tag {PreviewGeoTagCount} insured(s)")</button></div>
+            <div class="cat-modal-footer"><button type="button" class="cat-btn cat-btn-light" @onclick="CloseGeoTagDialog" disabled="@_savingGeoTag">Cancel</button><button type="button" class="cat-btn cat-btn-blue" @onclick="ApplyGeoTagAsync" disabled="@_savingGeoTag"><i class="bi bi-geo-alt" aria-hidden="true"></i> @(_savingGeoTag ? "Tagging..." : "Tag matching insureds")</button></div>
         </div>
     </div>
 }
@@ -87,27 +86,10 @@
     <div class="cat-modal-backdrop" role="presentation" @onclick="CloseBlastDialog">
         <div class="cat-work-modal" role="dialog" aria-modal="true" aria-labelledby="blastTitle" @onclick:stopPropagation="true">
             <div class="cat-modal-header">
-                <div class="cat-modal-title"><span class="cat-modal-icon"><i class="bi bi-megaphone" aria-hidden="true"></i></span><div><h2 id="blastTitle">Campaign blast</h2><p>@BlastTargetCount insured(s) selected - @_selectedEvent.CatCode</p></div></div>
-                <button type="button" class="cat-btn cat-btn-light" @onclick="CloseBlastDialog" disabled="@_sendingBlast" aria-label="Close"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+                <div class="cat-modal-title"><span class="cat-modal-icon"><i class="bi bi-megaphone" aria-hidden="true"></i></span><div><h2 id="blastTitle">Campaign delivery unavailable</h2><p>@_selectedEvent.CatCode</p></div></div>
+                <button type="button" class="cat-btn cat-btn-light" @onclick="CloseBlastDialog" aria-label="Close"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
             </div>
-            <EditForm Model="_blast" OnValidSubmit="SendBlastAsync" OnInvalidSubmit="NotifyInvalidBlastAsync">
-                <DataAnnotationsValidator />
-                <div class="cat-modal-body">
-                    <div class="cat-form-banner"><i class="bi bi-broadcast" aria-hidden="true"></i><div><strong>Mass CAT communication</strong><span>Notify geo-tagged insureds with event-specific filing guidance and support instructions.</span></div></div>
-                    <div class="cat-form-grid">
-                        <div class="cat-field"><label>Channel <span>*</span></label><InputSelect class="cat-input" @bind-Value="_blast.Channel">@foreach (var channel in _channels){<option value="@channel">@channel</option>}</InputSelect></div>
-                        <div class="cat-field"><label>Template</label><InputSelect class="cat-input" @bind-Value="_blast.Template"><option value="">Select template</option>@foreach (var template in _blastTemplates){<option value="@template">@template</option>}</InputSelect></div>
-                        <div class="cat-field cat-field-wide"><label>Subject <span>*</span></label><InputText class="cat-input" @bind-Value="_blast.Subject" placeholder="Important storm claim filing information" /></div>
-                        <div class="cat-field cat-field-wide"><label>Message Body</label><InputTextArea class="cat-input cat-textarea" @bind-Value="_blast.Body" placeholder="Message body" /></div>
-                        <div class="cat-field"><label>Schedule</label><InputSelect class="cat-input" @bind-Value="_blast.Schedule"><option>Send Now</option><option>Schedule for Later</option></InputSelect></div>
-                        @if (_blast.Schedule == "Schedule for Later")
-                        {
-                            <div class="cat-field"><label>Send At</label><InputDate class="cat-input" @bind-Value="_blast.ScheduledDate" /></div>
-                        }
-                    </div>
-                </div>
-                <div class="cat-modal-footer"><button type="button" class="cat-btn cat-btn-light" @onclick="CloseBlastDialog" disabled="@_sendingBlast">Cancel</button><button type="submit" class="cat-btn cat-btn-blue" disabled="@_sendingBlast"><i class="bi bi-send" aria-hidden="true"></i> @(_sendingBlast ? "Sending..." : (_blast.Schedule == "Schedule for Later" ? "Schedule Blast" : "Send Now"))</button></div>
-            </EditForm>
+            <div class="cat-modal-body">No delivery provider is connected to catastrophe campaigns. Use your approved outreach channel and mark insureds contacted after outreach.</div>
         </div>
     </div>
 }
@@ -193,10 +175,6 @@
             }
         </section>
 
-        @if (_stats.SurgeAlert)
-        {
-            <div class="cat-surge-alert"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><div><strong>SURGE ALERT:</strong> FNOL intake peak is <strong>@_stats.DailyIntakePeak/day</strong>, exceeding capacity threshold of @_stats.CapacityThreshold/day.</div><button type="button" class="cat-btn cat-btn-danger" @onclick="EscalateSurgeAsync"><i class="bi bi-arrow-up-right-circle" aria-hidden="true"></i> Escalate to TPA</button></div>
-        }
 
         <section class="cat-workflow-strip" aria-label="CAT workflow actions">
             @foreach (var lane in WorkflowLanes)
@@ -237,13 +215,34 @@
                 }
                 else if (_activeTab == "campaigns")
                 {
-                    <div class="cat-campaign-wrap"><div class="cat-toolbar"><span>@_campaigns.Count campaign(s) for @_selectedEvent.CatCode</span><button type="button" class="cat-btn cat-btn-blue" @onclick="() => OpenBlastDialog()"><i class="bi bi-plus-lg" aria-hidden="true"></i> New Blast</button></div>@foreach (var campaign in _campaigns.OrderByDescending(c => c.SentAt)){<section class="cat-campaign-card"><div class="cat-campaign-top"><div><strong>@campaign.Subject</strong><span>@campaign.Channel - @campaign.SentAt.ToString("MM/dd/yyyy h:mm tt") - by @campaign.SentBy</span></div><em class="@CampaignStatusClass(campaign.Status)">@campaign.Status</em></div><div class="cat-campaign-stats">@CampaignStat("bi-send", campaign.TotalSent.ToString("N0"), "Sent")@CampaignStat("bi-envelope-check", campaign.Delivered.ToString("N0"), "Delivered")@CampaignStat("bi-eye", campaign.Opened.ToString("N0"), "Opened")@CampaignStat("bi-cursor", campaign.Responded.ToString("N0"), "Responded")</div><div class="cat-campaign-bar"><div style="width:@DeliveryRate(campaign).ToString("F0")%"></div></div><div class="cat-campaign-rates"><span>Delivery <strong>@DeliveryRate(campaign).ToString("F0")%</strong></span><span>Open <strong>@OpenRate(campaign).ToString("F0")%</strong></span><span>Response <strong>@ResponseRate(campaign).ToString("F0")%</strong></span></div></section>}</div>
+                    <div class="cat-campaign-wrap">
+                        <div class="cat-toolbar"><span>@_campaigns.Count historical campaign record(s)</span><button type="button" class="cat-btn cat-btn-light" @onclick="OpenBlastDialog">Delivery unavailable</button></div>
+                        <p>Historical activity does not confirm that messages were sent or delivered.</p>
+                        @foreach (var campaign in _campaigns.OrderByDescending(c => c.SentAt))
+                        {
+                            <section class="cat-campaign-card"><div class="cat-campaign-top"><div><strong>@campaign.Subject</strong><span>@campaign.Channel · @campaign.SentAt.ToString("g") · @campaign.SentBy</span></div><em>Delivery unverified</em></div></section>
+                        }
+                    </div>
                 }
                 else
                 {
                     <div class="cat-analytics-grid">@Metric("Affected insureds", _stats.AffectedInsureds.ToString("N0"), "bi-people-fill")@Metric("Pending contact", _stats.PendingContact.ToString("N0"), "bi-telephone")@Metric("FNOLs received", _stats.FnolReceived.ToString("N0"), "bi-clipboard-plus")@Metric("TIV at risk", _stats.EstTivAtRisk.ToString("C0"), "bi-safe")@Metric("Projected incurred", _stats.ProjectedIncurred.ToString("C0"), "bi-currency-dollar")@Metric("Daily peak", _stats.DailyIntakePeak.ToString("N0") + "/day", "bi-graph-up-arrow")</div>
-                    <div class="cat-intake-card"><header><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><strong>Daily FNOL Intake vs Capacity</strong><span>Capacity @_stats.CapacityThreshold/day</span></header><div class="cat-intake-chart">@foreach (var day in _dailyIntake){var pct=(double)day.FnolCount/Math.Max(_stats.CapacityThreshold,1)*100;var overCap=day.FnolCount>_stats.CapacityThreshold;<div class="cat-day-col"><div class="cat-day-bar-wrap"><div class="cat-day-bar @(overCap ? "cat-day-over" : "")" style="height:@Math.Min(pct,100).ToString("F0")%"></div></div><span>@day.Date.ToString("M/d")</span><strong class="@(overCap ? "cat-danger-text" : "")">@day.FnolCount</strong></div>}</div></div>
-                    <div class="cat-team-grid">@foreach (var member in _catTeam){var assigned=_catClaims.Count(c => c.AssignedHandler == member.Name);var pct=(double)assigned/Math.Max(member.DailyCapacity,1)*100;<section class="cat-team-card"><div class="cat-team-avatar">@Initial(member.Name)</div><div class="cat-team-info"><strong>@member.Name</strong><span>@member.Role - @member.Location</span><small>@member.AdjusterType - @member.Region</small></div><div class="cat-team-stats"><span><strong>@assigned</strong><small>Assigned</small></span><span><strong>@member.DailyCapacity</strong><small>Daily Cap</small></span></div><div class="cat-team-bar"><div class="@(pct > 90 ? "cat-team-bar-over" : "")" style="width:@Math.Min(pct,100).ToString("F0")%"></div></div></section>}</div>
+                    <div class="cat-intake-card">
+                        <header><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><strong>Claims reported over the last 15 days</strong></header>
+                        <div class="cat-intake-chart">
+                            @foreach (var day in _dailyIntake)
+                            {
+                                var pct = 100 * day.FnolCount / Math.Max(_stats.DailyIntakePeak, 1);
+                                <div class="cat-day-col"><div class="cat-day-bar-wrap"><div class="cat-day-bar" style="height:@(pct)%"></div></div><span>@day.Date.ToString("M/d")</span><strong>@day.FnolCount</strong></div>
+                            }
+                        </div>
+                    </div>
+                    <div class="cat-team-grid">
+                        @foreach (var member in _catTeam)
+                        {
+                            <section class="cat-team-card"><div class="cat-team-avatar">@Initial(member)</div><div class="cat-team-info"><strong>@member</strong></div><div class="cat-team-stats"><span><strong>@_catClaims.Count(c => string.Equals(c.AssignedHandler, member, StringComparison.OrdinalIgnoreCase))</strong><small>Assigned claims</small></span></div></section>
+                        }
+                    </div>
                 }
             </div>
 
@@ -262,7 +261,6 @@
     private bool _loading;
     private bool _savingEvent;
     private bool _savingGeoTag;
-    private bool _sendingBlast;
     private bool _submittingFastFnol;
     private bool _showNewEventDialog;
     private bool _showBlastDialog;
@@ -278,30 +276,26 @@
     private AffectedInsuredDto? _selectedInsured;
     private CatEventStats _stats = new();
     private CatEventForm _newEvent = new();
-    private BlastForm _blast = new();
     private GeoTagForm _geoTag = new();
     private FastFnolForm _fastFnol = new();
     private readonly List<CatEventDto> _events = [];
     private readonly List<AffectedInsuredDto> _affectedInsureds = [];
     private readonly List<CatClaimRow> _catClaims = [];
     private readonly List<CampaignEntry> _campaigns = [];
-    private readonly List<CatTeamMember> _catTeam = [];
+    private readonly List<string> _catTeam = [];
     private readonly List<DailyIntakeRow> _dailyIntake = [];
     private readonly List<CatToast> _toasts = [];
 
-    private readonly string[] _eventTypes = ["Hurricane", "Wildfire", "Hailstorm", "Winter Storm", "Flooding", "Tornado", "Earthquake", "Tsunami", "Other"];
-    private readonly string[] _severities = ["Critical", "High", "Medium", "Low"];
-    private readonly string[] _lobOptions = ["Commercial Property", "Commercial Auto", "General Liability", "Workers Comp", "Home/Dwelling", "Personal Auto", "Umbrella"];
-    private readonly string[] _catLossTypes = ["Wind/Hail", "Fire", "Water/Flood", "Vehicle Damage", "Building Damage", "Debris Removal", "Loss of Use", "Other"];
-    private readonly string[] _damageRanges = ["< $10K", "$10K - $50K", "$50K - $100K", "$100K - $500K", "> $500K", "Unknown"];
-    private readonly string[] _channels = ["Email", "SMS", "Email + SMS", "Portal Notification", "Letter"];
-    private readonly string[] _blastTemplates = ["CAT Acknowledgement - Property", "CAT Check-In - Auto", "Disaster Relief Contacts", "File a Claim - Next Steps", "CAT Team Introduction", "Emergency Hotline Notice"];
+    private IReadOnlyList<ClaimOptionDto> _claimOptions = [];
+    private IEnumerable<string> _eventTypes => OptionValues("CatEventType");
+    private IEnumerable<string> _severities => OptionValues("CatSeverity");
+    private IEnumerable<string> _catLossTypes => OptionValues("LossType");
+    private IEnumerable<string> _damageRanges => OptionValues("CatDamageRange");
+    private IEnumerable<string> OptionValues(string group) => _claimOptions.Where(option => option.OptionGroupCode == group).Select(option => option.DisplayName);
     private readonly Dictionary<string, string> _fnolStages = new() { { "FNOL Received", "received" }, { "Acknowledged", "ack" }, { "Field Inspection", "inspect" }, { "Reserved", "reserved" }, { "Closed", "closed" } };
 
     private List<AffectedInsuredDto> FilteredInsureds => _affectedInsureds.Where(MatchesInsuredFilters).ToList();
-    private List<string> LobOptions => _affectedInsureds.Select(a => a.Lob).Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(v => v).DefaultIfEmpty("Commercial Property").ToList();
-    private int BlastTargetCount => Math.Max(FilteredInsureds.Count(a => a.GeoTagged), FilteredInsureds.Count);
-    private int PreviewGeoTagCount => _geoTag.PreviewCount > 0 ? _geoTag.PreviewCount : FilteredInsureds.Count;
+    private List<string> LobOptions => _affectedInsureds.Select(a => a.Lob).Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(v => v).ToList();
     private string ActiveViewTitle => _activeTab switch { "fnol" => "CAT FNOL tracker", "campaigns" => "Campaign blast performance", "resources" => "Team and capacity", _ => "Affected insureds" };
     private string ActiveViewSubtitle => _activeTab switch { "fnol" => "Track CAT claims from FNOL through acknowledgement, inspection, reserves, and closure.", "campaigns" => "Review outbound CAT communications, delivery, open, and response performance.", "resources" => "Monitor intake surge, handler assignments, and daily capacity by response team.", _ => "Prioritized insured list with contact, geo-tag, FNOL, TIV, and handler actions." };
 
@@ -340,6 +334,7 @@
         try
         {
             var page = await Api.GetCatastrophePageAsync(_tenantId, catEventId);
+            _claimOptions = await Api.GetClaimOptionsAsync(_tenantId) ?? [];
             _events.Clear();
             _events.AddRange(page?.Events ?? []);
             _selectedEvent = _events.FirstOrDefault(e => e.CatEventId == catEventId) ?? _events.FirstOrDefault();
@@ -364,23 +359,21 @@
         _catClaims.Clear();
         _catClaims.AddRange(page.Claims.Select(c => new CatClaimRow(c.ClaimId, c.ClaimNumber, c.AccountName, c.LossType, ClaimStage(c), c.DateOfLoss, c.DaysOpen, c.TotalIncurred, c.AssignedHandler)));
         _campaigns.Clear();
-        _campaigns.AddRange(page.Campaigns.Select(c => new CampaignEntry(c.Title, string.IsNullOrWhiteSpace(c.Category) ? "Email" : c.Category, "Delivered", c.ActivityDate, c.CreatedBy, Convert.ToInt32(c.Amount ?? 0), Convert.ToInt32(c.Amount ?? 0), 0, 0)));
+        _campaigns.AddRange(page.Campaigns.Select(c => new CampaignEntry(c.Title, c.Category, "Unverified", c.ActivityDate, c.CreatedBy, Convert.ToInt32(c.Amount ?? 0), 0, 0, 0)));
         var affectedCount = _affectedInsureds.Count;
         var claimsCount = _catClaims.Count;
         var handlers = _affectedInsureds.Select(a => a.Handler).Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-        var dailyPeak = _catClaims.GroupBy(c => c.DateOfLoss.Date).Select(g => g.Count()).DefaultIfEmpty(0).Max();
-        _stats = new CatEventStats(affectedCount, _affectedInsureds.Count(a => a.GeoTagged), _affectedInsureds.Count(a => a.FnolFiled), _affectedInsureds.Count(a => a.ContactStatus == "No Contact"), claimsCount, _affectedInsureds.Sum(a => a.TivAtRisk), _catClaims.Sum(c => c.TotalIncurred), claimsCount == 0 ? 0 : _catClaims.Average(c => c.TotalIncurred), handlers, _campaigns.Count, _affectedInsureds.Count(a => a.BlastSent), dailyPeak, 18, dailyPeak > 18);
-        BuildTeamData();
         _dailyIntake.Clear();
-        _dailyIntake.AddRange(Enumerable.Range(0, 15).Select(i => DateTime.Today.AddDays(i - 14)).Select(d => new DailyIntakeRow(d, _catClaims.Count(c => c.DateOfLoss.Date == d))));
+        _dailyIntake.AddRange(Enumerable.Range(0, 15).Select(i => DateTime.UtcNow.Date.AddDays(i - 14)).Select(d => new DailyIntakeRow(d, page.Claims.Count(c => c.DateReported.Date == d))));
+        _stats = new CatEventStats(affectedCount, _affectedInsureds.Count(a => a.GeoTagged), _affectedInsureds.Count(a => a.FnolFiled), _affectedInsureds.Count(a => a.ContactStatus == "No Contact"), claimsCount, _affectedInsureds.Sum(a => a.TivAtRisk), _catClaims.Sum(c => c.TotalIncurred), claimsCount == 0 ? 0 : _catClaims.Average(c => c.TotalIncurred), handlers, _campaigns.Count, 0, _dailyIntake.Max(d => d.FnolCount));
+        BuildTeamData();
     }
 
     private void BuildTeamData()
     {
         _catTeam.Clear();
         var handlers = _affectedInsureds.Select(a => a.Handler).Concat(_catClaims.Select(c => c.AssignedHandler)).Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (!handlers.Any()) handlers.AddRange(["CAT Desk", "Field Team", "TPA Overflow"]);
-        _catTeam.AddRange(handlers.Select((name, index) => new CatTeamMember(name, index == 0 ? "Lead Handler" : "CAT Handler", index == handlers.Count - 1 && handlers.Count > 2 ? "TPA" : "Staff Adjuster", "Field / Remote", "CAT Response", index == 0 ? 20 : 18)));
+        _catTeam.AddRange(handlers.OrderBy(name => name));
     }
 
     private async Task RefreshAsync()
@@ -421,15 +414,14 @@
     private void SelectInsured(AffectedInsuredDto insured) => _selectedInsured = insured;
     private void ResetInsuredFilters() { _insuredSearch = string.Empty; _insuredLobFilter = string.Empty; _insuredTagFilter = string.Empty; _kpiFilter = "All"; }
     private void GoToClaim(Guid id) => Nav.NavigateTo($"/claims/{id}");
-    private void OpenNewEventDialog() { _newEvent = new() { Severity = "High", StartDate = DateTime.Today }; _showNewEventDialog = true; }
+    private void OpenNewEventDialog() { _newEvent = new() { Severity = _severities.FirstOrDefault() ?? string.Empty, StartDate = DateTime.Today }; _showNewEventDialog = true; }
     private void CloseNewEventDialog() => _showNewEventDialog = false;
-    private void OpenGeoTagDialog() { _geoTag = new() { States = _selectedEvent?.AffectedStates ?? string.Empty, PreviewCount = Math.Max(_affectedInsureds.Count(a => !a.GeoTagged), _affectedInsureds.Count) }; _showGeoTagDialog = true; }
+    private void OpenGeoTagDialog() { _geoTag = new(); _showGeoTagDialog = true; }
     private void CloseGeoTagDialog() => _showGeoTagDialog = false;
-    private void OpenBlastDialog() { _blast = new() { Subject = $"Important information about {_selectedEvent?.Name}", Body = "Our CAT response team is available to help file and triage claims related to this event." }; _showBlastDialog = true; }
+    private void OpenBlastDialog() => _showBlastDialog = true;
     private void CloseBlastDialog() => _showBlastDialog = false;
-    private void OpenFastFnolDialog(string? policyNumber = null, string? insuredName = null) { _fastFnol = new() { PolicyNumber = policyNumber ?? string.Empty, InsuredName = insuredName ?? string.Empty, LossType = "Wind/Hail", EstimatedRange = "Unknown" }; _showFastFnolDialog = true; }
+    private void OpenFastFnolDialog(string? policyNumber = null, string? insuredName = null) { _fastFnol = new() { PolicyNumber = policyNumber ?? string.Empty, InsuredName = insuredName ?? string.Empty, LossType = _catLossTypes.FirstOrDefault() ?? string.Empty, EstimatedRange = _damageRanges.FirstOrDefault() ?? string.Empty }; _showFastFnolDialog = true; }
     private void CloseFastFnolDialog() => _showFastFnolDialog = false;
-    private void PreviewGeoTag() => _geoTag.PreviewCount = FilteredInsureds.Any() ? FilteredInsureds.Count : Math.Max(_affectedInsureds.Count, 1);
 
     private async Task ApplyGeoTagAsync()
     {
@@ -437,7 +429,7 @@
         _savingGeoTag = true;
         try
         {
-            var count = await Api.ApplyGeoTagAsync(_selectedEvent.CatEventId, _geoTag.States, _geoTag.Counties, _geoTag.Zips, _geoTag.LobFilter, _geoTag.MinTiv);
+            var count = await Api.ApplyGeoTagAsync(_tenantId, _selectedEvent.CatEventId, _geoTag.Counties, _geoTag.Zips, _geoTag.LobFilter, _geoTag.MinTiv);
             await LoadPageAsync(_selectedEvent.CatEventId);
             _showGeoTagDialog = false;
             await ShowToast($"{count} insured(s) tagged under {_selectedEvent.CatCode}.");
@@ -450,29 +442,13 @@
     {
         try
         {
-            await Api.MarkAffectedInsuredContactedAsync(insured.AffectedInsuredId);
+            await Api.MarkAffectedInsuredContactedAsync(_tenantId, insured.AffectedInsuredId);
             insured.ContactStatus = "Contacted";
             await ShowToast($"{insured.AccountName} marked as contacted.");
         }
         catch (Exception ex) { await ShowToast($"Mark contacted failed: {ex.Message}", true); }
     }
 
-    private async Task SendBlastAsync()
-    {
-        if (_selectedEvent is null) return;
-        _sendingBlast = true;
-        try
-        {
-            await Temporal.InitializeAsync();
-            var sentAt = _blast.Schedule == "Send Now" ? DateTime.UtcNow : Temporal.InputToUtc(_blast.ScheduledDate ?? Temporal.LocalValue(DateTime.UtcNow).Date.AddDays(1));
-            var count = await Api.SendCatBlastAsync(new CatBlastRequest { TenantId = _tenantId, CatEventId = _selectedEvent.CatEventId, Channel = _blast.Channel, Template = _blast.Template, Subject = _blast.Subject, Body = _blast.Body, Status = _blast.Schedule == "Send Now" ? "Delivered" : "Scheduled", SentAt = sentAt });
-            await LoadPageAsync(_selectedEvent.CatEventId);
-            _showBlastDialog = false;
-            await ShowToast($"Campaign sent to {count} insured(s).");
-        }
-        catch (Exception ex) { await ShowToast($"Blast failed: {ex.Message}", true); }
-        finally { _sendingBlast = false; }
-    }
 
     private async Task SubmitFastFnolAsync()
     {

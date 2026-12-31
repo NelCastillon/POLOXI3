@@ -18,8 +18,7 @@
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
         <button class="um-btn um-btn-ghost" type="button" @onclick="SyncCommissionDataAsync" disabled="@_busy"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Sync Commissions</button>
         <button class="um-btn um-btn-ghost" type="button" @onclick="LogSelectedContactAsync" disabled="@(!CanLogContact || _busy)"><i class="bi bi-telephone-outbound" aria-hidden="true"></i> Log Contact</button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="OpenScheduleForSelected" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule Report</button>
-        <button class="um-btn um-btn-primary" type="button" @onclick="ExportProducerPackAsync" disabled="@(!_producerReports.Any() || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export Producer Pack</button>
+        <a class="um-btn um-btn-primary" href="/analytics/reports"><i class="bi bi-collection" aria-hidden="true"></i> Reports Library</a>
     </Actions>
 </AppPageHeader>
 
@@ -36,22 +35,16 @@
     <section class="ap-hero">
         <div class="ap-hero-main">
             <div class="ap-eyebrow"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Producer growth cockpit</div>
-            <h2>@FormatCurrency(TotalManagedPremium) premium focus with @ProducerReadinessScore% producer readiness</h2>
+            <h2>Producer operations</h2>
             <p>Rank producer performance by goal attainment, written premium, active pipeline, quote conversion, renewal retention, coaching urgency, commission readiness, and sales workflow execution.</p>
             <div class="ap-hero-meta">
-                <span><i class="bi bi-trophy"></i> @AverageGoalPct.ToString("N1")% goal attainment</span>
+                <span><i class="bi bi-trophy"></i> @FormatRate(AverageGoalPct) goal attainment</span>
                 <span><i class="bi bi-funnel"></i> @FormatCurrency(TotalPipeline) weighted pipeline</span>
                 <span><i class="bi bi-file-earmark-text"></i> @QuoteFollowupCount quote follow-ups</span>
                 <span><i class="bi bi-cash-stack"></i> @FormatCurrency(NetCommissionPayout) net payout</span>
             </div>
         </div>
         <div class="ap-hero-panel">
-            <div class="ap-score-card">
-                <span>Producer readiness score</span>
-                <strong>@ProducerReadinessScore%</strong>
-                <div class="ap-score-track"><div style="width:@ProducerReadinessScore%"></div></div>
-                <small>@ProducerReadinessSummary</small>
-            </div>
             <div class="ap-priority-list">
                 @foreach (var item in PriorityItems)
                 {
@@ -103,7 +96,6 @@
             <option value="Normal">Normal</option>
         </select>
         <button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters"><i class="bi bi-x-lg" aria-hidden="true"></i> Clear</button>
-        <button type="button" class="um-btn um-btn-ghost" @onclick="RunProducerReportsAsync" disabled="@(!_producerReports.Any() || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run Producer Reports</button>
     </section>
 
     <div class="ap-tabs" role="tablist" aria-label="Producer analytics views">
@@ -177,7 +169,6 @@
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="CreateForecastFromSelectionAsync" disabled="@_busy"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Add Forecast</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="LogSelectedContactAsync" disabled="@(!CanLogContact || _busy)"><i class="bi bi-telephone-outbound" aria-hidden="true"></i> Log Contact</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="FocusProducerReport" disabled="@(_selectedReport is null)"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> Focus Report</button>
-                                <button type="button" class="um-btn um-btn-primary" @onclick="RunSelectedReportAsync" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
                             </div>
                         </div>
                     </article>
@@ -206,7 +197,6 @@
                         <button type="button" class="um-btn um-btn-ghost" @onclick="CreateForecastFromProducerAsync" disabled="@(_selectedProducer is null || _busy)"><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Add Producer Forecast</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick="RescoreSelectedCrossSellAsync" disabled="@(_selectedCrossSell is null || _busy)"><i class="bi bi-stars" aria-hidden="true"></i> Rescore Cross-Sell</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick="SyncCommissionDataAsync" disabled="@_busy"><i class="bi bi-cash-stack" aria-hidden="true"></i> Sync Commission Seeds</button>
-                        <button type="button" class="um-btn um-btn-primary" @onclick="RunProducerReportsAsync" disabled="@(!_producerReports.Any() || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run Reports</button>
                     </div>
                 </article>
             </aside>
@@ -377,9 +367,7 @@
     private decimal NetCommissionPayout => _payoutStatements.Sum(s => s.NetPayout) + _commissionTransactions.Sum(t => t.CommissionAmount);
     private int QuoteFollowupCount => _workbench.Counts.QuoteFollowups + _workbench.QuoteFollowups.Count + _producers.Sum(p => p.QuotesMtd);
     private int ScheduledReportCount => _producerReports.Count(r => IsScheduled(r.ReportDefinitionId));
-    private double AverageGoalPct => _producers.Any() ? _producers.Average(ProducerGoalPct) : _workbench.Goal.WrittenPct;
-    private int ProducerReadinessScore => Math.Clamp(55 + Math.Min(12, _producerItems.Count * 2) + Math.Min(12, _producers.Count(p => ProducerGoalPct(p) >= 90) * 3) + Math.Min(10, ScheduledReportCount * 4) + Math.Min(11, _workbench.Messages.Count(m => !m.IsRead) == 0 ? 11 : 6), 0, 100);
-    private string ProducerReadinessSummary => ProducerReadinessScore >= 90 ? "Producer performance is executive ready" : ProducerReadinessScore >= 80 ? "Producer workflow is healthy with focused coaching and pipeline actions" : "Sync commissions, run producer reports, and coach low-conversion or under-goal producers";
+    private double? AverageGoalPct => _producers.Any() ? _producers.Average(ProducerGoalPct) : _workbench.Goal.WrittenPct;
     private IEnumerable<string> Segments => _producerItems.Select(i => i.Segment).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().OrderBy(s => s);
     private IEnumerable<ProducerAnalyticsRecord> PriorityItems => _producerItems.OrderByDescending(ItemScore).ThenBy(i => i.DueDateUtc).Take(4);
     private IEnumerable<ProducerPerformanceDto> ProducersByImportance => _producers.OrderByDescending(ProducerScore).ThenByDescending(p => p.WrittenPremiumYtd);
@@ -414,16 +402,17 @@
     private IEnumerable<KpiItem> Kpis =>
     [
         new("all", "Premium", "bi-speedometer2", FormatCurrency(TotalManagedPremium), $"{_producerItems.Count:N0} priorities", "Show all producer command records"),
-        new("goals", "Goals", "bi-trophy", $"{AverageGoalPct:N1}%", $"{_producers.Count:N0} producers", "Filter producer goal attainment records"),
+        new("goals", "Goals", "bi-trophy", FormatRate(AverageGoalPct), $"{_producers.Count:N0} producers", "Filter producer goal attainment records"),
         new("pipeline", "Pipeline", "bi-funnel", FormatCurrency(TotalPipeline), $"{_workbench.Counts.OpenOpportunities:N0} opportunities", "Filter pipeline and forecast records"),
         new("quotes", "Quotes", "bi-file-earmark-text", QuoteFollowupCount.ToString("N0"), $"{AverageQuoteConversion:N1}% conversion", "Filter quote follow-up and conversion records"),
-        new("renewals", "Renewals", "bi-arrow-repeat", RenewalCount.ToString("N0"), $"{AverageRetention:N1}% retention", "Filter renewal retention records"),
+        new("renewals", "Renewals", "bi-arrow-repeat", RenewalCount.ToString("N0"), $"{FormatRate(AverageRetention)} retention", "Filter renewal retention records"),
         new("commissions", "Commissions", "bi-cash-stack", FormatCurrency(NetCommissionPayout), $"{_commissionExceptions.Count:N0} exceptions", "Filter commission payout and exception records"),
         new("reports", "Reports", "bi-file-earmark-bar-graph", _producerReports.Count.ToString("N0"), $"{ScheduledReportCount:N0} scheduled", "Filter Producer module reports")
     ];
 
     private double AverageQuoteConversion => _producers.Any() ? _producers.Average(p => (double)p.QuoteConversionRate) : 0;
-    private double AverageRetention => _producers.Any() ? _producers.Average(p => (double)p.RetentionRate) : _workbench.Goal.RetentionRate;
+    private double? AverageRetention => _producers.Any() ? _producers.Average(p => (double)p.RetentionRate) : _workbench.Goal.RetentionRate;
+    private static string FormatRate(double? rate) => rate is double value ? $"{value:N1}%" : "—";
     private int RenewalCount => _workbench.Counts.RenewalCallList + _workbench.RenewalCallList.Count + _renewalPipeline.Rows.Count;
     private string ActiveListTitle => _activeTab switch
     {
@@ -783,9 +772,9 @@
         foreach (var quote in _workbench.QuoteFollowups)
             yield return new WorkbenchRow(quote.QuoteId, "Quote", quote.AccountName ?? quote.QuoteNumber, $"{FormatCurrency(quote.TotalAmount)} ?? {quote.StatusCode} ?? valid {FormatDate(quote.ValidUntilDate ?? quote.CreatedDateUtc)}", "bi-file-earmark-text", Math.Clamp((int)Math.Min(45, quote.TotalAmount / 10000) + (quote.IsExpired ? 45 : quote.IsExpiringSoon ? 30 : 12), 0, 100));
         foreach (var renewal in _workbench.RenewalCallList)
-            yield return new WorkbenchRow(renewal.RenewalId, "Renewal", renewal.AccountName ?? renewal.RenewalNumber, $"{FormatCurrency(renewal.TotalContractValue ?? 0)} ?? {renewal.DaysTillRenewal} days ?? {renewal.StatusCode}", "bi-arrow-repeat", Math.Clamp((int)Math.Min(50, (renewal.TotalContractValue ?? 0) / 10000) + (renewal.IsUrgent ? 35 : 12), 0, 100));
+            yield return new WorkbenchRow(renewal.RenewalCallId, "Renewal", string.IsNullOrWhiteSpace(renewal.AccountName) ? renewal.CallNumber : renewal.AccountName, $"{(renewal.CurrentPremium is decimal premium ? FormatCurrency(premium) : "—")} · Due {FormatDate(renewal.DueDate)} · {renewal.StatusCode}", "bi-arrow-repeat", Math.Clamp((int)Math.Min(50, (renewal.CurrentPremium ?? 0) / 10000) + (renewal.IsOverdue || renewal.IsDueToday ? 35 : 12), 0, 100));
         foreach (var cross in _workbench.CrossSellList)
-            yield return new WorkbenchRow(cross.AccountId, "CrossSell", cross.AccountName, $"{cross.TargetLob} ?? {FormatCurrency(cross.OppPremium)} ?? score {cross.Score:N0}", "bi-bullseye", Math.Clamp((int)Math.Min(45, cross.OppPremium / 10000) + (int)cross.Score, 0, 100));
+            yield return new WorkbenchRow(cross.OpportunityId, "CrossSell", cross.AccountName, $"{cross.TargetLob} ?? {FormatCurrency(cross.OppPremium)} ?? score {cross.Score:N0}", "bi-bullseye", Math.Clamp((int)Math.Min(45, cross.OppPremium / 10000) + (int)cross.Score, 0, 100));
     }
 
     private async Task DownloadFileAsync(ReportDownloadFile file)

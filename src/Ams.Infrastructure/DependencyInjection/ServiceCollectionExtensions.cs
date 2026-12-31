@@ -2,6 +2,7 @@ using Ams.Application;
 using Ams.Application.Abstractions.Intelligence;
 using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Abstractions.Services;
+using Ams.Application.Features.Carriers;
 using Ams.Application.Services;
 using Ams.Infrastructure.Configuration;
 using Ams.Infrastructure.Intelligence;
@@ -459,6 +460,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAgencyProfileRepository, AgencyProfileRepository>();
         services.AddScoped<IAgencyProfileService, AgencyProfileService>();
         services.AddScoped<ICarrierRepository, CarrierRepository>();
+        services.AddScoped<ICarrierIntegrityRepository, CarrierIntegrityRepository>();
+        services.AddScoped<Ams.Application.Features.Finance.IFinancialIntegrityRepository, FinancialIntegrityRepository>();
         services.AddScoped<ICarrierService, CarrierService>();
         services.AddScoped<ILineOfBusinessRepository, LineOfBusinessRepository>();
         services.AddScoped<ILineOfBusinessService, LineOfBusinessService>();

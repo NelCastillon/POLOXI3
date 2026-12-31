@@ -21,7 +21,7 @@
 
 @if (_showForm)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="ClosePolicyForm">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal pr-action-modal" role="dialog" aria-modal="true" aria-labelledby="pr-form-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi bi-shield-plus" aria-hidden="true"></i>
@@ -52,12 +52,7 @@
                         </div>
                         <div class="um-field">
                             <label>Policy Source <span class="text-danger">*</span></label>
-                            <InputSelect TValue="string" class="form-select" Value="@_policyForm.PolicySourceCode" ValueChanged="@((string value) => OnPolicySourceChanged(value))" ValueExpression="@(() => _policyForm.PolicySourceCode)">
-                                @foreach (var source in DirectPolicySources)
-                                {
-                                    <option value="@source.SourceCode">@source.SourceName</option>
-                                }
-                            </InputSelect>
+                            <span class="form-control-plaintext">@_selected.PolicySourceName</span>
                         </div>
                         <div class="um-field">
                             <label>Line of Business <span class="text-danger">*</span></label>
@@ -88,10 +83,6 @@
                         <div class="um-field">
                             <label>Expiration Date <span class="text-danger">*</span></label>
                             <InputDate class="form-control" @bind-Value="_policyForm.ExpDate" />
-                        </div>
-                        <div class="um-field">
-                            <label>Written Premium</label>
-                            <InputNumber class="form-control" @bind-Value="_policyForm.WrittenPremium" />
                         </div>
                         <div class="um-field">
                             <label>Annual Premium</label>
@@ -141,49 +132,8 @@
                         </div>
                         <div class="um-field">
                             <label>Account Type</label>
-                            <InputSelect class="form-select" @bind-Value="_policyForm.AccountType">
-                                <option value="Commercial">Commercial</option>
-                                <option value="Personal">Personal</option>
-                            </InputSelect>
+                            <span class="form-control-plaintext">@_policyForm.AccountType</span>
                         </div>
-                        <div class="um-field">
-                            <label>Producer</label>
-                            <InputText class="form-control" @bind-Value="_policyForm.Producer" />
-                        </div>
-                        <div class="um-field">
-                            <label>CSR</label>
-                            <InputText class="form-control" @bind-Value="_policyForm.Csr" />
-                        </div>
-                        <div class="um-field">
-                            <label>Branch</label>
-                            <InputSelect class="form-select" @bind-Value="_policyForm.Branch">
-                                @foreach (var branch in BranchOptions)
-                                {
-                                    <option value="@branch">@branch</option>
-                                }
-                            </InputSelect>
-                        </div>
-                        <div class="um-field">
-                            <label>Renewal Stage</label>
-                            <InputSelect class="form-select" @bind-Value="_policyForm.RenewalStage">
-                                @foreach (var stage in RenewalStages)
-                                {
-                                    <option value="@stage">@stage</option>
-                                }
-                            </InputSelect>
-                        </div>
-                        <div class="um-field um-field--full">
-                            <label>Notes</label>
-                            <InputTextArea class="form-control" rows="3" @bind-Value="_policyForm.Notes" />
-                        </div>
-                        @if (SelectedPolicySource?.RequiresReason == true)
-                        {
-                            <div class="um-field um-field--full">
-                                <label>Policy Source Reason <span class="text-danger">*</span></label>
-                                <InputTextArea class="form-control" rows="3" @bind-Value="_policyForm.PolicySourceReason" placeholder="Explain why this policy is being entered without quote-bound workflow." />
-                                <ValidationMessage For="() => _policyForm.PolicySourceReason" class="text-danger" />
-                            </div>
-                        }
                     </div>
                 </div>
                 <div class="um-modal-footer">
@@ -203,7 +153,7 @@
 
 @if (_showActionDialog)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="CloseActionDialog">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal pr-action-modal" role="dialog" aria-modal="true" aria-labelledby="pr-action-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi @_actionIcon" aria-hidden="true"></i>
@@ -269,7 +219,7 @@
 
 @if (_showConfirmDialog)
 {
-    <div class="mt-modal-backdrop" role="presentation" @onclick="CloseConfirmDialog">
+    <div class="mt-modal-backdrop" role="presentation">
         <div class="mt-modal pr-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="pr-confirm-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi @_confirmIcon" aria-hidden="true"></i>
@@ -317,9 +267,9 @@
                 <p>Enterprise policy command center for active books, renewals, endorsements, cancellations, documents, and service workflow.</p>
                 <div class="pr-sub-row">
                     <span class="pr-sub-chip"><i class="bi bi-stack" aria-hidden="true"></i>@_rows.Count total policies</span>
-                    <span class="pr-sub-chip"><i class="bi bi-shield-check" aria-hidden="true"></i>@_rows.Count(r => r.Status == "Active") active</span>
+                    <span class="pr-sub-chip"><i class="bi bi-shield-check" aria-hidden="true"></i>@_rows.Count(IsActivePolicy) active</span>
                     <span class="pr-sub-chip"><i class="bi bi-clock-history" aria-hidden="true"></i>@_rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 30) expiring 30d</span>
-                    <span class="pr-sub-chip"><i class="bi bi-cash-stack" aria-hidden="true"></i>@_rows.Where(r => r.Status == "Active").Sum(r => r.WrittenPremium).ToString("C0") premium</span>
+                    <span class="pr-sub-chip"><i class="bi bi-cash-stack" aria-hidden="true"></i>@RecordedPremium(_rows.Where(IsActivePolicy)) written premium</span>
                 </div>
             </div>
         </div>
@@ -341,12 +291,12 @@
 
     <div class="pr-kpi-strip">
         @KpiCard("bi-stack", "Total", _rows.Count.ToString(), "pr-kpi-total", null)
-        @KpiCard("bi-shield-check", "Active", _rows.Count(r => r.Status == "Active").ToString(), "pr-kpi-active", "Active")
+        @KpiCard("bi-shield-check", "Active", _rows.Count(IsActivePolicy).ToString(), "pr-kpi-active", "Active")
         @KpiCard("bi-clock-history", "Expiring 30d", _rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 30).ToString(), "pr-kpi-exp30", "__exp30")
         @KpiCard("bi-clock", "Expiring 60d", _rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 60).ToString(), "pr-kpi-exp60", "__exp60")
         @KpiCard("bi-clock", "Expiring 90d", _rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 90).ToString(), "pr-kpi-exp90", "__exp90")
         @KpiCard("bi-x-circle", "Cancelled", _rows.Count(r => r.Status == "Cancelled").ToString(), "pr-kpi-cancelled", "Cancelled")
-        @KpiCard("bi-cash-stack", "Active Premium", _rows.Where(r => r.Status == "Active").Sum(r => r.WrittenPremium).ToString("C0"), "pr-kpi-prem", "__premium")
+        @KpiCard("bi-cash-stack", "Active Written Premium", RecordedPremium(_rows.Where(IsActivePolicy)), "pr-kpi-prem", "__premium")
     </div>
 
     <div class="pr-workflow-strip" aria-label="Policy workflow shortcuts">
@@ -460,7 +410,7 @@
                                     </div>
                                 </td>
                                 <td>@LobChip(row.Lob)</td>
-                                <td>@row.Carrier</td>
+                                <td>@(string.IsNullOrWhiteSpace(row.Carrier) ? "Carrier unresolved" : row.Carrier)</td>
                                 <td>@StatusChip(row.Status)</td>
                                 <td>@SourceChip(row)</td>
                                 <td>@row.EffDate.ToString("MM/dd/yyyy")</td>
@@ -494,7 +444,7 @@
                                 </div>
                                 <div class="pr-group-metrics">
                                     <span><b>@group.Count()</b> policies</span>
-                                    <span><b>@group.Sum(x => x.WrittenPremium).ToString("C0")</b> premium</span>
+                                    <span><b>@RecordedPremium(group)</b> written premium</span>
                                 </div>
                                 <div class="pr-group-meter pr-progress-track"><i class="pr-progress-fill" style="width:@Percent(group.Count(), Math.Max(FilteredRows.Count(), 1))%"></i></div>
                             </button>
@@ -573,9 +523,9 @@
                 </div>
                 <div class="pr-detail-body">
                     <div class="pr-detail-summary">
-                        <div><span>Carrier</span><strong>@_selected.Carrier</strong></div>
+                        <div><span>Carrier</span><strong>@(string.IsNullOrWhiteSpace(_selected.Carrier) ? "Carrier unresolved" : _selected.Carrier)</strong></div>
                         <div><span>LOB</span><strong>@_selected.Lob</strong></div>
-                        <div><span>Premium</span><strong>@_selected.WrittenPremium.ToString("C0")</strong></div>
+                        <div><span>Written premium</span><strong>@PremiumCell(_selected.WrittenPremium)</strong></div>
                         <div><span>Expires</span><strong>@_selected.ExpDate.ToString("MM/dd/yyyy")</strong></div>
                         <div><span>Source</span><strong>@_selected.PolicySourceName</strong></div>
                         <div><span>Bind status</span><strong>@_selected.BindStatusName</strong></div>
@@ -647,9 +597,14 @@
     readonly List<AccountOption> _accountOptions = [];
     readonly List<PolicyCreationSourceDto> _policyCreationSources = [];
 
-    static readonly string[] PolicyStatuses = ["PendingIssue", "Issued", "Active", "Cancelled", "Expired", "Non-Renewed"];
-    static readonly string[] LinesOfBusiness = ["Commercial Auto", "Commercial Property", "General Liability", "Workers Comp", "Professional Liability", "Umbrella", "Cyber", "Directors & Officers", "Personal Auto", "Homeowners", "Life", "Health", "Flood"];
-    static readonly string[] RenewalStages = ["Not Started", "Pre-Renewal", "Marketing", "Quoted", "Bound", "Lost"];
+    IEnumerable<string> PolicyStatuses => PolicyValues(_rows.Select(r => r.Status));
+    IEnumerable<string> LinesOfBusiness => PolicyValues(_rows.Select(r => r.Lob));
+    IEnumerable<string> RenewalStages => PolicyValues(_rows.Select(r => r.RenewalStage));
+
+    static IEnumerable<string> PolicyValues(IEnumerable<string> values) => values
+        .Where(value => !string.IsNullOrWhiteSpace(value))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(value => value);
 
     readonly TabDef[] _tabs =
     [
@@ -689,7 +644,7 @@
 
     IEnumerable<PolicyRow> BaseTabRows => _activeTab switch
     {
-        "active" => _rows.Where(r => r.Status == "Active"),
+        "active" => _rows.Where(IsActivePolicy),
         "exp30" => _rows.Where(r => DaysToExp(r.ExpDate) is >= 0 and <= 30),
         "exp60" => _rows.Where(r => DaysToExp(r.ExpDate) is >= 0 and <= 60),
         "exp90" => _rows.Where(r => DaysToExp(r.ExpDate) is >= 0 and <= 90),
@@ -703,7 +658,6 @@
 
     IEnumerable<PolicyRow> FilteredRows => ApplyEnterpriseFilters(BaseTabRows);
     IEnumerable<string> CarrierOptions => _rows.Select(r => r.Carrier).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x);
-    IEnumerable<string> BranchOptions => _rows.Select(r => r.Branch).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).DefaultIfEmpty("HQ").OrderBy(x => x);
     IEnumerable<PolicyCreationSourceDto> DirectPolicySources => _policyCreationSources.Where(x => x.IsActive && x.AllowsDirectPolicyEntry && !x.RequiresQuote).OrderBy(x => x.SortOrder).ThenBy(x => x.SourceName);
     PolicyCreationSourceDto? SelectedPolicySource => _policyCreationSources.FirstOrDefault(x => string.Equals(x.SourceCode, _policyForm.PolicySourceCode, StringComparison.OrdinalIgnoreCase));
     IEnumerable<AccountOption> FilteredAccountOptions
@@ -717,7 +671,7 @@
                 options = options.Where(a => Contains(a.Name, term) || Contains(a.Number, term) || Contains(a.Type, term));
             }
 
-            return options.Take(25);
+            return options;
         }
     }
     IEnumerable<PolicyRow> PagedRows => FilteredRows.Skip((_page - 1) * PageSize).Take(PageSize);
@@ -751,11 +705,12 @@
         get
         {
             var rows = FilteredRows.ToList();
-            var totalPremium = rows.Sum(r => r.WrittenPremium);
+            var totalPremium = rows.Sum(r => r.WrittenPremium) ?? 0m;
             return rows.GroupBy(r => r.Carrier)
                 .OrderByDescending(g => g.Sum(r => r.WrittenPremium))
                 .Take(6)
-                .Select(g => new PolicyIndicator(g.Key, (int)Math.Round(g.Sum(r => r.WrittenPremium)), (int)Math.Max(1, Math.Round(totalPremium)), PolicyTone(g.Key), "premium"));
+                .Where(g => g.Any(r => r.WrittenPremium.HasValue))
+                .Select(g => new PolicyIndicator(g.Key, (int)Math.Round(g.Sum(r => r.WrittenPremium) ?? 0m), (int)Math.Max(1, Math.Round(totalPremium)), PolicyTone(g.Key), "premium"));
         }
     }
     IEnumerable<PolicyIndicator> RenewalIndicators => RenewalStages
@@ -815,14 +770,14 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchPolicyRegisterAsync(_tenantId, pageSize: 250);
-            var accounts = await Api.SearchAccountsAsync(_tenantId, pageSize: 250);
+            var policies = await Api.LoadPolicyRegisterAsync(_tenantId);
+            var accounts = await Api.LoadPolicyAccountsAsync(_tenantId);
             var sources = await Api.GetPolicyCreationSourcesAsync(_tenantId);
             _rows.Clear();
-            _rows.AddRange((result?.Items ?? []).Select(MapRegisterPolicy));
+            _rows.AddRange(policies.Select(MapRegisterPolicy));
             _policyCreationSources.Clear();
             _policyCreationSources.AddRange((sources ?? []).Where(s => s.IsActive).OrderBy(s => s.SortOrder).ThenBy(s => s.SourceName));
-            BuildAccountOptions(accounts?.Items ?? []);
+            BuildAccountOptions(accounts);
             BuildAccountOptionsFromRows();
             RefreshSelectedPolicy();
 
@@ -845,7 +800,7 @@
         _accountOptions.Clear();
         _accountOptions.AddRange(accounts
             .Where(a => a.AccountId != Guid.Empty && !string.IsNullOrWhiteSpace(a.AccountName))
-            .Select(a => new AccountOption(a.AccountId, a.AccountName, string.IsNullOrWhiteSpace(a.AccountTypeCode) ? "Commercial" : a.AccountTypeCode, a.AccountNumber))
+            .Select(a => new AccountOption(a.AccountId, a.AccountName, a.AccountTypeCode ?? string.Empty, a.AccountNumber))
             .DistinctBy(a => a.Id)
             .OrderBy(a => a.Name));
     }
@@ -873,22 +828,22 @@
         AccountType = p.AccountType,
         AccountId = p.AccountId,
         Carrier = p.CarrierName,
-        Lob = string.IsNullOrWhiteSpace(p.LineOfBusiness) ? "General Liability" : p.LineOfBusiness,
+        Lob = p.LineOfBusiness,
         Status = string.IsNullOrWhiteSpace(p.IssueStatus) ? p.Status : p.IssueStatus,
-        CoverageStatus = string.IsNullOrWhiteSpace(p.CoverageStatus) ? "Bound" : p.CoverageStatus,
+        CoverageStatus = p.CoverageStatus,
         IssuedDateUtc = p.IssuedDateUtc,
         EffDate = p.EffectiveDate,
         ExpDate = p.ExpirationDate,
         WrittenPremium = p.WrittenPremium,
         AnnualPremium = p.AnnualPremium,
-        Producer = string.IsNullOrWhiteSpace(p.ProducerName) ? p.AssignedToUserName ?? "Unassigned" : p.ProducerName,
-        Csr = string.IsNullOrWhiteSpace(p.CsrName) ? p.AssignedToUserName ?? "Unassigned" : p.CsrName,
-        Branch = string.IsNullOrWhiteSpace(p.Branch) ? "HQ" : p.Branch,
+        Producer = string.IsNullOrWhiteSpace(p.ProducerName) ? "Not recorded" : p.ProducerName,
+        Csr = string.IsNullOrWhiteSpace(p.CsrName) ? "Not recorded" : p.CsrName,
+        Branch = string.IsNullOrWhiteSpace(p.Branch) ? "Not recorded" : p.Branch,
         Documents = Math.Max(0, p.DocumentCount),
-        Activities = Math.Max(1, p.ActivityCount),
+        Activities = p.ActivityCount,
         Endorsements = Math.Max(0, p.EndorsementCount),
-        RenewalStage = string.IsNullOrWhiteSpace(p.RenewalStage) ? "Not Started" : p.RenewalStage,
-        LastAction = string.IsNullOrWhiteSpace(p.LastAction) ? "Policy synchronized from bound policy workflow." : p.LastAction,
+        RenewalStage = p.RenewalStage,
+        LastAction = p.LastAction,
         PolicySourceCode = p.PolicySourceCode,
         PolicySourceName = p.PolicySourceName,
         PolicySourceReason = p.PolicySourceReason,
@@ -932,8 +887,8 @@
                 || Contains(r.EffDate.ToString("yyyy-MM-dd"), term)
                 || Contains(r.ExpDate.ToString("MM/dd/yyyy"), term)
                 || Contains(r.ExpDate.ToString("yyyy-MM-dd"), term)
-                || Contains(r.WrittenPremium.ToString("C0"), term)
-                || Contains(r.WrittenPremium.ToString("0.##"), term)
+                || Contains(r.WrittenPremium?.ToString("C0") ?? string.Empty, term)
+                || Contains(r.WrittenPremium?.ToString("0.##") ?? string.Empty, term)
                 || Contains(r.AnnualPremium.ToString("C0"), term)
                 || Contains(r.AnnualPremium.ToString("0.##"), term)
                 || Contains(r.Producer, term)
@@ -953,7 +908,7 @@
             "__exp30" => rows.Where(r => DaysToExp(r.ExpDate) is >= 0 and <= 30),
             "__exp60" => rows.Where(r => DaysToExp(r.ExpDate) is >= 0 and <= 60),
             "__exp90" => rows.Where(r => DaysToExp(r.ExpDate) is >= 0 and <= 90),
-            "__premium" => rows.Where(r => r.Status == "Active" && r.WrittenPremium > 0),
+            "Active" or "__premium" => rows.Where(IsActivePolicy),
             "__docs" => rows.Where(r => r.Documents > 0),
             var f => rows.Where(r => r.Status == f)
         };
@@ -966,10 +921,12 @@
 
     static int DaysToExp(DateTime exp) => (int)(exp.Date - DateTime.Today).TotalDays;
 
+    static bool IsActivePolicy(PolicyRow row) => string.Equals(row.CoverageStatus, "Active", StringComparison.OrdinalIgnoreCase);
+
     string TabCount(string key) => key switch
     {
         "all" => _rows.Count.ToString(),
-        "active" => _rows.Count(r => r.Status == "Active").ToString(),
+        "active" => _rows.Count(IsActivePolicy).ToString(),
         "exp30" => _rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 30).ToString(),
         "exp60" => _rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 60).ToString(),
         "exp90" => _rows.Count(r => DaysToExp(r.ExpDate) is >= 0 and <= 90).ToString(),
@@ -984,6 +941,7 @@
     void SetActiveTab(string key)
     {
         _activeTab = key;
+        _kpiFilter = null;
         _page = 1;
     }
 
@@ -1013,6 +971,7 @@
     void ToggleKpiFilter(string? filterKey)
     {
         _kpiFilter = filterKey is null || _kpiFilter == filterKey ? null : filterKey;
+        _activeTab = "all";
         _page = 1;
     }
 
@@ -1060,7 +1019,7 @@
     {
         _policyForm.AccountId = account.Id;
         _policyForm.Account = account.Name;
-        _policyForm.AccountType = string.IsNullOrWhiteSpace(account.Type) ? "Commercial" : account.Type;
+        _policyForm.AccountType = account.Type;
         _accountSearchText = account.Name;
         _accountDropdownOpen = false;
     }
@@ -1174,10 +1133,16 @@
                 OpenConfirmDialog(action);
                 break;
             case "Endorse":
-            case "Renew":
+                Nav.NavigateTo($"/policies/endorsements?policyId={_selected.Id}");
+                break;
             case "Add Document":
-            case "Log Activity":
+                Nav.NavigateTo($"/policies/{_selected.Id}?uploadDocument=true");
+                break;
+            case "Renew":
                 OpenActionDialog(action);
+                break;
+            case "Log Activity":
+                Nav.NavigateTo($"/policies/{_selected.Id}?logActivity=true");
                 break;
         }
     }
@@ -1306,8 +1271,16 @@
     RenderFragment SourceChip(PolicyRow row) =>
         @<span class="pr-source-chip pr-source-@CssKey(row.PolicySourceName)" title="Bind status: @row.BindStatusName">@row.PolicySourceName</span>;
 
-    RenderFragment PremiumCell(decimal premium) =>
-        premium <= 0 ? @<span class="pr-prem-none">-</span> : @<span class="pr-prem">@premium.ToString("C0")</span>;
+    static string RecordedPremium(IEnumerable<PolicyRow> rows)
+    {
+        var values = rows.Select(row => row.WrittenPremium).ToList();
+        var missing = values.Count(value => !value.HasValue);
+        if (missing == values.Count) return "Not recorded";
+        return $"{values.Sum():C0}" + (missing == 0 ? string.Empty : $" ({missing} missing)");
+    }
+
+    RenderFragment PremiumCell(decimal? premium) =>
+        premium is null ? @<span class="pr-prem-none">Not recorded</span> : @<span class="pr-prem">@premium.Value.ToString("C0")</span>;
 
     RenderFragment ExpiryCell(DateTime exp)
     {
@@ -1435,7 +1408,7 @@
         public DateTime? IssuedDateUtc { get; set; }
         public DateTime EffDate { get; set; }
         public DateTime ExpDate { get; set; }
-        public decimal WrittenPremium { get; set; }
+        public decimal? WrittenPremium { get; set; }
         public decimal AnnualPremium { get; set; }
         public string Producer { get; set; } = string.Empty;
         public string Csr { get; set; } = string.Empty;
@@ -1469,7 +1442,7 @@
         public bool PolicySourceRequiresReason { get; set; }
         [Required] public DateTime EffDate { get; set; } = DateTime.Today;
         [Required] public DateTime ExpDate { get; set; } = DateTime.Today.AddYears(1);
-        [Range(0, 100000000)] public decimal WrittenPremium { get; set; }
+        [Range(0, 100000000)] public decimal? WrittenPremium { get; set; }
         [Range(0, 100000000)] public decimal AnnualPremium { get; set; }
         [StringLength(120)] public string Producer { get; set; } = string.Empty;
         [StringLength(120)] public string Csr { get; set; } = string.Empty;
@@ -1525,7 +1498,7 @@
         {
             _action = action;
             EffectiveDate = action == "Renew" ? row.ExpDate.Date : DateTime.Today;
-            Premium = row.WrittenPremium > 0 ? row.WrittenPremium : null;
+            Premium = row.WrittenPremium;
             DocumentTitle = action == "Add Document" ? $"Policy Document - {row.PolicyNumber}" : null;
             Notes = action switch
             {

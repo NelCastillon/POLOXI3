@@ -8,10 +8,10 @@
 <PageTitle>AI Insight Center ? AMS</PageTitle>
 
 <AppPageHeader Title="AI Insight Center"
-               Subtitle="Machine-generated insights across every domain ? surface risks, opportunities, and anomalies before they become problems"
+               Subtitle="Review recorded risks, opportunities, and anomalies"
                Icon="bi-stars">
     <Actions>
-        <button class="um-btn um-btn-ghost" @onclick="RefreshInsights">
+        <button class="um-btn um-btn-ghost" @onclick="LoadInsightsAsync" disabled="@_refreshing">
             <i class="bi bi-arrow-clockwise @(_refreshing ? "ai-spin" : "")" aria-hidden="true"></i> Refresh
         </button>
         <button class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/analytics/ai-assistant")'>
@@ -129,6 +129,11 @@
     </label>
 </div>
 
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
+
 <!-- Insight cards -->
 <div class="ai-insight-list">
     @foreach (var ins in Filtered)
@@ -148,7 +153,6 @@
                 <div class="ai-ins-actions ms-auto">
                     @if (!ins.Dismissed)
                     {
-                        <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => CreateTask(ins)" title="Create task"><i class="bi bi-check2-square" aria-hidden="true"></i></button>
                         <button class="um-btn um-btn-ghost um-btn-xs" @onclick="() => SetDismissedAsync(ins, true)" title="Dismiss"><i class="bi bi-x" aria-hidden="true"></i></button>
                     }
                     else
@@ -178,13 +182,12 @@
 
             <div class="ai-ins-footer">
                 <span class="ai-ins-ts"><i class="bi bi-clock" aria-hidden="true"></i> @ins.GeneratedAt.ToString("MMM d, h:mm tt")</span>
-                @if (ins.TaskCreated) { <span class="ai-task-chip"><i class="bi bi-check2-circle" aria-hidden="true"></i> Task created</span> }
             </div>
         </div>
     }
-    @if (!Filtered.Any())
+    @if (!_refreshing && _loadError is null && !Filtered.Any())
     {
-        <div class="ai-empty"><i class="bi bi-stars" aria-hidden="true"></i><span>No insights match the current filters.</span></div>
+        <div class="ai-empty"><i class="bi bi-stars" aria-hidden="true"></i><span>@(_insights.Count == 0 ? "No insights have been recorded for this tenant." : "No insights match the current filters.")</span></div>
     }
 </div>
 
@@ -203,6 +206,7 @@
     private string _priorityFilter = string.Empty;
     private bool _showDismissed;
     private bool _refreshing;
+    private string? _loadError;
     private string? _activeKpiKind;
     private string? _activeKpiValue;
 
@@ -224,20 +228,27 @@
 
     private async Task LoadInsightsAsync()
     {
-        var result = await Api.GetAiInsightCardsAsync(_tenantId, _search);
-        _insights = result?.Items.Select(i => new InsightCard { Id = i.Id, Domain = i.Domain, Type = i.Type, Priority = i.Priority, Confidence = i.Confidence, Title = i.Title, Summary = i.Summary, AffectedEntities = i.AffectedEntities, Recommendation = i.Recommendation, GeneratedAt = i.GeneratedAt, Dismissed = i.Dismissed, TaskCreated = i.TaskCreated }).ToList() ?? [];
-    }
-
-    private async Task RefreshInsights()
-    {
         _refreshing = true;
-        await LoadInsightsAsync();
-        _refreshing = false;
+        _loadError = null;
+        try
+        {
+            var result = await Api.GetAiInsightCardsAsync(_tenantId);
+            _insights = result?.Items.Select(i => new InsightCard { Id = i.Id, Domain = i.Domain, Type = i.Type, Priority = i.Priority, Confidence = i.Confidence, Title = i.Title, Summary = i.Summary, AffectedEntities = i.AffectedEntities, Recommendation = i.Recommendation, GeneratedAt = i.GeneratedAt, Dismissed = i.Dismissed }).ToList() ?? [];
+        }
+        catch (Exception ex) { _loadError = $"Unable to load insights: {ex.Message}"; }
+        finally { _refreshing = false; }
     }
 
-    private async Task CreateTask(InsightCard ins) { await Api.CreateAiInsightTaskAsync(ins.Id); ins.TaskCreated = true; }
-
-    private async Task SetDismissedAsync(InsightCard ins, bool dismissed) { await Api.SetAiInsightDismissedAsync(ins.Id, dismissed); ins.Dismissed = dismissed; }
+    private async Task SetDismissedAsync(InsightCard ins, bool dismissed)
+    {
+        _loadError = null;
+        try
+        {
+            await Api.SetAiInsightDismissedAsync(ins.Id, dismissed);
+            ins.Dismissed = dismissed;
+        }
+        catch (Exception ex) { _loadError = $"Unable to update insight: {ex.Message}"; }
+    }
 
     private void SetKpiFilter(string kind, string value)
     {

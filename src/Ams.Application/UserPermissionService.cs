@@ -29,8 +29,8 @@ public sealed class UserPermissionService : IUserPermissionService
     public Task<Guid> AddScopeAsync(AddPermissionScopeRequest request, CancellationToken cancellationToken = default)
         => _repository.AddScopeAsync(request, cancellationToken);
 
-    public Task RemoveScopeAsync(Guid userPermissionScopeId, CancellationToken cancellationToken = default)
-        => _repository.RemoveScopeAsync(userPermissionScopeId, cancellationToken);
+    public Task<bool> RemoveScopeAsync(Guid tenantId, Guid userPermissionId, Guid userPermissionScopeId, CancellationToken cancellationToken = default)
+        => _repository.RemoveScopeAsync(tenantId, userPermissionId, userPermissionScopeId, cancellationToken);
 
     public Task<IReadOnlyList<PermissionConflictDto>> ValidateConflictsAsync(Guid tenantId, Guid? userId, CancellationToken cancellationToken = default)
         => _repository.ValidateConflictsAsync(tenantId, userId, cancellationToken);

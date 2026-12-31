@@ -464,6 +464,7 @@
             ]),
             new("billing-gl", "Finance / GL", "bi bi-bank",
             [
+                new("Financial Integrity Center", "/finance/integrity",            "bi bi-shield-check"),
                 new("GL Accounts",         "/finance/glaccounts",                   "bi bi-journals"),
                 new("Journal Entries",     "/finance/journalentries",               "bi bi-journal-text"),
                 new("Bank Reconciliation", "/finance/bank-reconciliation",          "bi bi-bank"),
@@ -604,6 +605,22 @@
             ]),
         ]),
 
+        new("knowledge-base", "Knowledge Base", "bi bi-journal-richtext",
+        [
+            new("knowledge-operations", "AgencyBinder Guides", "bi bi-compass",
+            [
+                new("Search Knowledge Base", "/knowledge-base", "bi bi-search", "Knowledge.Concepts.Read"),
+                new("Workflow Guide", "/knowledge-base/workflows", "bi bi-signpost-split", "Knowledge.Concepts.Read"),
+                new("Modules & Entities", "/knowledge-base/directory", "bi bi-diagram-3", "Knowledge.Concepts.Read"),
+                new("Troubleshooting & Next Actions", "/knowledge-base/help", "bi bi-life-preserver", "Knowledge.Concepts.Read"),
+            ]),
+            new("feature-guides", "Features Guide", "bi bi-stars",
+            [
+                new("Document Intake", "/knowledge/features-guide/document-intake", "bi bi-file-earmark-arrow-up", "Knowledge.Concepts.Read"),
+                new("Premium Finance Module", "/knowledge/features-guide/premium-finance", "bi bi-bank2", "Knowledge.Concepts.Read"),
+            ]),
+        ]),
+
         // ==========================================================
         // ZONE B - TENANT ADMINISTRATION
         // ==========================================================
@@ -703,6 +720,7 @@
             new("carriers-main", "Carrier Directory", "bi bi-broadcast",
             [
                 new("Carriers",                "/tenant/carriers",                "bi bi-shield-check"),
+                new("Carrier Data Integrity Center", "/tenant/carriers/integrity", "bi bi-shield-exclamation"),
                 new("MGAs / Wholesalers",       "/tenant/carriers/mgas",           "bi bi-shop"),
                 new("Carrier Contacts",         "/tenant/carriers/contacts",       "bi bi-person-lines-fill"),
                 new("Carrier Appointments",     "/tenant/carriers/appointments",   "bi bi-calendar-check"),
@@ -906,15 +924,6 @@
         // -- 34. Insurance Knowledge Center ----------------------
         new("knowledge-center", "Insurance Knowledge Center", "bi bi-journal-richtext",
         [
-            new("feature-guides", "Features Guide", "bi bi-stars",
-            [
-                new("Document Intake", "/knowledge/features-guide/document-intake", "bi bi-file-earmark-arrow-up", "Knowledge.Concepts.Read"),
-                new("Premium Finance Module", "/knowledge/features-guide/premium-finance", "bi bi-bank2", "Knowledge.Concepts.Read"),
-            ]),
-            new("knowledge-base", "Knowledge Base", "bi bi-search-heart",
-            [
-                new("Workflow Guide", "/knowledge-base", "bi bi-signpost-split", "Knowledge.Concepts.Read"),
-            ]),
             new("knowledge-governance", "Knowledge Governance", "bi bi-journal-check",
             [
                 new("Overview",      "/admin/knowledge",              "bi bi-speedometer2",  "Knowledge.Concepts.Read"),
@@ -978,7 +987,7 @@
             ["portal"] = ["PORTAL_VIEW"],
             ["reports"] = ["REPORT_VIEW"],
             ["agency-setup"] = ["AGENCY_SETUP_MANAGE", "TENANT_MANAGE"],
-            ["security"] = ["USER_VIEW", "ROLE_VIEW", "SECURITY_POLICY_MANAGE"],
+            ["security"] = ["USER_VIEW", "USER_MANAGE", "ROLE_VIEW", "ROLE_MANAGE", "PERMISSION_MANAGE", "AUDIT_VIEW", "MFA_MANAGE", "SECURITY_POLICY_MANAGE"],
             ["crm-config"] = ["CRM_CONFIG_MANAGE", "SETTINGS_MANAGE"],
             ["account-config"] = ["ACCOUNT_CONFIG_MANAGE", "SETTINGS_MANAGE"],
             ["policy-config"] = ["POLICY_CONFIG_MANAGE", "SETTINGS_MANAGE"],
@@ -994,6 +1003,7 @@
             ["ai-config"] = ["AI_CONFIG_MANAGE", "SETTINGS_MANAGE", "Intelligence.Configure"],
             ["data-mgmt"] = ["DATA_MANAGE", "SETTINGS_MANAGE"],
             ["intelligence-platform"] = ["Intelligence.Read", "Intelligence.Search", "Intelligence.Recommend", "Intelligence.Review", "Intelligence.Configure", "Intelligence.Evaluate", "Intelligence.Audit.Read"],
+            ["knowledge-base"] = ["Knowledge.Concepts.Read"],
             ["knowledge-center"] = ["Knowledge.Concepts.Read", "Knowledge.Mappings.Read", "Knowledge.Audit.Read"],
             ["subscription"] = ["SUBSCRIPTION_MANAGE", "TENANT_MANAGE"],
         };
@@ -1009,10 +1019,6 @@
             ["/workbench/operations"] = ["WORKBENCH_OPERATIONS", "WORKFLOW_VIEW", "WORKBENCH_VIEW"],
             ["/crm/compliance/do-not-call"] = ["CRM_VIEW"],
             ["/crm/compliance/do-not-call/screening"] = ["CRM_VIEW"],
-            ["/tenant/security/users"] = ["USER_VIEW", "USER_MANAGE"],
-            ["/tenant/security/roles"] = ["ROLE_VIEW", "ROLE_MANAGE"],
-            ["/tenant/security/perms"] = ["PERMISSION_MANAGE", "ROLE_VIEW"],
-            ["/audit2"] = ["AUDIT_VIEW"],
             ["/tenant/security/audit"] = ["AUDIT_VIEW"],
             ["/tenant/security/mfa"] = ["MFA_MANAGE"],
             ["/tenant/security/sessions"] = ["SECURITY_POLICY_MANAGE", "AUDIT_VIEW"],
@@ -1025,6 +1031,7 @@
     private readonly List<NavItem>   _recents   = [];
     private readonly HashSet<string> _permissions = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _roles = new(StringComparer.OrdinalIgnoreCase);
+    private System.Security.Claims.ClaimsPrincipal _dashboardUser = new(new System.Security.Claims.ClaimsIdentity());
     private bool _isAuthenticated;
 
     private string _navClass =>
@@ -1050,6 +1057,7 @@
     {
         var authState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
         var user = authState.User;
+        _dashboardUser = user;
         _isAuthenticated = user.Identity?.IsAuthenticated == true;
         _roles.Clear();
         _permissions.Clear();
@@ -1207,6 +1215,8 @@
     private bool CanSeeSection(NavSection section)
     {
         if (section.Key == "saas-platform") return _isAuthenticated && _roles.Contains("SYSTEM_ADMIN");
+        if (section.Key == "dashboard") return new[] { Ams.Application.Common.AgencyDashboardAccess.Admin, Ams.Application.Common.AgencyDashboardAccess.Renewals, Ams.Application.Common.AgencyDashboardAccess.Claims, Ams.Application.Common.AgencyDashboardAccess.Billing }
+            .Any(policy => Ams.Application.Common.AgencyDashboardAccess.Allows(_dashboardUser, policy));
         if (HasFullAccess()) return true;
         if (!_isAuthenticated) return false;
         return !SectionPermissions.TryGetValue(section.Key, out var required) || HasAnyPermission(required);
@@ -1214,6 +1224,16 @@
 
     private bool CanSeeItem(NavItem item)
     {
+        var dashboardPath = item.Url.Split('?')[0];
+        if (dashboardPath == "/finance/integrity")
+            return _isAuthenticated && (_roles.Contains("TENANT_ADMIN") || (_roles.Contains("ACCOUNTING") && _permissions.Contains("FINANCE_VIEW")
+                && _permissions.Contains("BILLING_VIEW") && _permissions.Contains("COMMISSION_VIEW")));
+        if (dashboardPath == "/tenant/carriers/integrity")
+            return _isAuthenticated && (_roles.Contains("TENANT_ADMIN") || _permissions.Contains("CARRIER_CONFIG_MANAGE"));
+        if (Ams.Web.Security.UsersAccessPolicies.ForPath(dashboardPath) is { } accessPolicy)
+            return Ams.Web.Security.UsersAccessPolicies.Allows(_dashboardUser, accessPolicy);
+        if (dashboardPath == "/tenant/dashboard" || dashboardPath.StartsWith("/tenant/dashboard/", StringComparison.OrdinalIgnoreCase))
+            return Ams.Application.Common.AgencyDashboardAccess.Allows(_dashboardUser, Ams.Application.Common.AgencyDashboardAccess.PolicyForPath(dashboardPath));
         if (item.Url.StartsWith("/platform/tenants", StringComparison.OrdinalIgnoreCase) && !_roles.Contains("SYSTEM_ADMIN")) return false;
         if (HasFullAccess()) return true;
         if (!_isAuthenticated) return false;

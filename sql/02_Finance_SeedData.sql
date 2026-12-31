@@ -4,6 +4,9 @@
 --              data for testing and development
 -- ============================================================================
 
+-- All batches in this legacy script are demo-only, including posted headers without lines.
+IF DB_NAME() NOT LIKE N'%[_]Demo' OR ISNULL(TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed')),0)<>1
+    THROW 52850,'Legacy finance seed requires an explicitly opted-in _Demo database.',1;
 -- Set identity insert for demo tenant
 DECLARE @TenantId UNIQUEIDENTIFIER = '00000000-0000-0000-0000-000000000001';
 DECLARE @UserId   UNIQUEIDENTIFIER = '00000000-0000-0000-0000-000000000002';
@@ -56,7 +59,7 @@ GO
 -- ============================================================================
 PRINT 'Seeding Vendors...';
 
-IF NOT EXISTS (SELECT 1 FROM Finance.Vendor WHERE TenantId = @TenantId AND VendorCode = 'VEN-001')
+IF DB_NAME() LIKE N'%[_]Demo' AND TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed'))=1 AND NOT EXISTS (SELECT 1 FROM Finance.Vendor WHERE TenantId = @TenantId AND VendorCode = 'VEN-001')
 BEGIN
     INSERT INTO Finance.Vendor (VendorId, TenantId, VendorCode, VendorName, ContactName, Email, Phone, PaymentTermsCode, CurrencyCode, TaxId, VendorTypeCode, StatusCode, IsDeleted, CreatedDateUtc)
     VALUES 
@@ -80,7 +83,7 @@ GO
 -- ============================================================================
 PRINT 'Seeding AP Invoices...';
 
-IF NOT EXISTS (SELECT 1 FROM Finance.ApInvoice WHERE TenantId = @TenantId AND InvoiceNumber = 'INV-2024-0001')
+IF DB_NAME() LIKE N'%[_]Demo' AND TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed'))=1 AND NOT EXISTS (SELECT 1 FROM Finance.ApInvoice WHERE TenantId = @TenantId AND InvoiceNumber = 'INV-2024-0001')
 BEGIN
     DECLARE @VendorId1 UNIQUEIDENTIFIER = (SELECT TOP 1 VendorId FROM Finance.Vendor WHERE TenantId = @TenantId AND VendorCode = 'VEN-001');
     DECLARE @VendorId2 UNIQUEIDENTIFIER = (SELECT TOP 1 VendorId FROM Finance.Vendor WHERE TenantId = @TenantId AND VendorCode = 'VEN-002');
@@ -108,7 +111,7 @@ GO
 -- ============================================================================
 PRINT 'Seeding AP Payments...';
 
-IF NOT EXISTS (SELECT 1 FROM Finance.ApPayment WHERE TenantId = @TenantId AND ReferenceNumber = 'PAY-2024-0001')
+IF DB_NAME() LIKE N'%[_]Demo' AND TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed'))=1 AND NOT EXISTS (SELECT 1 FROM Finance.ApPayment WHERE TenantId = @TenantId AND ReferenceNumber = 'PAY-2024-0001')
 BEGIN
     DECLARE @VendorId1 UNIQUEIDENTIFIER = (SELECT TOP 1 VendorId FROM Finance.Vendor WHERE TenantId = @TenantId AND VendorCode = 'VEN-001');
     DECLARE @VendorId4 UNIQUEIDENTIFIER = (SELECT TOP 1 VendorId FROM Finance.Vendor WHERE TenantId = @TenantId AND VendorCode = 'VEN-004');
@@ -132,16 +135,14 @@ GO
 -- ============================================================================
 PRINT 'Seeding Accounting Periods...';
 
-IF NOT EXISTS (SELECT 1 FROM Finance.AccountingPeriod WHERE TenantId = @TenantId AND PeriodCode = '2024-01')
+IF DB_NAME() LIKE N'%[_]Demo' AND TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed'))=1 AND NOT EXISTS (SELECT 1 FROM Finance.AccountingPeriod WHERE TenantId = @TenantId AND PeriodCode = '2024-01')
 BEGIN
     INSERT INTO Finance.AccountingPeriod (AccountingPeriodId, TenantId, PeriodCode, PeriodName, StartDate, EndDate, StatusCode, IsDeleted, CreatedDateUtc)
     VALUES 
         (NEWID(), @TenantId, '2024-01', 'January 2024', '2024-01-01', '2024-01-31', 'Closed', 0, GETUTCDATE()),
         (NEWID(), @TenantId, '2024-02', 'February 2024', '2024-02-01', '2024-02-29', 'Closed', 0, GETUTCDATE()),
         (NEWID(), @TenantId, '2024-03', 'March 2024', '2024-03-01', '2024-03-31', 'Open', 0, GETUTCDATE()),
-        (NEWID(), @TenantId, '2024-04', 'April 2024', '2024-04-01', '2024-04-30', 'Open', 0, GETUTCDATE()),
-        (NEWID(), @TenantId, '2024-Q1', 'Q1 2024', '2024-01-01', '2024-03-31', 'Open', 0, GETUTCDATE()),
-        (NEWID(), @TenantId, '2024-FY', 'Fiscal Year 2024', '2024-01-01', '2024-12-31', 'Open', 0, GETUTCDATE());
+        (NEWID(), @TenantId, '2024-04', 'April 2024', '2024-04-01', '2024-04-30', 'Open', 0, GETUTCDATE());
 
     PRINT '  ✓ Accounting Periods seeded (6 periods)';
 END
@@ -154,12 +155,12 @@ GO
 -- ============================================================================
 PRINT 'Seeding Journal Entries...';
 
-IF NOT EXISTS (SELECT 1 FROM Finance.JournalEntry WHERE TenantId = @TenantId AND EntryNumber = 'JE-2024-0001')
+IF DB_NAME() LIKE N'%[_]Demo' AND TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed'))=1 AND NOT EXISTS (SELECT 1 FROM Finance.JournalEntry WHERE TenantId = @TenantId AND EntryNumber = 'JE-2024-0001')
 BEGIN
     INSERT INTO Finance.JournalEntry (JournalEntryId, TenantId, EntryNumber, EntryDate, Description, TotalDebit, TotalCredit, StatusCode, IsDeleted, CreatedDateUtc)
     VALUES 
-        (NEWID(), @TenantId, 'JE-2024-0001', CAST(DATEADD(DAY, -30, GETUTCDATE()) AS DATE), 'January service revenue recognized',  15000.00, 15000.00, 'Posted', 0, GETUTCDATE()),
-        (NEWID(), @TenantId, 'JE-2024-0002', CAST(DATEADD(DAY, -15, GETUTCDATE()) AS DATE), 'Accrual of January payroll expenses',  28500.00, 28500.00, 'Posted', 0, GETUTCDATE()),
+        (NEWID(), @TenantId, 'JE-2024-0001', CAST(DATEADD(DAY, -30, GETUTCDATE()) AS DATE), 'January service revenue recognized',  15000.00, 15000.00, 'Draft', 0, GETUTCDATE()),
+        (NEWID(), @TenantId, 'JE-2024-0002', CAST(DATEADD(DAY, -15, GETUTCDATE()) AS DATE), 'Accrual of January payroll expenses',  28500.00, 28500.00, 'Draft', 0, GETUTCDATE()),
         (NEWID(), @TenantId, 'JE-2024-0003', CAST(DATEADD(DAY, -5, GETUTCDATE()) AS DATE),  'Record accounts payable for vendor invoices', 4700.00, 4700.00, 'Draft', 0, GETUTCDATE()),
         (NEWID(), @TenantId, 'JE-2024-0004', CAST(GETUTCDATE() AS DATE),                      'Cash receipt from customer payment', 12500.00, 12500.00, 'Draft', 0, GETUTCDATE());
 
@@ -174,7 +175,7 @@ GO
 -- ============================================================================
 PRINT 'Seeding Bank Reconciliations...';
 
-IF NOT EXISTS (SELECT 1 FROM Finance.BankReconciliation WHERE TenantId = @TenantId AND BankAccountNumber = '12345679')
+IF DB_NAME() LIKE N'%[_]Demo' AND TRY_CONVERT(int,SESSION_CONTEXT(N'AllowFinanceDemoSeed'))=1 AND NOT EXISTS (SELECT 1 FROM Finance.BankReconciliation WHERE TenantId = @TenantId AND BankAccountNumber = '12345679')
 BEGIN
     INSERT INTO Finance.BankReconciliation (BankReconciliationId, TenantId, BankAccountNumber, BankName, BankStatementDate, BankBalance, BookBalance, OutstandingDeposits, OutstandingChecks, Discrepancy, StatusCode, IsDeleted, CreatedDateUtc)
     VALUES 
@@ -196,6 +197,6 @@ PRINT '  - GL Accounts: 24';
 PRINT '  - Vendors: 8';
 PRINT '  - AP Invoices: 6';
 PRINT '  - AP Payments: 3';
-PRINT '  - Accounting Periods: 6';
+PRINT '  - Accounting Periods: 4';
 PRINT '  - Journal Entries: 4';
 PRINT '  - Bank Reconciliations: 2';

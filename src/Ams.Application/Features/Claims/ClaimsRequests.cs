@@ -96,6 +96,8 @@ public sealed class UpdateClaimStatusRequest
     [Required]
     [StringLength(50)]
     public string Status { get; set; } = string.Empty;
+    [StringLength(1000)]
+    public string? Note { get; set; }
     public Guid? ModifiedByUserId { get; set; }
 }
 

@@ -1,5 +1,7 @@
 @page "/workbench/csr"
+@page "/workbench/csr2"
 @namespace Ams.Web.Components.Pages.Workbench
+@inject IJSRuntime Js
 @using System.Globalization
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
@@ -34,7 +36,7 @@
         <div class="csrw-hero-actions">
             <button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading" title="Refresh CSR workbench"><i class="bi @(_loading ? "bi-arrow-repeat csrw-spin" : "bi-arrow-clockwise")" aria-hidden="true"></i> Refresh</button>
             <button class="um-btn um-btn-ghost" @onclick="GenerateAiSummaryAsync" disabled="@_aiLoading"><i class="bi @(_aiLoading ? "bi-arrow-repeat csrw-spin" : "bi-stars")" aria-hidden="true"></i> AI Summary</button>
-            <button class="um-btn um-btn-ghost" @onclick="ExportAsync"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
+            <button class="um-btn um-btn-ghost" @onclick="ExportAsync" disabled="@(_loading || _loadError is not null)"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
             <button class="um-btn um-btn-primary" @onclick='() => Nav.NavigateTo("/ops/service-requests?new=true")'><i class="bi bi-plus-lg" aria-hidden="true"></i> New Request</button>
         </div>
     </section>
@@ -46,9 +48,9 @@
 
     <section class="csrw-insight-strip" aria-label="CSR service insights">
         <article class="csrw-insight-card csrw-insight-primary"><span class="csrw-insight-icon"><i class="bi bi-bullseye" aria-hidden="true"></i></span><div><small>Priority Focus</small><strong>@PriorityFocusText</strong></div></article>
-        <article class="csrw-insight-card"><span class="csrw-insight-icon csrw-tone-danger"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i></span><div><small>Breached SLA</small><strong>@BreachedCount</strong></div></article>
-        <article class="csrw-insight-card"><span class="csrw-insight-icon csrw-tone-warning"><i class="bi bi-alarm" aria-hidden="true"></i></span><div><small>At Risk</small><strong>@AtRiskCount</strong></div></article>
-        <article class="csrw-insight-card"><span class="csrw-insight-icon csrw-tone-success"><i class="bi bi-check2-circle" aria-hidden="true"></i></span><div><small>On Track</small><strong>@OnTrackCount</strong></div></article>
+        <button type="button" class="@SlaCardClass("Breached")" aria-pressed="@IsSlaActive("Breached")" @onclick="ShowBreached"><span class="csrw-insight-icon csrw-tone-danger"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i></span><span><small>Breached SLA</small><strong>@BreachedCount</strong></span></button>
+        <button type="button" class="@SlaCardClass("At Risk")" aria-pressed="@IsSlaActive("At Risk")" @onclick='() => ShowSla("At Risk")'><span class="csrw-insight-icon csrw-tone-warning"><i class="bi bi-alarm" aria-hidden="true"></i></span><span><small>At Risk</small><strong>@AtRiskCount</strong></span></button>
+        <button type="button" class="@SlaCardClass("On Track")" aria-pressed="@IsSlaActive("On Track")" @onclick='() => ShowSla("On Track")'><span class="csrw-insight-icon csrw-tone-success"><i class="bi bi-check2-circle" aria-hidden="true"></i></span><span><small>On Track</small><strong>@OnTrackCount</strong></span></button>
     </section>
 
     <section class="csrw-ops-strip">
@@ -56,8 +58,23 @@
             <div class="csrw-scope-head"><span><i class="bi bi-funnel" aria-hidden="true"></i> Workbench Scope</span><strong>@(_scope.Equals("team", StringComparison.OrdinalIgnoreCase) ? "Team" : "Me")</strong></div>
             <div class="csrw-scope-grid">
                 <label><span>Scope</span><select class="csrw-filter-select" value="@_scope" @onchange="ScopeChangedCallback"><option value="me">My queue</option><option value="team">Team queue</option></select></label>
-                <label><span>Branch</span><input class="csrw-filter-input" value="@_branchId" @onchange="BranchChangedCallback" placeholder="All branches" /></label>
-                <label><span>Team</span><input class="csrw-filter-input" value="@_teamId" @onchange="TeamChangedCallback" placeholder="All teams" /></label>
+                <label><span>Assignee branch</span><select class="csrw-filter-select" value="@_branchId" @onchange="BranchChangedCallback">
+                    <option value="">All branches</option>
+                    @foreach (var branch in _branches)
+                    {
+                        <option value="@branch.Id">@branch.Name</option>
+                    }
+                </select></label>
+                @if (_scope == "team")
+                {
+                    <label><span>Team</span><select class="csrw-filter-select" value="@_teamId" @onchange="TeamChangedCallback">
+                        <option value="">@(_canViewAllTeams ? "All tenant queues" : "My active teams")</option>
+                        @foreach (var team in _teams)
+                        {
+                            <option value="@team.Id">@team.Name</option>
+                        }
+                    </select></label>
+                }
             </div>
         </article>
         <article class="csrw-ai-card">
@@ -141,7 +158,7 @@
             @if (_selected is not null)
             {
                 <div class="csrw-detail-head"><div><span class="csrw-detail-eyebrow"><i class="bi @ActiveQueueIcon" aria-hidden="true"></i> @_selected.QueueLabel</span><h2>@_selected.Title</h2><p>@_selected.AccountName</p></div><span class="@PriBadge(_selected.Priority)">@_selected.Priority</span></div>
-                <div class="csrw-detail-body"><div class="csrw-detail-summary"><div><span>Ref</span><strong>@_selected.RefNumber</strong></div><div><span>SLA</span><strong class="@SlaTextClass(_selected.SlaStatus)">@_selected.SlaStatus</strong></div><div><span>Policy</span><strong>@(string.IsNullOrWhiteSpace(_selected.PolicyNumber) ? "?" : _selected.PolicyNumber)</strong></div><div><span>Channel</span><strong>@_selected.Channel</strong></div><div><span>Due</span><strong>@_selected.DueDate.ToString("d", CultureInfo.CurrentCulture)</strong></div><div><span>Age</span><strong>@_selected.AgeDays d</strong></div></div>@if (!string.IsNullOrWhiteSpace(_selected.Notes)) { <p class="csrw-detail-note">@_selected.Notes</p> }<div class="csrw-detail-actions"><button class="um-btn um-btn-ghost" @onclick="MarkTouchedAsync"><i class="bi bi-check2-circle"></i> Mark Reviewed</button><button class="um-btn um-btn-primary" @onclick="@(() => Nav.NavigateTo(_selected.DetailUrl))">Open Record <i class="bi bi-arrow-right"></i></button></div></div>
+                <div class="csrw-detail-body"><div class="csrw-detail-summary"><div><span>Ref</span><strong>@_selected.RefNumber</strong></div><div><span>SLA</span><strong class="@SlaTextClass(_selected.SlaStatus)">@_selected.SlaStatus</strong></div><div><span>Policy</span><strong>@(string.IsNullOrWhiteSpace(_selected.PolicyNumber) ? "?" : _selected.PolicyNumber)</strong></div><div><span>Channel</span><strong>@_selected.Channel</strong></div><div><span>Due</span><strong>@_selected.DueDate.ToString("d", CultureInfo.CurrentCulture)</strong></div><div><span>Age</span><strong>@_selected.AgeDays d</strong></div></div>@if (!string.IsNullOrWhiteSpace(_selected.Notes)) { <p class="csrw-detail-note">@_selected.Notes</p> }<div class="csrw-detail-actions"><button class="um-btn um-btn-primary" @onclick="@(() => Nav.NavigateTo(_selected.DetailUrl))">Open Record <i class="bi bi-arrow-right"></i></button></div></div>
             }
             else
             {
@@ -167,6 +184,9 @@
     private string _scope = "me";
     private string _branchId = string.Empty;
     private string _teamId = string.Empty;
+    private bool _canViewAllTeams;
+    private List<CsrWorkbenchFilterOptionDto> _branches = [];
+    private List<CsrWorkbenchFilterOptionDto> _teams = [];
     private string _activeQueue = "service-requests";
     private WbItem? _selected;
 
@@ -189,8 +209,9 @@
     private List<WbItem> _complaints = [];
     private List<WbItem> _followUps = [];
 
-    private readonly List<LabelValue> _priorityOptions = [new("Critical", "Critical"), new("Urgent", "Urgent"), new("High", "High"), new("Normal", "Normal"), new("Low", "Low")];
-    private readonly List<LabelValue> _slaOptions = [new("On Track", "On Track"), new("At Risk", "At Risk"), new("Breached", "Breached")];
+    private IEnumerable<LabelValue> _priorityOptions => FilterOptions(AllItems.Select(i => i.Priority));
+    private IEnumerable<LabelValue> _slaOptions => FilterOptions(AllItems.Select(i => i.SlaStatus));
+    private static IEnumerable<LabelValue> FilterOptions(IEnumerable<string> values) => values.Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(v => v).Select(v => new LabelValue(v, v));
     private List<QDef> Queues => [new("service-requests", "Service Requests", "bi bi-headset", _c.ServiceRequests, false), new("endorsements", "Endorsements", "bi bi-pen-fill", _c.Endorsements, false), new("certificates", "Certificates", "bi bi-patch-check-fill", _c.Certificates, false), new("billing-enquiries", "Billing Enquiries", "bi bi-receipt", _c.BillingEnquiries, false), new("complaints", "Complaints", "bi bi-exclamation-octagon-fill", _c.Complaints, _c.Complaints > 0), new("follow-ups", "Follow-ups", "bi bi-alarm-fill", _c.FollowUps, _c.OverdueFollowUps > 0)];
     private IReadOnlyList<KpiMetric> Metrics => [new("service-requests", "Service Requests", _c.ServiceRequests.ToString("N0"), $"{UrgentCount} urgent", "bi-headset", _c.ServiceRequests > 0 ? "csrw-tone-info" : "csrw-tone-muted"), new("endorsements", "Endorsements", _c.Endorsements.ToString("N0"), "Policy changes", "bi-pen-fill", "csrw-tone-purple"), new("certificates", "Certificates", _c.Certificates.ToString("N0"), "COI requests", "bi-patch-check-fill", "csrw-tone-success"), new("billing-enquiries", "Billing", _c.BillingEnquiries.ToString("N0"), BillingAmount.ToString("C0"), "bi-receipt", "csrw-tone-warning"), new("complaints", "Complaints", _c.Complaints.ToString("N0"), $"{EscalatedCount} escalated", "bi-exclamation-octagon-fill", _c.Complaints > 0 ? "csrw-tone-danger" : "csrw-tone-muted"), new("follow-ups", "Follow-ups", _c.FollowUps.ToString("N0"), $"{_c.OverdueFollowUps} overdue", "bi-alarm-fill", _c.OverdueFollowUps > 0 ? "csrw-tone-danger" : "csrw-tone-pink")];
 
@@ -205,10 +226,10 @@
     private string ToastIconClass => _toastKind == "danger" ? "bi-exclamation-triangle-fill" : _toastKind == "warning" ? "bi-exclamation-circle-fill" : "bi-check-circle-fill";
     private IEnumerable<WbItem> AllItems => _serviceRequests.Concat(_endorsements).Concat(_certificates).Concat(_billingEnquiries).Concat(_complaints).Concat(_followUps);
     private List<WbItem> ActiveItems => ActiveSource.Where(Matches).ToList();
-    private List<WbItem> ActiveSource => _activeQueue switch { "endorsements" => _endorsements, "certificates" => _certificates, "billing-enquiries" => _billingEnquiries, "complaints" => _complaints, "follow-ups" => _followUps, _ => _serviceRequests };
+    private IEnumerable<WbItem> ActiveSource => _activeQueue switch { "endorsements" => _endorsements, "certificates" => _certificates, "billing-enquiries" => _billingEnquiries, "complaints" => _complaints, "follow-ups" => _followUps, "sla" => AllItems, _ => _serviceRequests };
     private int ActiveQueueCount => _activeQueue == "analytics" ? AllItems.Count() : _activeQueue == "views" ? _savedViews.Count : ActiveItems.Count;
     private string ActiveQueueLabel => _activeQueue == "analytics" ? "records" : _activeQueue == "views" ? "views" : "items";
-    private string ActiveQueueTitle => _activeQueue switch { "endorsements" => "Endorsement queue", "certificates" => "Certificate queue", "billing-enquiries" => "Billing enquiry queue", "complaints" => "Complaint queue", "follow-ups" => "Follow-up queue", _ => "Service request queue" };
+    private string ActiveQueueTitle => _activeQueue switch { "endorsements" => "Endorsement queue", "certificates" => "Certificate queue", "billing-enquiries" => "Billing enquiry queue", "complaints" => "Complaint queue", "follow-ups" => "Follow-up queue", "sla" => "SLA across all queues", _ => "Service request queue" };
     private string ActiveQueueSubtitle => _activeQueue switch { "endorsements" => "Process policy changes, endorsement requests, and needed-by dates.", "certificates" => "Issue certificate requests, validate holders, and protect SLA commitments.", "billing-enquiries" => "Resolve invoice, payment, premium, and accounting-related client questions.", "complaints" => "Prioritize escalations, high severity complaints, and breached service expectations.", "follow-ups" => "Clear overdue callbacks, renewal touchpoints, and client service follow-ups.", _ => "Work incoming service requests by priority, SLA, channel, and account context." };
     private string ActiveQueueIcon => _activeQueue switch { "endorsements" => "bi-pen-fill", "certificates" => "bi-patch-check-fill", "billing-enquiries" => "bi-receipt", "complaints" => "bi-exclamation-octagon-fill", "follow-ups" => "bi-alarm-fill", _ => "bi-headset" };
     private int BreachedCount => AllItems.Count(x => x.SlaStatus == "Breached");
@@ -238,7 +259,10 @@
             _loadError = null;
             var teamScope = _scope.Equals("team", StringComparison.OrdinalIgnoreCase);
             var context = await CurrentUser.RequireAsync();
-            var data = await Api.GetCsrWorkbenchAsync(_tenantId, context.UserScopeId, teamScope || context.IsTenantAdministrator, _branchId, _teamId);
+            _canViewAllTeams = context.IsTenantAdministrator;
+            var data = await Api.GetCsrWorkbenchAsync(_tenantId, teamScope, _branchId, teamScope ? _teamId : null);
+            _branches = data?.Branches ?? [];
+            _teams = data?.Teams ?? [];
             _serviceRequests = data?.ServiceRequests.Select(x => MapItem(x, "Service Request")).ToList() ?? [];
             _endorsements = data?.Endorsements.Select(x => MapItem(x, "Endorsement")).ToList() ?? [];
             _certificates = data?.Certificates.Select(x => MapItem(x, "Certificate")).ToList() ?? [];
@@ -252,6 +276,7 @@
         catch (Exception ex)
         {
             _loadError = $"CSR workbench load failed: {ex.Message}";
+            _branches = []; _teams = []; _selected = null;
             _serviceRequests = []; _endorsements = []; _certificates = []; _billingEnquiries = []; _complaints = []; _followUps = [];
             _c = new();
             RebuildSla();
@@ -268,15 +293,20 @@
     {
         _aiLoading = true;
         await Task.Delay(0);
-        _aiSummary = $"Tenant Admin CSR queue has {AllItems.Count()} open items: {UrgentCount} critical/urgent, {BreachedCount} breached SLA, and {AtRiskCount} at risk. Prioritize complaints, overdue follow-ups, and certificate requests needed today.";
+        _aiSummary = $"The current CSR queue has {AllItems.Count()} open items: {UrgentCount} critical/urgent, {BreachedCount} breached SLA, and {AtRiskCount} at risk. Prioritize complaints, overdue follow-ups, and certificate requests needed today.";
         _aiGeneratedAt = DateTime.Now;
         _aiLoading = false;
         ShowToast("CSR service intelligence summary generated.");
     }
 
-    private Task ExportAsync() => Task.Run(() => ShowToast($"Export prepared for {AllItems.Count()} CSR workbench rows."));
+    private Task ExportAsync() => WorkbenchCsv.DownloadAsync(Js, "csr-workbench.csv", "Queue,Reference,Title,Account,Priority,SLA",
+        AllItems.Select(i => new[] { i.QueueLabel, i.RefNumber, i.Title, i.AccountName, i.Priority, i.SlaStatus }),
+        error => ShowToast(error, "danger"));
     private void SetActiveQueue(string id) { _activeQueue = id; _selected = id is "analytics" or "views" ? null : ActiveItems.FirstOrDefault(); }
-    private void ShowBreached() { _filterSla = "Breached"; SetActiveQueue(BreachedCount > _complaints.Count ? "service-requests" : "complaints"); }
+    private bool IsSlaActive(string status) => _activeQueue == "sla" && _filterSla == status;
+    private string SlaCardClass(string status) => $"csrw-insight-card csrw-kpi-card{(IsSlaActive(status) ? " csrw-kpi-card-active" : string.Empty)}";
+    private void ShowSla(string status) { ResetFilters(); _filterSla = status; SetActiveQueue("sla"); }
+    private void ShowBreached() => ShowSla("Breached");
     private void ShowComplaints() { _filterSla = string.Empty; SetActiveQueue("complaints"); }
     private void ShowCertificates() { _filterSla = string.Empty; SetActiveQueue("certificates"); }
     private void ShowFollowUps() { _filterSla = string.Empty; SetActiveQueue("follow-ups"); }
@@ -284,7 +314,6 @@
     private void OpenDetail(WbItem item) => _selected = item;
     private void ShowToast(string message, string kind = "success") { _toastMessage = message; _toastKind = kind; _toastVisible = true; }
     private void HideToast() => _toastVisible = false;
-    private Task MarkTouchedAsync() { if (_selected is not null) ShowToast($"{_selected.RefNumber} marked reviewed."); return Task.CompletedTask; }
 
     private Task SaveCurrentViewAsync()
     {

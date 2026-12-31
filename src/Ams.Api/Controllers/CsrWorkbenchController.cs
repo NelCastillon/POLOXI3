@@ -1,9 +1,11 @@
+using Ams.Api.Security;
 using Ams.Application.Abstractions.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Ams.Api.Controllers;
 
-[ApiController]
+[ApiController, Authorize]
 [Route("api/workbench/csr")]
 public sealed class CsrWorkbenchController : ControllerBase
 {
@@ -17,13 +19,16 @@ public sealed class CsrWorkbenchController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> Get(
         [FromQuery] Guid tenantId,
-        [FromQuery] Guid? userId,
         [FromQuery] bool teamScope = false,
-        [FromQuery] string? branchId = null,
-        [FromQuery] string? teamId = null,
+        [FromQuery] Guid? branchId = null,
+        [FromQuery] Guid? teamId = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _service.GetWorkbenchAsync(tenantId, userId, teamScope, branchId, teamId, cancellationToken);
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, tenantId)
+            || AuthenticatedRequestContext.GetUserId(User) is not Guid userId || userId == Guid.Empty) return Forbid();
+
+        var canViewAllTeams = User.IsInRole("TENANT_ADMIN") || User.IsInRole("SYSTEM_ADMIN");
+        var result = await _service.GetWorkbenchAsync(tenantId, userId, teamScope, canViewAllTeams, branchId, teamId, cancellationToken);
         return Ok(result);
     }
 }

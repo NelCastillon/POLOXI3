@@ -1,6 +1,5 @@
 @page "/commission-management"
 @page "/commissions"
-@page "/analytics/commissions"
 @using System.Globalization
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
@@ -72,7 +71,7 @@
         <div class="sr-grid-toolbar">
             <div>
                 <strong>Commission transactions</strong>
-                <span class="sr-filter-note">@_filtered.Count synchronized row(s)</span>
+                <span class="sr-filter-note">@_filtered.Count ledger row(s)</span>
             </div>
             <div class="tset-row-actions">
                 <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/commissions/plans")'><i class="bi bi-clipboard-check" aria-hidden="true"></i> Plans</button>
@@ -86,7 +85,7 @@
         }
         else if (!_filtered.Any())
         {
-            <div class="sr-empty-state"><i class="bi bi-inbox" aria-hidden="true"></i><strong>No commissions found</strong><span>Clear filters or synchronize expected receivables from persisted policies and commission records.</span><button type="button" class="um-btn um-btn-primary" @onclick="ResetFilters">Show all commissions</button></div>
+            <div class="sr-empty-state"><i class="bi bi-inbox" aria-hidden="true"></i><strong>No commissions found</strong><span>Clear filters to review all recorded ledger rows.</span><button type="button" class="um-btn um-btn-primary" @onclick="ResetFilters">Show all commissions</button></div>
         }
         else
         {
@@ -161,7 +160,7 @@
             </div>
             <div class="commcfg-policy-card">
                 <strong><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Synchronized source</strong>
-                <span>Policy Detail, Producer Ledger, Statements, Exceptions, Forecast, and Payouts use this same seeded ledger row context.</span>
+                <span>These links use the selected ledger row to open related commission views.</span>
             </div>
             <div class="commcfg-module-grid">
                 @foreach (var link in RelatedLinks(_selected))
@@ -216,7 +215,7 @@
     private IReadOnlyList<string> Producers => _items.Select(x => x.Producer).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToList();
     private IReadOnlyList<KpiModel> Kpis => new List<KpiModel>
     {
-        new("all", "Transactions", _items.Count.ToString("N0"), "All seeded rows", "bi-grid", "Show all commissions"),
+        new("all", "Transactions", _items.Count.ToString("N0"), "Legacy ledger rows", "bi-grid", "Show all commissions"),
         new("query", "Policy match", QueryMatches.Count.ToString("N0"), "From Policy Detail", "bi-link-45deg", "Show policy query matches"),
         new("payable", "Payable", _items.Count(x => x.Status is "Approved" or "Pending").ToString("N0"), "Ready for statement", "bi-cash-stack", "Show payable commissions"),
         new("paid", "Paid", _items.Count(x => x.Status == "Paid").ToString("N0"), "Settled payouts", "bi-check2-circle", "Show paid commissions"),
@@ -255,29 +254,17 @@
         {
             if (_tenantId != Guid.Empty)
             {
-                await Api.SynchronizeCommissionExpectedReceivablesAsync(new SynchronizeCommissionExpectedReceivablesRequest(_tenantId, null, null, _tenantAdminUserId));
+                var rows = await Api.SearchCommissionLedgerAsync(_tenantId);
+                _items = rows?.Select(CommissionLedgerRow.FromDto).ToList() ?? [];
             }
         }
         catch (Exception ex)
         {
-            _loadError = $"Commission data synchronization failed. {ex.Message}";
+            _loadError = $"Commission ledger load failed. {ex.Message}";
+            _items = [];
         }
         finally
         {
-            if (_tenantId != Guid.Empty)
-            {
-                try
-                {
-                    var rows = await Api.SearchCommissionLedgerAsync(_tenantId);
-                    _items = rows?.Select(CommissionLedgerRow.FromDto).ToList() ?? [];
-                }
-                catch (Exception ex)
-                {
-                    _loadError = $"Commission ledger load failed. {ex.Message}";
-                    _items = [];
-                }
-            }
-
             ApplyFilters();
             SelectQueryMatch();
             _loading = false;

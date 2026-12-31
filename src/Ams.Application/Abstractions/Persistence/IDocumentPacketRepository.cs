@@ -6,12 +6,10 @@ namespace Ams.Application.Abstractions.Persistence;
 public interface IDocumentPacketRepository
 {
     Task<IReadOnlyList<DocumentPacketDto>> GetByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default);
-    Task<DocumentPacketDto?> GetByIdAsync(Guid documentPacketId, CancellationToken cancellationToken = default);
+    Task<DocumentPacketDto?> GetByIdAsync(Guid tenantId, Guid documentPacketId, CancellationToken cancellationToken = default);
     Task<Guid> CreateAsync(CreateDocumentPacketRequest request, CancellationToken cancellationToken = default);
-    Task<Guid> AddDocumentAsync(AddDocumentPacketDocumentRequest request, CancellationToken cancellationToken = default);
-    Task RemoveDocumentAsync(Guid packetDocumentId, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default);
-    Task ReorderDocumentsAsync(ReorderDocumentPacketDocumentsRequest request, CancellationToken cancellationToken = default);
-    Task SendAsync(SendDocumentPacketRequest request, CancellationToken cancellationToken = default);
-    Task UpdateStatusAsync(UpdateDocumentPacketStatusRequest request, CancellationToken cancellationToken = default);
-    Task DeleteAsync(Guid documentPacketId, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default);
+    Task<Guid?> AddDocumentAsync(Guid tenantId, AddDocumentPacketDocumentRequest request, CancellationToken cancellationToken = default);
+    Task<bool> RemoveDocumentAsync(Guid tenantId, Guid packetDocumentId, Guid? modifiedByUserId, CancellationToken cancellationToken = default);
+    Task<bool> ReorderDocumentsAsync(Guid tenantId, ReorderDocumentPacketDocumentsRequest request, CancellationToken cancellationToken = default);
+    Task<bool> DeleteAsync(Guid tenantId, Guid documentPacketId, Guid? modifiedByUserId, CancellationToken cancellationToken = default);
 }

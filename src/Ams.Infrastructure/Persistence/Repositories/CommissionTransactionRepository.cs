@@ -22,7 +22,7 @@ public sealed class CommissionTransactionRepository : ICommissionTransactionRepo
     public async Task<PagedResult<CommissionTransactionDto>> SearchAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
     {
         await EnsureSchemaAndSeedAsync(tenantId, cancellationToken);
-        var sql = RepositorySql.BuildPagedSearchSql("Commission.CommissionTransaction", "TransactionId, TenantId, PayeeId, CommissionPlanId, SourceEntityName, SourceEntityId, TransactionDate, GrossAmount, CommissionRate, CommissionAmount, StatusCode, PayoutId, CreatedDateUtc", "SourceEntityName LIKE '%' + @SearchTerm + '%'", "TransactionDate DESC");
+        var sql = RepositorySql.BuildPagedSearchSql("Commission.CommissionTransaction", "TransactionId, TenantId, PayeeId, CommissionPlanId, SourceEntityName, SourceEntityId, TransactionDate, GrossAmount, CommissionRate, CommissionAmount, StatusCode, PayoutId, CreatedDateUtc", "SourceEntityName LIKE '%' + @SearchTerm + '%'", "TransactionDate DESC, TransactionId");
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, SearchTerm = searchTerm, Offset = (Math.Max(pageNumber, 1) - 1) * pageSize, PageSize = pageSize }, cancellationToken: cancellationToken));
         var items = (await multi.ReadAsync<CommissionTransactionDto>()).AsList();
@@ -149,6 +149,7 @@ VALUES
         var id = Guid.NewGuid();
         var amount = request.CommissionAmount > 0 ? request.CommissionAmount : Math.Round(request.GrossAmount * request.CommissionRate / 100m, 2);
         const string sql = @"
+IF @StatusCode=N'Paid' OR @PayoutId IS NOT NULL THROW 52728,'Use the payout workflow to link and pay commissions.',1;
 INSERT INTO Commission.CommissionTransaction (TransactionId, TenantId, PayeeId, CommissionPlanId, SourceEntityName, SourceEntityId, TransactionDate, GrossAmount, CommissionRate, CommissionAmount, StatusCode, PayoutId, CreatedDateUtc, IsDeleted)
 VALUES (@Id, @TenantId, @PayeeId, @CommissionPlanId, @SourceEntityName, @SourceEntityId, @TransactionDate, @GrossAmount, @CommissionRate, @CommissionAmount, @StatusCode, @PayoutId, SYSUTCDATETIME(), 0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -174,6 +175,7 @@ SET PayeeId = @PayeeId,
     StatusCode = @StatusCode,
     PayoutId = @PayoutId
 WHERE TransactionId = @Id AND TenantId = @TenantId AND IsDeleted = 0
+  AND PayoutId IS NULL AND @PayoutId IS NULL AND @StatusCode<>N'Paid'
   AND StatusCode NOT IN(N'Paid',N'Reversed')
   AND NOT EXISTS(SELECT 1 FROM Commission.CommissionPayoutStatementItem i WHERE i.TenantId=@TenantId AND i.TransactionId=@Id AND i.IsDeleted=0);
 IF @@ROWCOUNT<>1 THROW 51000,N'The transaction is missing, finalized, or assigned to a statement and cannot be edited.',1;";

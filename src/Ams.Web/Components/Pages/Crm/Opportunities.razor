@@ -23,7 +23,7 @@
 
 @if (_showCreate)
 {
-    <div class="op-modal-backdrop" role="presentation" @onclick="CloseCreate">
+    <div class="op-modal-backdrop" role="presentation">
         <div class="op-modal" role="dialog" aria-modal="true" aria-labelledby="opCreateTitle" @onclick:stopPropagation="true">
             <EditForm Model="_form" OnValidSubmit="CreateOpportunityAsync">
                 <DataAnnotationsValidator />
@@ -99,7 +99,7 @@
 
 @if (_showStage || _showAssign)
 {
-    <div class="op-modal-backdrop" role="presentation" @onclick="CloseBulkDialogs">
+    <div class="op-modal-backdrop" role="presentation">
         <div class="op-mini-modal" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
             <div class="op-modal-header">
                 <div class="op-modal-title"><span class="op-modal-icon"><i class="bi @(_showStage ? "bi-arrow-right-circle" : "bi-person-check")" aria-hidden="true"></i></span><span><h2>@(_showStage ? "Move Stage" : "Assign Owner")</h2><p>@_selectedIds.Count opportunity(s) selected.</p></span></div>
@@ -228,7 +228,7 @@
                         <div class="op-detail-summary"><div><span>Amount</span><strong>@FormatCurrency(_selected.Amount)</strong></div><div><span>Weighted</span><strong>@FormatCurrency(_selected.WeightedAmount)</strong></div><div><span>Owner</span><strong>@_selected.Owner</strong></div><div><span>Close</span><strong>@FormatDate(_selected.CloseDate)</strong></div></div>
                         <div class="op-note-card"><strong>Next best action</strong><p>@NextBestAction(_selected)</p></div>
                         <div class="op-rules-card"><header><strong>Pipeline signals</strong><span>@_selected.Forecast</span></header>@foreach (var signal in Signals(_selected)) { <p><em>@signal</em><span>active</span></p> }</div>
-                        <div class="op-detail-actions"><button type="button" class="um-btn um-btn-primary" @onclick="@(() => NavigateOpportunity(_selected.Id))"><i class="bi bi-arrow-right" aria-hidden="true"></i> Open</button><button type="button" class="um-btn um-btn-ghost" @onclick="@(() => MoveStageAsync(_selected, NextStage(_selected.Stage)))"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> Move</button><button type="button" class="um-btn um-btn-ghost" @onclick="OpenBulkAssign"><i class="bi bi-person-check" aria-hidden="true"></i> Assign</button></div>
+                        <div class="op-detail-actions"><button type="button" class="um-btn um-btn-primary" @onclick="@(() => NavigateOpportunity(_selected.Id))"><i class="bi bi-arrow-right" aria-hidden="true"></i> Open</button><button type="button" class="um-btn um-btn-ghost" @onclick="@(() => MoveStageAsync(_selected, NextStage(_selected.Stage)))"><i class="bi bi-arrow-right-circle" aria-hidden="true"></i> Move</button><button type="button" class="um-btn um-btn-ghost" @onclick="AssignHighlighted"><i class="bi bi-person-check" aria-hidden="true"></i> Assign</button></div>
                     }
                     else if (_selectedOwner is not null)
                     {
@@ -293,7 +293,8 @@
     private int ClosingCount => _rows.Count(r => r.IsOpen && r.DaysToClose <= 7);
     private decimal PipelineAmount => _rows.Where(r => r.IsOpen).Sum(r => r.Amount);
     private decimal WeightedAmount => _rows.Where(r => r.IsOpen).Sum(r => r.WeightedAmount);
-    private decimal WonThisMonth => _rows.Where(r => r.Stage == "Closed Won" && r.CloseDate.HasValue && r.CloseDate.Value.Month == DateTime.UtcNow.Month && r.CloseDate.Value.Year == DateTime.UtcNow.Year).Sum(r => r.Amount);
+    private static bool IsWonThisMonth(OpportunityRow row) => row.Stage == "Closed Won" && row.CloseDate is DateTime date && date.Month == DateTime.UtcNow.Month && date.Year == DateTime.UtcNow.Year;
+    private decimal WonThisMonth => _rows.Where(IsWonThisMonth).Sum(r => r.Amount);
     private double AverageWinRate => _rows.Count == 0 ? 0 : _rows.Average(r => r.WinPct);
     private string GuidanceText => ClosingCount > 0 ? $"{ClosingCount.ToString("N0", CultureInfo.CurrentCulture)} open opportunity(s) close within 7 days and need immediate action." : WeightedAmount > 0 ? $"Weighted pipeline is {FormatCurrency(WeightedAmount)} across {OpenCount.ToString("N0", CultureInfo.CurrentCulture)} open opportunity(s)." : "Create or sync opportunities to activate pipeline intelligence.";
     private IReadOnlyList<Metric> Metrics => [new("all", _rows.Count.ToString("N0", CultureInfo.CurrentCulture), "Total", "All opportunities", "bi-trophy", "op-kpi-blue"), new("open", OpenCount.ToString("N0", CultureInfo.CurrentCulture), "Open", "Active pipeline", "bi-funnel", "op-kpi-green"), new("pipeline", FormatCurrency(PipelineAmount), "Pipeline", "Open estimated amount", "bi-cash-coin", "op-kpi-cyan"), new("weighted", FormatCurrency(WeightedAmount), "Weighted", "Probability-adjusted pipeline", "bi-graph-up-arrow", "op-kpi-purple"), new("closing", ClosingCount.ToString("N0", CultureInfo.CurrentCulture), "Closing", "Due within 7 days", "bi-calendar-x", "op-kpi-amber"), new("won", FormatCurrency(WonThisMonth), "Won", "Won this month", "bi-check2-circle", "op-kpi-green")];
@@ -312,11 +313,11 @@
         try
         {
             if (_tenantId == Guid.Empty) await ResolveCurrentUserContextAsync();
-            var opportunities = await Api.SearchOpportunitiesAsync(_tenantId, pageSize: 500);
-            var accounts = await Api.SearchAccountsAsync(_tenantId, pageSize: 500);
-            var users = await Api.SearchUsersAsync(_tenantId, pageSize: 500);
-            var stages = await Api.SearchOpportunityStagesAsync(_tenantId, pageSize: 200);
-            var forecastCategories = await Api.SearchOpportunityForecastCategoriesAsync(_tenantId, pageSize: 200);
+            var opportunities = await Api.LoadOpportunityRegisterAsync(_tenantId);
+            var accounts = await Api.LoadAccountRegisterAsync(_tenantId);
+            var users = await Api.LoadCrmUsersAsync(_tenantId);
+            var stages = await Api.LoadCrmStagesAsync(_tenantId);
+            var forecastCategories = await Api.LoadCrmForecastCategoriesAsync(_tenantId);
             _accounts = accounts?.Items.ToList() ?? [];
             _users = users?.Items.ToList() ?? [];
             _stages = stages?.Items.OrderBy(s => s.SortOrder).ThenBy(s => s.StageName).ToList() ?? [];
@@ -353,7 +354,7 @@
         if (!string.IsNullOrWhiteSpace(_stageFilter)) query = query.Where(r => r.Stage == _stageFilter);
         if (!string.IsNullOrWhiteSpace(_ownerFilter)) query = _ownerFilter == "Unassigned" ? query.Where(r => r.Owner == "Unassigned") : query.Where(r => r.Owner == _ownerFilter);
         if (!string.IsNullOrWhiteSpace(_forecastFilter)) query = query.Where(r => r.Forecast == _forecastFilter);
-        query = _activeFilter switch { "open" => query.Where(r => r.IsOpen), "pipeline" => query.Where(r => r.IsOpen), "weighted" => query.Where(r => r.IsOpen && r.WinPct > 0), "closing" => query.Where(r => r.IsOpen && r.DaysToClose <= 7), "highprob" => query.Where(r => r.WinPct >= 70), "commit" => query.Where(r => r.Forecast == "Commit"), "won" => query.Where(r => r.Stage == "Closed Won"), _ => query };
+        query = _activeFilter switch { "open" => query.Where(r => r.IsOpen), "pipeline" => query.Where(r => r.IsOpen), "weighted" => query.Where(r => r.IsOpen && r.WinPct > 0), "closing" => query.Where(r => r.IsOpen && r.DaysToClose <= 7), "highprob" => query.Where(r => r.WinPct >= 70), "commit" => query.Where(r => r.Forecast == "Commit"), "won" => query.Where(IsWonThisMonth), _ => query };
         return query.OrderByDescending(r => r.PriorityScore).ThenBy(r => r.CloseDate);
     }
 
@@ -424,7 +425,12 @@
                 foreach (var row in _rows.Where(r => _selectedIds.Contains(r.Id))) await Api.UpdateOpportunityAsync(row.Id, new UpdateOpportunityRequest { OpportunityName = row.Name, EstimatedAmount = row.Amount, CloseDate = row.CloseDate, WinProbability = row.WinPct, ForecastCategoryCode = row.Forecast, StageName = row.Stage, OwnerUserId = ownerId, Description = row.Description, ModifiedByUserId = _tenantAdminUserId });
                 ShowToast($"{_selectedIds.Count} opportunity(s) assigned.", "success");
             }
-            CloseBulkDialogs();
+            else
+            {
+                ShowToast("Select an owner.", "danger");
+                return;
+            }
+            _showStage = _showAssign = false;
             _selectedIds.Clear();
             await LoadAsync();
         }
@@ -441,7 +447,20 @@
     private void ToggleSelection(Guid id) { if (!_selectedIds.Remove(id)) _selectedIds.Add(id); }
     private void ClearSelection() => _selectedIds.Clear();
     private void OpenBulkStage() { _bulkStage = StageOptions.FirstOrDefault() ?? OpportunityPageConstants.DefaultStageName; _showStage = true; _showAssign = false; }
-    private void OpenBulkAssign() { if (_selected is not null) _selectedIds.Add(_selected.Id); _bulkOwner = string.Empty; _showAssign = true; _showStage = false; }
+    private void AssignHighlighted()
+    {
+        if (_selected is null) return;
+        _selectedIds = [_selected.Id];
+        OpenBulkAssign();
+    }
+    private void OpenBulkAssign()
+    {
+        if (_selectedIds.Count == 0 && _selected is not null) _selectedIds.Add(_selected.Id);
+        if (_selectedIds.Count == 0) return;
+        _bulkOwner = string.Empty;
+        _showAssign = true;
+        _showStage = false;
+    }
     private void CloseBulkDialogs() { if (!_busy) { _showStage = false; _showAssign = false; } }
     private void ResetFilters() { _activeFilter = "all"; _search = string.Empty; _stageFilter = string.Empty; _ownerFilter = string.Empty; _forecastFilter = string.Empty; _selected = FilteredRows.FirstOrDefault(); _selectedOwner = null; }
     private void OnSearchChanged(BlazorChangeEventArgs e) { _search = e.Value?.ToString() ?? string.Empty; _selected = FilteredRows.FirstOrDefault(); }

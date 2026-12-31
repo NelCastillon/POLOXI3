@@ -1,3 +1,4 @@
+using Ams.Infrastructure.DependencyInjection;
 using Ams.Application.Abstractions.Persistence;
 using Dapper;
 using Microsoft.Data.SqlClient;
@@ -22,9 +23,27 @@ public sealed partial class DatabaseMigrator
         _logger = logger;
     }
 
+    internal static bool GoldenCompatible => AllMigrations[^1].Name == "0405_Carrier_Integrity";
+
     public async Task MigrateAsync(CancellationToken cancellationToken = default)
     {
         using var lockConnection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        GoldenRuntime.RejectProtected(lockConnection.Database);
+        if (await lockConnection.ExecuteScalarAsync<int>(new CommandDefinition("""
+            IF DB_NAME() LIKE 'AgencyBinder[_]Stage[_]%' THROW 53231,'Rehearsal databases cannot run normal hosts.',1;
+            IF DB_NAME() LIKE 'AgencyBinder[_]Prod[_]%' OR EXISTS(SELECT 1 FROM sys.extended_properties WHERE class=0 AND name='AgencyBinder.Release')
+            BEGIN
+                IF NOT EXISTS(SELECT 1 FROM sys.extended_properties WHERE class=0 AND name='AgencyBinder.Release' AND CONVERT(nvarchar(128),value) IN ('1.0.0','1.0.1'))
+                   OR NOT EXISTS(SELECT 1 FROM sys.extended_properties WHERE class=0 AND name='AgencyBinder.ConfigurationSHA256' AND LEN(CONVERT(varchar(128),value))=64)
+                    THROW 53230,'Managed database requires a compatible completed release.',1;
+                SELECT 1;
+            END
+            ELSE SELECT 0;
+            """, cancellationToken: cancellationToken)) == 1)
+        {
+            if (!GoldenCompatible) throw new InvalidOperationException("Review managed database compatibility before startup.");
+            return;
+        }
         var lockResult = await lockConnection.ExecuteScalarAsync<int>(new CommandDefinition(
             "DECLARE @Result INT; EXEC @Result = sys.sp_getapplock @Resource = N'Ams.DatabaseMigrator', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 120000; SELECT @Result;",
             commandTimeout: 130,
@@ -444,6 +463,23 @@ public sealed partial class DatabaseMigrator
         new("0388_Tenant_Administrator_Invitations", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0197_TenantAdministratorInvitations.sql")),
         new("0389_Tenant_Bind_Workflow_Configuration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0115_TenantBindWorkflowConfiguration.sql")),
         new("0390_User_Management_Workflows", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0198_UserManagementWorkflows.sql")),
+        new("0391_Campaign_Measurement", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0199_CampaignMeasurement.sql")),
+        new("0392_Portal_Administration", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0200_PortalAdministration.sql")),
+        new("0393_Task_Options", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0201_TaskOptions.sql")),
+        new("0394_Task_Write_Permission", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0202_TaskWritePermission.sql")),
+        new("0395_Acord_Form_Status_Options", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0395_AcordFormStatusOptions.sql")),
+        new("0396_Dashboard_Saved_Views", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0396_DashboardSavedViews.sql")),
+        new("0397_Search_Matching_Setting_Kinds", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0397_SearchMatchingSettingKinds.sql")),
+        new("0398_Claims_Workspace_Options", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0398_ClaimsWorkspaceOptions.sql")),
+        new("0399_Renewal_Offer_Options", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0399_RenewalOfferOptions.sql")),
+        new("0400_Policy_Cancellation_Options", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0400_PolicyCancellationOptions.sql")),
+        new("0401_Policy_Coverage_Field_Types", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0401_PolicyCoverageFieldTypes.sql")),
+        new("0402_Financial_Ledger", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0402_FinancialLedger.sql")),
+        // Early 0402 installations predate the reconciliation view and period-close trigger.
+        new("0403_Financial_Source_Controls", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0402_FinancialLedger.sql")
+            + "\nGO\n" + LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0403_FinancialSourceControls.sql")),
+        new("0404_Ledger_Integrity", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0404_LedgerIntegrity.sql")),
+        new("0405_Carrier_Integrity", LoadEmbeddedMigration("Ams.Infrastructure.Migrations.0405_CarrierIntegrity.sql")),
     ];
 
     // â”€â”€ 0001 â€” Add extended profile/security columns to IAM.[User] â”€â”€â”€â”€

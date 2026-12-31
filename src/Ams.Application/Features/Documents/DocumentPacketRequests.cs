@@ -13,11 +13,8 @@ public sealed record CreateDocumentPacketRequest(
 
 public sealed record AddDocumentPacketDocumentRequest(
     [property: Required] Guid DocumentPacketId,
-    Guid? DocumentId,
-    [property: Required, StringLength(260)] string DocumentName,
-    [property: Required, StringLength(100)] string DocumentType,
+    [property: Required] Guid? DocumentId,
     bool IsRequired,
-    [property: Required, StringLength(40)] string Status,
     Guid? CreatedByUserId);
 
 public sealed record ReorderDocumentPacketDocumentsRequest(

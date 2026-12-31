@@ -1,5 +1,6 @@
 @page "/platform/sessions"
 @page "/admin/security/sessions"
+@attribute [Authorize(Policy = "TenantAdmin")]
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
 
@@ -9,7 +10,8 @@
     <AppTextBox Placeholder="Search..." @bind-Value="_searchTerm" Width="320px"></AppTextBox>
     <button class="um-btn um-btn-ghost" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
 </div>
-@if (_items is null) { <div class="um-loading-overlay"><div class="um-spinner" aria-hidden="true"></div><span>Loading?</span></div> }
+@if (_loadError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div> }
+else if (_items is null) { <div class="um-loading-overlay"><div class="um-spinner" aria-hidden="true"></div><span>Loading…</span></div> }
 else {
 <AppGrid DataSource="_items" AllowPaging="true" AllowSorting="true" Height="520px">
     <GridPageSettings PageSize="10"></GridPageSettings>
@@ -26,30 +28,22 @@ else {
 </AppGrid>
 }
 @code {
-    Guid TenantId { get; set; }
-    Guid TenantAdminUserId { get; set; }
-    Guid DevTenantId { get; set; }
-    Guid DevUserId { get; set; }
-    private Guid _tenantId;
-    private Guid _tenantAdminUserId;
-    private Guid DefaultTenantId { get; set; }
     private string? _searchTerm;
+    private string? _loadError;
     private List<UserSessionDto>? _items;
     protected override async Task OnInitializedAsync() => await LoadAsync();
     private async Task LoadAsync()
     {
-        var result = await Api.SearchUserSessionsAsync(DefaultTenantId, searchTerm: _searchTerm);
-        _items = result?.Items.ToList() ?? [];
-    }
-
-    async Task ResolveCurrentUserContextAsync()
-    {
-        var context = await CurrentUser.RequireAsync();
-        TenantId = context.TenantId;
-        TenantAdminUserId = context.UserId;
-        _tenantId = context.TenantId;
-        _tenantAdminUserId = context.UserId;
-        DevTenantId = context.TenantId;
-        DevUserId = context.UserId;
+        _loadError = null;
+        try
+        {
+            var context = await CurrentUser.RequireAsync();
+            var result = await Api.SearchUserSessionsAsync(context.TenantId, searchTerm: _searchTerm);
+            _items = result?.Items.ToList() ?? [];
+        }
+        catch (Exception ex)
+        {
+            _loadError = $"Failed to load sessions: {ex.Message}";
+        }
     }
 }

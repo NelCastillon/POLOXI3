@@ -42,6 +42,14 @@
             </div>
         </section>
 
+        @if (_modelLoadError is not null)
+        {
+            <div class="alert alert-warning" role="status">
+                @_modelLoadError
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="LoadModelsAsync" disabled="@(_loading || _modelsLoading)">Retry model list</button>
+            </div>
+        }
+
         @if (_loading)
         {
             <section class="poloxi-loading" role="status" aria-live="polite">
@@ -1051,6 +1059,8 @@
     private string _clarificationAnswer = "";
     private string _selectedModelCode = "";
     private IReadOnlyCollection<WideModelOptionDto> _models = [];
+    private string? _modelLoadError;
+    private bool _modelsLoading;
     private bool _loading, _usePoloxiEngine = true;
     // V2.9 two-view UX: consumer Answer view by default; the full POLOXI Analysis stays one click away.
     private bool _showAnswerView = true, _showReasoning;
@@ -1216,7 +1226,20 @@
     protected override async Task OnInitializedAsync()
     {
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Intelligence", "/intelligence"), new("Intelligent Search Wide Using POLOXI Engine", "/intelligence/search/poloxi_wide"));
-        try { _models = await Api.GetIntelligenceWideModelsAsync(); } catch { _models = []; }
+        await LoadModelsAsync();
+    }
+
+    private async Task LoadModelsAsync()
+    {
+        _modelsLoading = true;
+        try
+        {
+            _models = await Api.GetIntelligenceWideModelsAsync();
+            if (!_models.Any(model => model.ModelCode == _selectedModelCode)) _selectedModelCode = string.Empty;
+            _modelLoadError = null;
+        }
+        catch (Exception ex) { _modelLoadError = $"Unable to load configured models. Auto routing remains available. {ex.Message}"; }
+        finally { _modelsLoading = false; }
     }
 
     private async Task SearchAsync()

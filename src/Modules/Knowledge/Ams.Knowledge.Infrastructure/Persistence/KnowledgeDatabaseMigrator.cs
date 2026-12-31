@@ -23,6 +23,11 @@ public sealed partial class KnowledgeDatabaseMigrator
     public async Task MigrateAsync(CancellationToken cancellationToken = default)
     {
         await using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        if (await connection.ExecuteScalarAsync<int>(new CommandDefinition("""
+            SELECT CASE WHEN DB_NAME() LIKE 'AmsPoloxi[_]Golden%' OR DB_NAME() LIKE 'AgencyBinder[_]Prod[_]%'
+                OR EXISTS(SELECT 1 FROM sys.extended_properties WHERE class=0 AND name='AgencyBinder.Release')
+                THEN 1 ELSE 0 END;
+            """, cancellationToken: cancellationToken)) == 1) return;
         var lockResult = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "DECLARE @Result INT; EXEC @Result = sys.sp_getapplock @Resource = N'Ams.Knowledge.DatabaseMigrator', @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 120000; SELECT @Result;",
             commandTimeout: 130,

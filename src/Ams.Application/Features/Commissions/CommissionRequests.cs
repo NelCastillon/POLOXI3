@@ -200,6 +200,7 @@ public sealed class UpdateCommissionTransactionRequest : CreateCommissionTransac
 public class CreateCommissionPayoutRequest
 {
     [Required] public Guid TenantId { get; set; }
+    [RequiredGuid(ErrorMessage = "Select an approved commission transaction.")] public Guid TransactionId { get; set; }
     [RequiredGuid(ErrorMessage = "Payee is required.")] public Guid PayeeId { get; set; }
     [Required] public DateOnly PayoutDate { get; set; } = DateOnly.FromDateTime(DateTime.UtcNow);
     [Range(0.01, 100000000)] public decimal TotalAmount { get; set; }

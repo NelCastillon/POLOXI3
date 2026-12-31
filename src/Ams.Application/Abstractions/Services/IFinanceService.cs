@@ -36,6 +36,7 @@ public interface IFinanceService
     // ── Accounting Periods ───────────────────────────────────────
     Task<AccountingPeriodDto?> GetAccountingPeriodByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<PagedResult<AccountingPeriodDto>> SearchAccountingPeriodsAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
+    Task<Guid> OpenNextMonthAsync(Guid tenantId, Guid actorId, DateOnly expectedStart, CancellationToken cancellationToken);
     Task<Guid> CreateAccountingPeriodAsync(CreateAccountingPeriodRequest request, CancellationToken cancellationToken = default);
     Task UpdateAccountingPeriodAsync(Guid id, UpdateAccountingPeriodRequest request, CancellationToken cancellationToken = default);
 

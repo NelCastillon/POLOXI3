@@ -12,7 +12,7 @@ public interface IDocumentService
     Task<PagedResult<DocumentDto>> SearchAsync(Guid tenantId, string? categoryCode, string? entityName, Guid? entityId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DocumentDto>> GetByEntityAsync(Guid tenantId, string entityName, Guid entityId, CancellationToken cancellationToken = default);
     Task<Guid> CreateAsync(CreateDocumentRequest request, CancellationToken cancellationToken = default);
-    Task UpdateMetadataAsync(UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default);
+    Task<bool> UpdateMetadataAsync(Guid tenantId, UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default);
     Task RenameAsync(RenameDocumentRequest request, CancellationToken cancellationToken = default);
     Task ArchiveAsync(Guid documentId, Guid? modifiedByUserId, CancellationToken cancellationToken = default);
     Task DeleteAsync(DeleteDocumentRequest request, CancellationToken cancellationToken = default);
@@ -25,7 +25,7 @@ public interface IDocumentService
     // ── Secure sharing ───────────────────────────────────────
     Task<IReadOnlyList<DocumentShareLinkDto>> GetShareLinksAsync(Guid documentId, CancellationToken cancellationToken = default);
     Task<Guid> CreateShareLinkAsync(CreateDocumentShareLinkRequest request, CancellationToken cancellationToken = default);
-    Task RevokeShareLinkAsync(Guid shareLinkId, CancellationToken cancellationToken = default);
+    Task<bool> RevokeShareLinkAsync(Guid tenantId, Guid shareLinkId, CancellationToken cancellationToken = default);
 
     // ── Audit / access log ───────────────────────────────────
     Task<IReadOnlyList<DocumentAccessLogDto>> GetAccessLogAsync(Guid documentId, int top = 50, CancellationToken cancellationToken = default);

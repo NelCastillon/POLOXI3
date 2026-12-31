@@ -100,10 +100,15 @@ ORDER BY r.RoleName;";
     {
         var id = Guid.NewGuid();
         const string sql = @"INSERT INTO IAM.RolePermission (RolePermissionId, TenantId, RoleId, PermissionId, GrantedByUserId, GrantedDateUtc, CreatedDateUtc, IsDeleted)
-VALUES (@RolePermissionId, @TenantId, @RoleId, @PermissionId, @GrantedByUserId, GETUTCDATE(), GETUTCDATE(), 0);";
+SELECT @RolePermissionId, @TenantId, @RoleId, @PermissionId, @GrantedByUserId, SYSUTCDATETIME(), SYSUTCDATETIME(), 0
+FROM IAM.Role r
+JOIN IAM.Permission p ON p.PermissionId = @PermissionId AND (p.TenantId = r.TenantId OR p.TenantId IS NULL)
+WHERE r.RoleId = @RoleId AND r.TenantId = @TenantId AND r.IsActive = 1 AND r.IsDeleted = 0 AND r.IsSystemRole = 0
+  AND UPPER(LTRIM(RTRIM(r.RoleCode))) NOT IN (N'SYSTEM_ADMIN', N'TENANT_ADMIN')
+  AND p.IsActive = 1 AND p.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { RolePermissionId = id, request.TenantId, request.RoleId, request.PermissionId, request.GrantedByUserId }, cancellationToken: cancellationToken));
-        return id;
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { RolePermissionId = id, request.TenantId, request.RoleId, request.PermissionId, request.GrantedByUserId }, cancellationToken: cancellationToken));
+        return affected == 1 ? id : Guid.Empty;
     }
 
     public async Task RevokeFromRoleAsync(RevokeRolePermissionRequest request, CancellationToken cancellationToken = default)

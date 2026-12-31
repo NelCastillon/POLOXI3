@@ -92,7 +92,10 @@ public sealed class PolicyDetailIntegrityTests
         Assert.Equal(120m, policy.GetType().GetProperty("BalanceDue")!.GetValue(policy));
         Assert.Equal(25m, policy.GetType().GetProperty("AgencyFee")!.GetValue(policy));
         Assert.Equal(30m, policy.GetType().GetProperty("TaxesFees")!.GetValue(policy));
-        Assert.Equal("DirectBill", policy.GetType().GetProperty("BillingPlan")!.GetValue(policy));
+        Assert.Equal("Not recorded", policy.GetType().GetProperty("BillingPlan")!.GetValue(policy));
+        Property(policy, "BillingPlan", "Monthly");
+        Call(page, "LoadAccountingRows");
+        Assert.Equal("Monthly", policy.GetType().GetProperty("BillingPlan")!.GetValue(policy));
     }
 
     [Theory]

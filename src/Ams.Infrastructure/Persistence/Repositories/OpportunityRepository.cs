@@ -20,10 +20,10 @@ SELECT o.OpportunityId, o.TenantId, o.OpportunityNumber, o.AccountId,
        COALESCE(NULLIF(LTRIM(RTRIM(u.FullName)), N''), NULLIF(LTRIM(RTRIM(CONCAT(u.FirstName, N' ', u.LastName))), N''), u.UserName, u.Email) AS OwnerName,
        l.LeadNumber AS SourceLead
 FROM CRM.Opportunity o
-LEFT JOIN Client.Account a ON a.AccountId = o.AccountId
-LEFT JOIN CRM.OpportunityStage s ON s.OpportunityStageId = o.OpportunityStageId
-LEFT JOIN IAM.[User] u ON u.UserId = o.OwnerUserId
-LEFT JOIN CRM.Lead l ON l.LeadId = o.LeadId";
+LEFT JOIN Client.Account a ON a.AccountId = o.AccountId AND a.TenantId=o.TenantId AND a.IsDeleted=0
+LEFT JOIN CRM.OpportunityStage s ON s.OpportunityStageId = o.OpportunityStageId AND s.TenantId=o.TenantId
+LEFT JOIN IAM.[User] u ON u.UserId = o.OwnerUserId AND u.TenantId=o.TenantId AND u.IsDeleted=0
+LEFT JOIN CRM.Lead l ON l.LeadId = o.LeadId AND l.TenantId=o.TenantId AND l.IsDeleted=0";
 
     public OpportunityRepository(ISqlConnectionFactory connectionFactory)
     {
@@ -33,6 +33,12 @@ LEFT JOIN CRM.Lead l ON l.LeadId = o.LeadId";
     public async Task<Guid> CreateAsync(CreateOpportunityRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRAN;
+IF NOT EXISTS (SELECT 1 FROM Client.Account WITH(HOLDLOCK) WHERE TenantId=@TenantId AND AccountId=@AccountId AND IsDeleted=0)
+    THROW 51000, 'The opportunity account is not accessible in this tenant.', 1;
+IF @LeadId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM CRM.Lead WITH(HOLDLOCK) WHERE TenantId=@TenantId AND LeadId=@LeadId AND IsDeleted=0 AND (AccountId IS NULL OR AccountId=@AccountId))
+    THROW 51000, 'The lead is unavailable or linked to another account.', 1;
 DECLARE @OpportunityStageId UNIQUEIDENTIFIER =
 (
     SELECT TOP 1 OpportunityStageId
@@ -103,7 +109,8 @@ BEGIN
         SET PrimaryOpportunityLineId = @OpportunityLineId
         WHERE OpportunityId = @OpportunityId;
     END;
-END;";
+END;
+COMMIT;";
 
         var id = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -289,10 +296,10 @@ ORDER BY EventDateUtc DESC, CreatedDateUtc DESC;";
             COALESCE(NULLIF(LTRIM(RTRIM(u.FullName)), N''), NULLIF(LTRIM(RTRIM(CONCAT(u.FirstName, N' ', u.LastName))), N''), u.UserName, u.Email) AS OwnerName,
             l.LeadNumber AS SourceLead
     FROM CRM.Opportunity o
-    LEFT JOIN Client.Account a ON a.AccountId = o.AccountId
-    LEFT JOIN CRM.OpportunityStage s ON s.OpportunityStageId = o.OpportunityStageId
-    LEFT JOIN IAM.[User] u ON u.UserId = o.OwnerUserId
-    LEFT JOIN CRM.Lead l ON l.LeadId = o.LeadId
+    LEFT JOIN Client.Account a ON a.AccountId = o.AccountId AND a.TenantId=o.TenantId AND a.IsDeleted=0
+    LEFT JOIN CRM.OpportunityStage s ON s.OpportunityStageId = o.OpportunityStageId AND s.TenantId=o.TenantId
+    LEFT JOIN IAM.[User] u ON u.UserId = o.OwnerUserId AND u.TenantId=o.TenantId AND u.IsDeleted=0
+    LEFT JOIN CRM.Lead l ON l.LeadId = o.LeadId AND l.TenantId=o.TenantId AND l.IsDeleted=0
     WHERE o.TenantId = @TenantId AND o.IsDeleted = 0
       AND (
            @SearchTerm IS NULL OR @SearchTerm = ''
@@ -301,13 +308,15 @@ ORDER BY EventDateUtc DESC, CreatedDateUtc DESC;";
            OR a.AccountName LIKE '%' + @SearchTerm + '%'
       )
 )
-SELECT * FROM Paged ORDER BY CreatedDateUtc DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT * FROM Paged ORDER BY CreatedDateUtc DESC, OpportunityId DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 SELECT COUNT(*) FROM CRM.Opportunity o
+LEFT JOIN Client.Account a ON a.AccountId=o.AccountId AND a.TenantId=o.TenantId AND a.IsDeleted=0
 WHERE o.TenantId = @TenantId AND o.IsDeleted = 0
   AND (
        @SearchTerm IS NULL OR @SearchTerm = ''
        OR o.OpportunityName LIKE '%' + @SearchTerm + '%'
        OR o.OpportunityNumber LIKE '%' + @SearchTerm + '%'
+       OR a.AccountName LIKE '%' + @SearchTerm + '%'
   );";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -1269,6 +1278,12 @@ IF @SubmissionId IS NOT NULL AND NOT EXISTS
       AND IsDeleted = 0
 )
     THROW 51003, 'Submission does not belong to this opportunity.', 1;
+
+IF @SubmissionId IS NOT NULL AND EXISTS (
+    SELECT 1 FROM Submissions.Submission WITH(UPDLOCK,HOLDLOCK)
+    WHERE SubmissionId=@SubmissionId AND (TenantId<>@TenantId OR OpportunityId IS NULL OR OpportunityId<>@OpportunityId
+          OR AccountId IS NULL OR AccountId<>@AccountId OR IsDeleted=1))
+    THROW 51003, 'Submission and opportunity relationships conflict. Review the account links first.', 1;
 
 SET @ExpirationDate = DATEADD(year, 1, @EffectiveDate);
 

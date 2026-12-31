@@ -1,38 +1,40 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace Ams.Application.Features.DocumentConfig;
 
 public sealed record CreateDocumentConfigItemRequest(
     Guid TenantId,
-    string Kind,
-    string Code,
-    string Name,
-    string? Category,
-    string? Description,
-    string? ConfigurationJson,
+    [Required, StringLength(80)] string Kind,
+    [Required, StringLength(120)] string Code,
+    [Required, StringLength(200)] string Name,
+    [StringLength(200)] string? Category,
+    [StringLength(500)] string? Description,
+    [StringLength(4000)] string? ConfigurationJson,
     int SortOrder);
 
 public sealed record UpdateDocumentConfigItemRequest(
-    string Code,
-    string Name,
-    string? Category,
-    string? Description,
-    string? ConfigurationJson,
+    [Required, StringLength(120)] string Code,
+    [Required, StringLength(200)] string Name,
+    [StringLength(200)] string? Category,
+    [StringLength(500)] string? Description,
+    [StringLength(4000)] string? ConfigurationJson,
     bool IsActive,
     int SortOrder);
 
 public sealed record CreateDocumentGroupRequest(
     Guid TenantId,
-    string Code,
-    string Name,
-    string? Category,
-    string? Description,
-    string? ConfigurationJson,
+    [Required, StringLength(120)] string Code,
+    [Required, StringLength(200)] string Name,
+    [StringLength(200)] string? Category,
+    [StringLength(500)] string? Description,
+    [StringLength(4000)] string? ConfigurationJson,
     int SortOrder);
 
 public sealed record UpdateDocumentGroupRequest(
-    string Code,
-    string Name,
-    string? Category,
-    string? Description,
-    string? ConfigurationJson,
+    [Required, StringLength(120)] string Code,
+    [Required, StringLength(200)] string Name,
+    [StringLength(200)] string? Category,
+    [StringLength(500)] string? Description,
+    [StringLength(4000)] string? ConfigurationJson,
     bool IsActive,
     int SortOrder);

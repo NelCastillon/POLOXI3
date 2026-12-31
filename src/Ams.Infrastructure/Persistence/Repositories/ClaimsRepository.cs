@@ -32,7 +32,7 @@ public sealed class ClaimsRepository : IClaimsRepository
       AND (@CatCode IS NULL OR @CatCode = '' OR CatCode = @CatCode)
       AND (@SearchTerm IS NULL OR @SearchTerm = '' OR ClaimNumber LIKE '%' + @SearchTerm + '%' OR PolicyNumber LIKE '%' + @SearchTerm + '%' OR AccountName LIKE '%' + @SearchTerm + '%' OR PrimaryClaimant LIKE '%' + @SearchTerm + '%')
 )
-SELECT * FROM Cte ORDER BY DateReported DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT * FROM Cte ORDER BY DateReported DESC, ClaimId DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 SELECT COUNT(1) FROM Claims.Claim
 WHERE TenantId = @TenantId AND IsDeleted = 0
   AND (@Status IS NULL OR @Status = '' OR Status = @Status)
@@ -135,9 +135,20 @@ INSERT Claims.ClaimAuditEvent(ClaimAuditEventId,TenantId,ClaimId,EntityTypeCode,
 
     public async Task UpdateStatusAsync(Guid claimId, UpdateClaimStatusRequest request, CancellationToken cancellationToken = default)
     {
-        const string sql = @"SET XACT_ABORT ON; BEGIN TRAN; DECLARE @Old nvarchar(50); SELECT @Old=Status FROM Claims.Claim WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND ClaimId=@ClaimId AND IsDeleted=0; IF @Old IS NULL THROW 51000,N'Claim not found.',1; IF NOT EXISTS(SELECT 1 FROM Claims.ClaimOption WHERE TenantId=@TenantId AND OptionGroupCode=N'ClaimStatus' AND (OptionCode=@Status OR DisplayName=@Status) AND IsActive=1 AND IsDeleted=0) THROW 51000,N'Claim status is not configured.',1; UPDATE Claims.Claim SET Status = @Status, ClosedDate = CASE WHEN @Status = 'Closed' THEN CAST(SYSUTCDATETIME() AS date) WHEN @Status = 'Reopened' THEN NULL ELSE ClosedDate END, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId WHERE TenantId=@TenantId AND ClaimId = @ClaimId AND IsDeleted = 0; INSERT Claims.ClaimStatusHistory(ClaimStatusHistoryId,TenantId,ClaimId,OldStatusCode,NewStatusCode,ReasonCode,ChangedDateUtc,ChangedByUserId,IsDeleted) VALUES(NEWID(),@TenantId,@ClaimId,@Old,@Status,N'UserUpdate',SYSUTCDATETIME(),@ModifiedByUserId,0); INSERT Claims.ClaimAuditEvent(ClaimAuditEventId,TenantId,ClaimId,EntityTypeCode,EntityId,EventTypeCode,EventDescription,OldValueJson,NewValueJson,ActorUserId,CreatedDateUtc) VALUES(NEWID(),@TenantId,@ClaimId,N'Claim',@ClaimId,N'StatusChanged',N'Claim status changed.',JSON_OBJECT(N'Status':@Old),JSON_OBJECT(N'Status':@Status),@ModifiedByUserId,SYSUTCDATETIME()); COMMIT;";
+        const string sql = @"
+SET XACT_ABORT ON; BEGIN TRAN;
+DECLARE @Old nvarchar(50);
+SELECT @Old=Status FROM Claims.Claim WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND ClaimId=@ClaimId AND IsDeleted=0;
+IF @Old IS NULL THROW 51000,N'Claim not found.',1;
+IF NOT EXISTS(SELECT 1 FROM Claims.ClaimOption WHERE TenantId=@TenantId AND OptionGroupCode=N'ClaimStatus' AND (OptionCode=@Status OR DisplayName=@Status) AND IsActive=1 AND IsDeleted=0) THROW 51000,N'Claim status is not configured.',1;
+UPDATE Claims.Claim SET Status=@Status, ClosedDate=CASE WHEN @Status=N'Closed' THEN COALESCE(ClosedDate,CAST(SYSUTCDATETIME() AS date)) ELSE NULL END, ModifiedDateUtc=SYSUTCDATETIME(), ModifiedByUserId=@ModifiedByUserId WHERE TenantId=@TenantId AND ClaimId=@ClaimId AND IsDeleted=0;
+INSERT Claims.ClaimStatusHistory(ClaimStatusHistoryId,TenantId,ClaimId,OldStatusCode,NewStatusCode,ReasonCode,Notes,ChangedDateUtc,ChangedByUserId,IsDeleted)
+VALUES(NEWID(),@TenantId,@ClaimId,@Old,@Status,N'UserUpdate',@Note,SYSUTCDATETIME(),@ModifiedByUserId,0);
+INSERT Claims.ClaimAuditEvent(ClaimAuditEventId,TenantId,ClaimId,EntityTypeCode,EntityId,EventTypeCode,EventDescription,OldValueJson,NewValueJson,ActorUserId,CreatedDateUtc)
+VALUES(NEWID(),@TenantId,@ClaimId,N'Claim',@ClaimId,N'StatusChanged',N'Claim status changed.',JSON_OBJECT(N'Status':@Old),JSON_OBJECT(N'Status':@Status),@ModifiedByUserId,SYSUTCDATETIME());
+COMMIT;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { ClaimId = claimId, request.TenantId, request.Status, request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { ClaimId = claimId, request.TenantId, request.Status, request.Note, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     public async Task UpdateFollowUpAsync(Guid claimId, UpdateClaimFollowUpRequest request, CancellationToken cancellationToken = default)
@@ -177,10 +188,11 @@ INSERT Claims.ClaimAuditEvent(ClaimAuditEventId,TenantId,ClaimId,EntityTypeCode,
     {
         const string sql = @"
 DECLARE @EventId uniqueidentifier = COALESCE(@CatEventId, (SELECT TOP 1 CatEventId FROM Claims.CatEvent WHERE TenantId = @TenantId AND IsDeleted = 0 ORDER BY StartDate DESC));
+IF NOT EXISTS (SELECT 1 FROM Claims.CatEvent WHERE CatEventId = @EventId AND TenantId = @TenantId AND IsDeleted = 0) SET @EventId = NULL;
 SELECT CatEventId, TenantId, Name, CatCode, EventType, Severity, AffectedStates, StartDate, EndDate, Description FROM Claims.CatEvent WHERE TenantId = @TenantId AND IsDeleted = 0 ORDER BY StartDate DESC;
 SELECT AffectedInsuredId, CatEventId, AccountId, AccountName, PolicyNumber, Lob, County, ZipCode, TivAtRisk, GeoTagged, FnolFiled, BlastSent, ContactStatus, Handler FROM Claims.CatAffectedInsured WHERE CatEventId = @EventId AND IsDeleted = 0 ORDER BY AccountName;
 SELECT ClaimId, TenantId, PolicyId, AccountId, ClaimNumber, PolicyNumber, AccountName, Lob, Carrier, Status, LossType, PrimaryClaimant, DateOfLoss, DateReported, ClosedDate, CASE WHEN Status = 'Closed' THEN 0 ELSE DATEDIFF(day, DateOfLoss, CAST(SYSUTCDATETIME() AS date)) END AS DaysOpen, TotalIncurred, TotalReserves, TotalPaid, AssignedHandler, IsLitigation, HasSubrogation, IsCatastrophe, IsDisputed, FollowUpReason, Priority, FollowUpDueDate, IsSnoozed, CatCode, LossLocation, StateOfLoss, LossDescription, CauseOfLoss, CarrierClaimNumber, ReportedBy, CreatedDateUtc, CreatedByUserId, ModifiedDateUtc, ModifiedByUserId, IsDeleted FROM Claims.Claim WHERE TenantId = @TenantId AND IsDeleted = 0 AND CatCode = (SELECT CatCode FROM Claims.CatEvent WHERE CatEventId = @EventId);
-SELECT ClaimActivityId, ClaimId, ActivityType, Title, Category, Party, Notes, Amount, PriorAmount, ActivityDate, CreatedBy, IsPinned FROM Claims.ClaimActivity WHERE ActivityType = 'Campaign' AND ClaimId = @EventId AND IsDeleted = 0 ORDER BY ActivityDate DESC;";
+SELECT ClaimActivityId, ClaimId, ActivityType, Title, Category, Party, Notes, Amount, PriorAmount, ActivityDate, CreatedBy, IsPinned FROM Claims.ClaimActivity WHERE TenantId = @TenantId AND ActivityType = 'Campaign' AND ClaimId = @EventId AND IsDeleted = 0 ORDER BY ActivityDate DESC;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, CatEventId = catEventId }, cancellationToken: cancellationToken));
         return new CatastrophePageDto
@@ -192,42 +204,51 @@ SELECT ClaimActivityId, ClaimId, ActivityType, Title, Category, Party, Notes, Am
         };
     }
 
-    public async Task MarkAffectedInsuredContactedAsync(Guid affectedInsuredId, CancellationToken cancellationToken = default)
-    {
-        const string sql = "UPDATE Claims.CatAffectedInsured SET ContactStatus = 'Contacted', ModifiedDateUtc = SYSUTCDATETIME() WHERE AffectedInsuredId = @AffectedInsuredId AND IsDeleted = 0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { AffectedInsuredId = affectedInsuredId }, cancellationToken: cancellationToken));
-    }
-
-    public async Task<int> ApplyGeoTagAsync(Guid catEventId, string? states, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default)
-    {
-        const string sql = @"UPDATE Claims.CatAffectedInsured SET GeoTagged = 1, ModifiedDateUtc = SYSUTCDATETIME() WHERE CatEventId = @CatEventId AND IsDeleted = 0 AND (@Lob IS NULL OR @Lob = '' OR @Lob = 'All' OR Lob = @Lob) AND (@MinTiv IS NULL OR TivAtRisk >= @MinTiv); SELECT @@ROWCOUNT;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { CatEventId = catEventId, Lob = lob, MinTiv = minTiv }, cancellationToken: cancellationToken));
-    }
-
-    public async Task<int> SendCatBlastAsync(CatBlastRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> MarkAffectedInsuredContactedAsync(Guid tenantId, Guid affectedInsuredId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-DECLARE @TargetCount int = (SELECT COUNT(1) FROM Claims.CatAffectedInsured WHERE CatEventId = @CatEventId AND GeoTagged = 1 AND IsDeleted = 0);
-INSERT INTO Claims.ClaimActivity (ClaimActivityId, TenantId, ClaimId, ActivityType, ActivityDescription, Title, Category, Party, Notes, Amount, PriorAmount, ActivityDate, CreatedBy, CreatedDateUtc, IsPinned, IsDeleted)
-VALUES (NEWID(), @TenantId, @CatEventId, N'Campaign', @Body, @Subject, @Channel, @Template, @Body, @TargetCount, NULL, @SentAt, @SentBy, SYSUTCDATETIME(), 0, 0);
-UPDATE Claims.CatAffectedInsured SET BlastSent = 1, ModifiedDateUtc = SYSUTCDATETIME() WHERE CatEventId = @CatEventId AND GeoTagged = 1 AND IsDeleted = 0;
-SELECT @TargetCount;";
+UPDATE a SET ContactStatus = N'Contacted', ModifiedDateUtc = SYSUTCDATETIME()
+FROM Claims.CatAffectedInsured a JOIN Claims.CatEvent e ON e.CatEventId = a.CatEventId
+WHERE a.AffectedInsuredId = @AffectedInsuredId AND a.IsDeleted = 0 AND e.TenantId = @TenantId AND e.IsDeleted = 0;
+SELECT @@ROWCOUNT;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { request.TenantId, request.CatEventId, request.Channel, request.Template, request.Subject, request.Body, request.SentAt, request.SentBy }, cancellationToken: cancellationToken));
+        return await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { TenantId = tenantId, AffectedInsuredId = affectedInsuredId }, cancellationToken: cancellationToken)) == 1;
     }
+
+    public async Task<int?> ApplyGeoTagAsync(Guid tenantId, Guid catEventId, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default)
+    {
+        const string sql = @"
+IF NOT EXISTS (SELECT 1 FROM Claims.CatEvent WHERE CatEventId = @CatEventId AND TenantId = @TenantId AND IsDeleted = 0)
+BEGIN SELECT CAST(NULL AS int); RETURN; END;
+UPDATE a SET GeoTagged = 1, ModifiedDateUtc = SYSUTCDATETIME()
+FROM Claims.CatAffectedInsured a JOIN Claims.CatEvent e ON e.CatEventId = a.CatEventId
+WHERE a.CatEventId = @CatEventId AND a.IsDeleted = 0 AND a.GeoTagged = 0 AND e.TenantId = @TenantId AND e.IsDeleted = 0
+  AND (NULLIF(TRIM(@Lob), N'') IS NULL OR a.Lob = @Lob)
+  AND (@MinTiv IS NULL OR a.TivAtRisk >= @MinTiv)
+  AND (NULLIF(TRIM(@Counties), N'') IS NULL OR EXISTS (SELECT 1 FROM STRING_SPLIT(@Counties, ',') WHERE TRIM(value) <> N'' AND TRIM(value) = a.County))
+  AND (NULLIF(TRIM(@Zips), N'') IS NULL OR EXISTS (SELECT 1 FROM STRING_SPLIT(@Zips, ',') WHERE TRIM(value) <> N'' AND TRIM(value) = a.ZipCode));
+SELECT @@ROWCOUNT;";
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        return await cn.ExecuteScalarAsync<int?>(new CommandDefinition(sql, new { TenantId = tenantId, CatEventId = catEventId, Counties = counties, Zips = zips, Lob = lob, MinTiv = minTiv }, cancellationToken: cancellationToken));
+    }
+
+    public Task<int> SendCatBlastAsync(CatBlastRequest request, CancellationToken cancellationToken = default)
+        => Task.FromException<int>(new NotSupportedException("Catastrophe campaign delivery is not configured."));
 
     public async Task<Guid> CreateFastCatFnolAsync(FastCatFnolRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 SET XACT_ABORT ON; BEGIN TRAN;
 DECLARE @CatCode nvarchar(80) = (SELECT TOP 1 CatCode FROM Claims.CatEvent WHERE CatEventId = @CatEventId AND TenantId = @TenantId AND IsDeleted = 0);
-DECLARE @PolicyId uniqueidentifier,@AccountId uniqueidentifier,@CarrierId uniqueidentifier,@Carrier nvarchar(120),@Lob nvarchar(80),@ResolvedInsured nvarchar(160);
-SELECT @PolicyId=bp.PolicyId,@AccountId=bp.AccountId,@CarrierId=bp.CarrierId,@Carrier=cr.CarrierName,@Lob=bp.LineOfBusiness,@ResolvedInsured=a.AccountName FROM Submissions.BoundPolicy bp JOIN Client.Account a ON a.TenantId=bp.TenantId AND a.AccountId=bp.AccountId AND a.IsDeleted=0 LEFT JOIN Agency.Carrier cr ON cr.TenantId=bp.TenantId AND cr.CarrierId=bp.CarrierId AND cr.IsDeleted=0 WHERE bp.TenantId=@TenantId AND bp.PolicyNumber=@PolicyNumber AND bp.IsDeleted=0;
 IF @CatCode IS NULL THROW 51000,N'Catastrophe event not found.',1;
-IF @PolicyId IS NULL THROW 51000,N'An authoritative bound policy is required for CAT FNOL.',1;
-IF NOT EXISTS(SELECT 1 FROM Claims.CatAffectedInsured WHERE CatEventId=@CatEventId AND AccountId=@AccountId AND PolicyNumber=@PolicyNumber AND IsDeleted=0) THROW 51000,N'Policy is not in the affected-insured population.',1;
+DECLARE @PolicyId uniqueidentifier,@AccountId uniqueidentifier,@CarrierId uniqueidentifier,@Carrier nvarchar(120),@Lob nvarchar(80),@ResolvedInsured nvarchar(160),@AffectedInsuredId uniqueidentifier,@Handler nvarchar(120);
+SELECT @PolicyId=bp.PolicyId,@AccountId=bp.AccountId,@CarrierId=bp.CarrierId,@Carrier=cr.CarrierName,@Lob=bp.LineOfBusiness,@ResolvedInsured=a.AccountName,@AffectedInsuredId=ai.AffectedInsuredId,@Handler=ai.Handler
+FROM Claims.CatAffectedInsured ai WITH (UPDLOCK,HOLDLOCK)
+JOIN Submissions.BoundPolicy bp ON bp.TenantId=@TenantId AND bp.AccountId=ai.AccountId AND bp.PolicyNumber=ai.PolicyNumber AND bp.IsDeleted=0
+JOIN Client.Account a ON a.TenantId=bp.TenantId AND a.AccountId=bp.AccountId AND a.IsDeleted=0
+JOIN Agency.Carrier cr ON cr.TenantId=bp.TenantId AND cr.CarrierId=bp.CarrierId AND cr.IsDeleted=0
+WHERE ai.CatEventId=@CatEventId AND ai.PolicyNumber=@PolicyNumber AND ai.IsDeleted=0;
+IF @@ROWCOUNT<>1 THROW 51000,N'CAT FNOL requires exactly one affected insured with a matching active bound policy and carrier.',1;
 DECLARE @Next int = ISNULL((SELECT MAX(TRY_CONVERT(int, RIGHT(ClaimNumber, 5))) FROM Claims.Claim WHERE TenantId = @TenantId AND ClaimNumber LIKE CONCAT('CLM-', YEAR(SYSUTCDATETIME()), '-%')), 0) + 1;
 DECLARE @ClaimNumber nvarchar(50) = CONCAT('CLM-', YEAR(SYSUTCDATETIME()), '-', FORMAT(@Next, '00000'));
 
@@ -238,7 +259,7 @@ INSERT INTO Claims.Claim
  LossDescription, CauseOfLoss, CarrierClaimNumber, ReportedBy, CreatedDateUtc, CreatedByUserId, ModifiedDateUtc, ModifiedByUserId, IsDeleted)
 VALUES
 (@ClaimId, @TenantId, @PolicyId, @AccountId, @CarrierId, @ClaimNumber, @PolicyNumber, @ResolvedInsured, @Lob, @Carrier, N'Open', @LossType, @ResolvedInsured,
- CAST(SYSUTCDATETIME() AS date), CAST(SYSUTCDATETIME() AS date), NULL, 0, 0, 0, N'Unassigned', 0, 0,
+ CAST(SYSUTCDATETIME() AS date), CAST(SYSUTCDATETIME() AS date), NULL, 0, 0, 0, COALESCE(@Handler,N''), 0, 0,
  1, 0, N'CAT fast FNOL triage', N'High', DATEADD(day, 1, CAST(SYSUTCDATETIME() AS date)), 0, @CatCode, NULL, NULL,
  CONCAT(@Description, CASE WHEN @Description IS NULL OR @Description = N'' THEN N'' ELSE N' ' END, N'Contact phone: ', @Phone, N'. Estimated damage: ', @EstimatedRange), @LossType, NULL, @CreatedByName, SYSUTCDATETIME(), @CreatedByUserId, NULL, NULL, 0);
 
@@ -248,7 +269,10 @@ VALUES (NEWID(), @TenantId, @ClaimId, N'FNOL', @Description, N'Fast CAT FNOL rec
 INSERT Claims.ClaimParty(ClaimPartyId,TenantId,ClaimId,PartyTypeCode,DisplayName,PhoneNumber,IsPrimary,IsActive,CreatedDateUtc,CreatedByUserId,IsDeleted) VALUES(NEWID(),@TenantId,@ClaimId,N'Insured',@ResolvedInsured,@Phone,1,1,SYSUTCDATETIME(),@CreatedByUserId,0);
 INSERT Claims.ClaimStatusHistory(ClaimStatusHistoryId,TenantId,ClaimId,NewStatusCode,ReasonCode,Notes,ChangedDateUtc,ChangedByUserId,IsDeleted) VALUES(NEWID(),@TenantId,@ClaimId,N'Open',N'CATFNOL',N'CAT FNOL created from affected bound policy.',SYSUTCDATETIME(),@CreatedByUserId,0);
 
-UPDATE Claims.CatAffectedInsured SET FnolFiled = 1, ContactStatus = N'FNOL Filed', ModifiedDateUtc = SYSUTCDATETIME() WHERE CatEventId = @CatEventId AND PolicyNumber = @PolicyNumber AND IsDeleted = 0;
+UPDATE Claims.Claim SET PolicyLinkStatusCode=N'Linked',AccountLinkStatusCode=N'Linked' WHERE TenantId=@TenantId AND ClaimId=@ClaimId;
+INSERT Claims.ClaimAuditEvent(ClaimAuditEventId,TenantId,ClaimId,EntityTypeCode,EntityId,EventTypeCode,EventDescription,NewValueJson,ActorUserId,CreatedDateUtc)
+VALUES(NEWID(),@TenantId,@ClaimId,N'Claim',@ClaimId,N'Created',N'CAT FNOL created from affected bound policy.',JSON_OBJECT(N'CatEventId':@CatEventId,N'AffectedInsuredId':@AffectedInsuredId,N'PolicyId':@PolicyId,N'AccountId':@AccountId),@CreatedByUserId,SYSUTCDATETIME());
+UPDATE Claims.CatAffectedInsured SET FnolFiled = 1, ContactStatus = N'FNOL Filed', ModifiedDateUtc = SYSUTCDATETIME() WHERE CatEventId = @CatEventId AND AffectedInsuredId=@AffectedInsuredId AND IsDeleted = 0;
 COMMIT; SELECT @ClaimId;";
         var claimId = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -289,16 +313,58 @@ COMMIT; SELECT @ClaimId;";
         try
         {
             if(await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM Claims.LossRun WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND SourceFileHash=@Hash AND IsDeleted=0;",new{request.TenantId,Hash=hash},tx,cancellationToken:cancellationToken))>0) throw new InvalidOperationException("Loss run file has already been imported.");
-            var id=Guid.NewGuid(); var errors=rows.Count(x=>x.Error is not null); var number=$"LR-{request.AsOfDate:yyyyMMdd}-{id:N}"[..21];
-            await cn.ExecuteAsync(new CommandDefinition("INSERT Claims.LossRun(LossRunId,TenantId,AccountId,PolicyId,CarrierId,LossRunNumber,AsOfDate,PeriodStartDate,PeriodEndDate,SourceDocumentId,SourceFileName,SourceFileHash,ImportStatusCode,TotalClaimCount,TotalIncurred,TotalReserved,TotalPaid,CreatedDateUtc,CreatedByUserId,IsDeleted) SELECT @Id,@TenantId,a.AccountId,@PolicyId,@CarrierId,@Number,@AsOfDate,@PeriodStartDate,@PeriodEndDate,@SourceDocumentId,@SourceFileName,@Hash,@Status,@Count,@Incurred,@Reserved,@Paid,SYSUTCDATETIME(),@UserId,0 FROM Client.Account a WHERE a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.IsDeleted=0; IF @@ROWCOUNT<>1 THROW 51000,N'Account not found.',1;",new{Id=id,request.TenantId,request.AccountId,request.PolicyId,request.CarrierId,Number=number,request.AsOfDate,request.PeriodStartDate,request.PeriodEndDate,request.SourceDocumentId,request.SourceFileName,Hash=hash,Status=errors==0?"Validated":"Failed",Count=rows.Count,Incurred=rows.Sum(x=>x.Incurred),Reserved=rows.Sum(x=>x.Reserve),Paid=rows.Sum(x=>x.Paid),request.UserId},tx,cancellationToken:cancellationToken));
-            const string insert="INSERT Claims.LossRunLine(LossRunLineId,TenantId,LossRunId,LineNumber,ClaimId,CarrierClaimNumber,PolicyNumber,ClaimantName,DateOfLoss,ClaimStatusCode,LossDescription,IncurredAmount,ReserveAmount,PaidAmount,MatchStatusCode,ValidationErrorsJson,CreatedDateUtc,IsDeleted) SELECT NEWID(),@TenantId,@LossRunId,@LineNumber,c.ClaimId,@CarrierClaimNumber,@PolicyNumber,@ClaimantName,@DateOfLoss,@Status,@Description,@Incurred,@Reserve,@Paid,CASE WHEN c.ClaimId IS NULL THEN N'Unmatched' ELSE N'Matched' END,@Error,SYSUTCDATETIME(),0 FROM(SELECT 1 x)s OUTER APPLY(SELECT TOP 1 ClaimId FROM Claims.Claim WHERE TenantId=@TenantId AND IsDeleted=0 AND ((@CarrierClaimNumber IS NOT NULL AND CarrierClaimNumber=@CarrierClaimNumber) OR (@CarrierClaimNumber IS NULL AND PolicyNumber=@PolicyNumber AND DateOfLoss=@DateOfLoss)) ORDER BY CreatedDateUtc)c;";
-            foreach(var row in rows) await cn.ExecuteAsync(new CommandDefinition(insert,new{request.TenantId,LossRunId=id,row.LineNumber,row.CarrierClaimNumber,row.PolicyNumber,row.ClaimantName,row.DateOfLoss,row.Status,row.Description,row.Incurred,row.Reserve,row.Paid,row.Error},tx,cancellationToken:cancellationToken));
+            var id = Guid.NewGuid();
+            var validRows = rows.Where(row => row.Error is null).ToList();
+            var errors = rows.Count - validRows.Count;
+            var number = $"LR-{request.AsOfDate:yyyyMMdd}-{id:N}";
+            const string headerSql = """
+                INSERT Claims.LossRun(LossRunId,TenantId,AccountId,PolicyId,CarrierId,LossRunNumber,AsOfDate,PeriodStartDate,PeriodEndDate,SourceDocumentId,SourceFileName,SourceFileHash,ImportStatusCode,TotalClaimCount,TotalIncurred,TotalReserved,TotalPaid,CreatedDateUtc,CreatedByUserId,IsDeleted)
+                SELECT @Id,@TenantId,a.AccountId,@PolicyId,@CarrierId,@Number,@AsOfDate,@PeriodStartDate,@PeriodEndDate,@SourceDocumentId,@SourceFileName,@Hash,@Status,@Count,@Incurred,@Reserved,@Paid,SYSUTCDATETIME(),@UserId,0
+                FROM Client.Account a WHERE a.TenantId=@TenantId AND a.AccountId=@AccountId AND a.IsDeleted=0;
+                IF @@ROWCOUNT<>1 THROW 51000,N'Account not found.',1;
+                """;
+            await cn.ExecuteAsync(new CommandDefinition(headerSql, new { Id = id, request.TenantId, request.AccountId, request.PolicyId, request.CarrierId, Number = number, request.AsOfDate, request.PeriodStartDate, request.PeriodEndDate, request.SourceDocumentId, request.SourceFileName, Hash = hash, Status = errors == 0 ? "Validated" : "Failed", Count = rows.Count, Incurred = validRows.Sum(x => x.Incurred), Reserved = validRows.Sum(x => x.Reserve), Paid = validRows.Sum(x => x.Paid), request.UserId }, tx, cancellationToken: cancellationToken));
+            const string insert = """
+                INSERT Claims.LossRunLine(LossRunLineId,TenantId,LossRunId,LineNumber,ClaimId,CarrierClaimNumber,PolicyNumber,ClaimantName,DateOfLoss,ClaimStatusCode,LossDescription,IncurredAmount,ReserveAmount,PaidAmount,MatchStatusCode,ValidationErrorsJson,CreatedDateUtc,IsDeleted)
+                SELECT NEWID(),@TenantId,@LossRunId,@LineNumber,c.ClaimId,@CarrierClaimNumber,@PolicyNumber,@ClaimantName,@DateOfLoss,@Status,@Description,@Incurred,@Reserve,@Paid,
+                       CASE WHEN c.ClaimId IS NULL THEN N'Unmatched' ELSE N'Matched' END,@Error,SYSUTCDATETIME(),0
+                FROM (VALUES (1)) s(n)
+                OUTER APPLY (
+                    SELECT ClaimId FROM (
+                        SELECT ClaimId, COUNT(*) OVER () CandidateCount
+                        FROM Claims.Claim
+                        WHERE @Error IS NULL AND TenantId=@TenantId AND AccountId=@AccountId AND IsDeleted=0
+                          AND (@PolicyId IS NULL OR PolicyId=@PolicyId)
+                          AND (@CarrierId IS NULL OR CarrierId=@CarrierId)
+                          AND DateOfLoss=@DateOfLoss AND (@PolicyNumber IS NULL OR PolicyNumber=@PolicyNumber)
+                          AND ((@CarrierClaimNumber IS NOT NULL AND CarrierClaimNumber=@CarrierClaimNumber)
+                            OR (@CarrierClaimNumber IS NULL AND @PolicyNumber IS NOT NULL))
+                    ) candidates WHERE CandidateCount=1
+                ) c;
+                """;
+            foreach(var row in rows) await cn.ExecuteAsync(new CommandDefinition(insert,new{request.TenantId,request.AccountId,request.PolicyId,request.CarrierId,LossRunId=id,row.LineNumber,row.CarrierClaimNumber,row.PolicyNumber,row.ClaimantName,row.DateOfLoss,row.Status,row.Description,row.Incurred,row.Reserve,row.Paid,row.Error},tx,cancellationToken:cancellationToken));
             var matched=await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(1) FROM Claims.LossRunLine WHERE LossRunId=@Id AND MatchStatusCode=N'Matched' AND IsDeleted=0;",new{Id=id},tx,cancellationToken:cancellationToken)); tx.Commit(); return new(id,rows.Count,matched,errors,errors==0?"Validated":"Failed");
         } catch {tx.Rollback();throw;}
     }
 
     public async Task<IReadOnlyList<LossRunDto>> GetLossRunsAsync(Guid tenantId, Guid? accountId, CancellationToken cancellationToken = default)
     { using var cn=await _connectionFactory.CreateOpenConnectionAsync(cancellationToken); return (await cn.QueryAsync<LossRunDto>(new CommandDefinition("SELECT LossRunId,TenantId,AccountId,PolicyId,CarrierId,LossRunNumber,AsOfDate,PeriodStartDate,PeriodEndDate,SourceDocumentId,SourceFileName,ImportStatusCode,TotalClaimCount,TotalIncurred,TotalReserved,TotalPaid,CreatedDateUtc FROM Claims.LossRun WHERE TenantId=@TenantId AND IsDeleted=0 AND (@AccountId IS NULL OR AccountId=@AccountId) ORDER BY AsOfDate DESC;",new{TenantId=tenantId,AccountId=accountId},cancellationToken:cancellationToken))).AsList(); }
+
+    public async Task<IReadOnlyList<LossRunLineDto>?> GetLossRunLinesAsync(Guid tenantId, Guid lossRunId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT COUNT(1) FROM Claims.LossRun WHERE TenantId=@TenantId AND LossRunId=@LossRunId AND IsDeleted=0;
+            SELECT l.LossRunLineId,l.TenantId,l.LossRunId,l.LineNumber,l.ClaimId,l.CarrierClaimNumber,l.PolicyNumber,
+                   l.ClaimantName,l.DateOfLoss,l.ClaimStatusCode,l.LossDescription,l.IncurredAmount,l.ReserveAmount,
+                   l.PaidAmount,l.MatchStatusCode,l.ValidationErrorsJson
+            FROM Claims.LossRunLine l
+            INNER JOIN Claims.LossRun r ON r.LossRunId=l.LossRunId AND r.TenantId=l.TenantId AND r.IsDeleted=0
+            WHERE l.TenantId=@TenantId AND l.LossRunId=@LossRunId AND l.IsDeleted=0 ORDER BY l.LineNumber;
+            """;
+        using var connection = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        using var result = await connection.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, LossRunId = lossRunId }, cancellationToken: cancellationToken));
+        return await result.ReadSingleAsync<int>() == 0 ? null : (await result.ReadAsync<LossRunLineDto>()).AsList();
+    }
 
     private async Task<Guid> ExecuteGuidAsync(string sql, object parameters, CancellationToken cancellationToken)
     { using var cn=await _connectionFactory.CreateOpenConnectionAsync(cancellationToken); return await cn.QuerySingleAsync<Guid>(new CommandDefinition(sql,parameters,cancellationToken:cancellationToken)); }
@@ -309,9 +375,53 @@ COMMIT; SELECT @ClaimId;";
     private static List<LossRunRow> ParseLossRun(string content)
     {
         var lines=content.Replace("\r\n","\n",StringComparison.Ordinal).Split('\n',StringSplitOptions.RemoveEmptyEntries); if(lines.Length<2)return [];
-        var headers=SplitCsv(lines[0]).Select((x,i)=>(Name:Normalize(x),Index:i)).ToDictionary(x=>x.Name,x=>x.Index,StringComparer.OrdinalIgnoreCase);
+        var headerCells = SplitCsv(lines[0]);
+        var headers=headerCells.Select((x,i)=>(Name:Normalize(x),Index:i)).ToDictionary(x=>x.Name,x=>x.Index,StringComparer.OrdinalIgnoreCase);
         string Cell(string[] cells,params string[] names)=>names.Select(n=>headers.TryGetValue(Normalize(n),out var i)&&i<cells.Length?cells[i].Trim():string.Empty).FirstOrDefault(x=>x.Length>0)??string.Empty;
-        var result=new List<LossRunRow>(); for(var index=1;index<lines.Length;index++){var cells=SplitCsv(lines[index]);var carrier=Cell(cells,"carrierclaimnumber","claimnumber");var policy=Cell(cells,"policynumber","policy");var claimant=Cell(cells,"claimant","claimantname");var description=Cell(cells,"lossdescription","description");DateOnly? loss=DateOnly.TryParse(Cell(cells,"dateofloss","lossdate"),CultureInfo.InvariantCulture,DateTimeStyles.None,out var d)?d:null;decimal.TryParse(Cell(cells,"incurred","totalincurred"),NumberStyles.Currency,CultureInfo.InvariantCulture,out var incurred);decimal.TryParse(Cell(cells,"reserve","reserved"),NumberStyles.Currency,CultureInfo.InvariantCulture,out var reserve);decimal.TryParse(Cell(cells,"paid","totalpaid"),NumberStyles.Currency,CultureInfo.InvariantCulture,out var paid);var error=string.IsNullOrWhiteSpace(carrier)&&string.IsNullOrWhiteSpace(policy)?"Claim or policy number is required.":loss is null?"Date of loss is required.":incurred<0||reserve<0||paid<0?"Financial amounts cannot be negative.":null;result.Add(new(index,carrier.Length==0?null:carrier,policy.Length==0?null:policy,claimant.Length==0?null:claimant,loss,Cell(cells,"status","claimstatus"),description,incurred,reserve,paid,error));}return result;
+        var result = new List<LossRunRow>();
+        for (var index = 1; index < lines.Length; index++)
+        {
+            var cells = SplitCsv(lines[index]);
+            var carrier = Cell(cells, "carrierclaimnumber", "claimnumber");
+            var policy = Cell(cells, "policynumber", "policy");
+            var claimant = Cell(cells, "claimant", "claimantname");
+            var description = Cell(cells, "lossdescription", "description");
+            var status = Cell(cells, "status", "claimstatus");
+            var problems = new List<string>();
+            if (cells.Length != headerCells.Length) problems.Add("Column count does not match the header.");
+            if (carrier.Length == 0 && policy.Length == 0) problems.Add("Claim or policy number is required.");
+            DateOnly? loss = DateOnly.TryParse(Cell(cells, "dateofloss", "lossdate"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
+            if (loss is null) problems.Add("A valid date of loss is required.");
+
+            decimal Amount(string label, string raw)
+            {
+                if (raw.Length == 0) return 0;
+                if (decimal.TryParse(raw, NumberStyles.Currency, CultureInfo.InvariantCulture, out var amount)
+                    && amount is >= 0 and <= 9999999999999999.99m && decimal.Round(amount, 2) == amount) return amount;
+                problems.Add($"{label} must be a nonnegative amount with up to two decimal places.");
+                return 0;
+            }
+
+            string Fit(string value, int maxLength, string label)
+            {
+                if (value.Length <= maxLength) return value;
+                problems.Add($"{label} exceeds {maxLength} characters.");
+                return value[..maxLength];
+            }
+
+            var incurred = Amount("Incurred", Cell(cells, "incurred", "totalincurred"));
+            var reserve = Amount("Reserve", Cell(cells, "reserve", "reserved"));
+            var paid = Amount("Paid", Cell(cells, "paid", "totalpaid"));
+            carrier = Fit(carrier, 80, "Carrier claim number");
+            policy = Fit(policy, 50, "Policy number");
+            claimant = Fit(claimant, 200, "Claimant name");
+            status = Fit(status, 50, "Claim status");
+            description = Fit(description, 1000, "Loss description");
+            result.Add(new(index, carrier.Length == 0 ? null : carrier, policy.Length == 0 ? null : policy,
+                claimant.Length == 0 ? null : claimant, loss, status, description, incurred, reserve, paid,
+                problems.Count == 0 ? null : string.Join(" ", problems)));
+        }
+        return result;
     }
 
     private static string[] SplitCsv(string line)

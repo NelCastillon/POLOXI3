@@ -94,7 +94,10 @@ public sealed class DocumentsController : ControllerBase
 
     [HttpGet]
     public async Task<IActionResult> Search([FromQuery] Guid tenantId, [FromQuery] string? categoryCode, [FromQuery] string? entityName, [FromQuery] Guid? entityId, [FromQuery] string? searchTerm, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 25, CancellationToken cancellationToken = default)
-        => Ok(await _service.SearchAsync(tenantId, categoryCode, entityName, entityId, searchTerm, pageNumber, pageSize, cancellationToken));
+    {
+        if (!HasDocumentAccess(tenantId, "DMS.DOCUMENTS.READ", "DOCUMENT_VIEW", "DMS.DOCUMENTS.MANAGE")) return Forbid();
+        return Ok(await _service.SearchAsync(tenantId, categoryCode, entityName, entityId, searchTerm, pageNumber, pageSize, cancellationToken));
+    }
 
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateDocumentRequest request, CancellationToken cancellationToken)
@@ -177,14 +180,17 @@ public sealed class DocumentsController : ControllerBase
     [HttpPut("metadata")]
     public async Task<IActionResult> UpdateMetadata([FromBody] UpdateDocumentMetadataRequest request, CancellationToken cancellationToken)
     {
-        await _service.UpdateMetadataAsync(request, cancellationToken);
-        return NoContent();
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty) return Forbid();
+        if (await CheckDocumentAccessAsync(request.DocumentId, cancellationToken, "DMS.DOCUMENTS.UPDATE", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        request.ModifiedByUserId = GetCurrentUserId();
+        return await _service.UpdateMetadataAsync(tenantId, request, cancellationToken) ? NoContent() : NotFound();
     }
 
     [HttpPost("{id:guid}/archive")]
     public async Task<IActionResult> Archive(Guid id, [FromQuery] Guid? modifiedByUserId, CancellationToken cancellationToken)
     {
-        await _service.ArchiveAsync(id, modifiedByUserId, cancellationToken);
+        if (await CheckDocumentAccessAsync(id, cancellationToken, "DMS.DOCUMENTS.ARCHIVE", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        await _service.ArchiveAsync(id, GetCurrentUserId(), cancellationToken);
         return NoContent();
     }
 
@@ -192,11 +198,15 @@ public sealed class DocumentsController : ControllerBase
 
     [HttpGet("{id:guid}/versions")]
     public async Task<IActionResult> GetVersions(Guid id, CancellationToken cancellationToken)
-        => Ok(await _service.GetVersionsAsync(id, cancellationToken));
+    {
+        if (await CheckDocumentAccessAsync(id, cancellationToken, "DMS.DOCUMENTS.READ", "DOCUMENT_VIEW", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        return Ok(await _service.GetVersionsAsync(id, cancellationToken));
+    }
 
     [HttpGet("{id:guid}/versions/{versionId:guid}/download")]
     public async Task<IActionResult> DownloadVersion(Guid id, Guid versionId, CancellationToken cancellationToken)
     {
+        if (await CheckDocumentAccessAsync(id, cancellationToken, "DMS.DOCUMENTS.DOWNLOAD", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
         var version = await _service.GetVersionAsync(id, versionId, cancellationToken);
         if (version is null) return NotFound();
 
@@ -209,7 +219,11 @@ public sealed class DocumentsController : ControllerBase
 
     [HttpPost("versions")]
     public async Task<IActionResult> CreateVersion([FromBody] CreateDocumentVersionRequest request, CancellationToken cancellationToken)
-        => Ok(await _service.CreateVersionAsync(request, cancellationToken));
+    {
+        if (await CheckDocumentAccessAsync(request.DocumentId, cancellationToken, "DMS.DOCUMENTS.VERSION_MANAGE", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        request.CreatedByUserId = GetCurrentUserId();
+        return Ok(await _service.CreateVersionAsync(request, cancellationToken));
+    }
 
     [HttpPost("{id:guid}/versions/upload")]
     [RequestSizeLimit(104_857_600)]
@@ -218,6 +232,7 @@ public sealed class DocumentsController : ControllerBase
         var item = await _service.GetByIdAsync(id, cancellationToken);
         if (item is null) return NotFound();
 
+        if (!HasDocumentAccess(item.TenantId, "DMS.DOCUMENTS.VERSION_MANAGE", "DMS.DOCUMENTS.MANAGE")) return Forbid();
         if (form.File is null || form.File.Length == 0)
             return BadRequest("A document version file is required.");
 
@@ -245,9 +260,10 @@ public sealed class DocumentsController : ControllerBase
             Content = stream
         }, cancellationToken);
 
+        Guid versionId;
         try
         {
-            var versionId = await _service.CreateVersionAsync(new CreateDocumentVersionRequest
+            versionId = await _service.CreateVersionAsync(new CreateDocumentVersionRequest
             {
                 TenantId = item.TenantId,
                 DocumentId = id,
@@ -256,41 +272,55 @@ public sealed class DocumentsController : ControllerBase
                 ContentType = upload.ContentType ?? form.File.ContentType,
                 FileSizeBytes = upload.FileSizeBytes,
                 ChangeNotes = form.ChangeNotes.Trim(),
-                CreatedByUserId = form.CreatedByUserId ?? GetCurrentUserId()
+                CreatedByUserId = GetCurrentUserId()
             }, cancellationToken);
-
-            await _service.LogAccessAsync(item.TenantId, id, form.CreatedByUserId ?? GetCurrentUserId(), null, "UploadVersion", HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken);
-            return Ok(versionId);
         }
         catch
         {
             await _storageService.DeleteAsync(upload.StoragePath, cancellationToken);
             throw;
         }
+        await _service.LogAccessAsync(item.TenantId, id, GetCurrentUserId(), null, "UploadVersion", HttpContext.Connection.RemoteIpAddress?.ToString(), cancellationToken);
+        return Ok(versionId);
     }
 
     // ── Secure sharing ───────────────────────────────────────
 
     [HttpGet("{id:guid}/share-links")]
     public async Task<IActionResult> GetShareLinks(Guid id, CancellationToken cancellationToken)
-        => Ok(await _service.GetShareLinksAsync(id, cancellationToken));
+    {
+        if (await CheckDocumentAccessAsync(id, cancellationToken, "DMS.DOCUMENTS.SHARE", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        return Ok(await _service.GetShareLinksAsync(id, cancellationToken));
+    }
 
     [HttpPost("share-links")]
     public async Task<IActionResult> CreateShareLink([FromBody] CreateDocumentShareLinkRequest request, CancellationToken cancellationToken)
-        => Ok(await _service.CreateShareLinkAsync(request, cancellationToken));
+    {
+        if (!HasDocumentAccess(request.TenantId, "DMS.DOCUMENTS.SHARE", "DMS.DOCUMENTS.MANAGE")) return Forbid();
+        if (await CheckDocumentAccessAsync(request.DocumentId, cancellationToken, "DMS.DOCUMENTS.SHARE", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        if (GetCurrentUserId() is not Guid actor) return Forbid();
+        if (request.ExpiresDateUtc <= DateTime.UtcNow || request.MaxAccessCount is <= 0 || (request.RequiresPin && string.IsNullOrWhiteSpace(request.Pin)))
+            return BadRequest("Specify a future expiry, a positive access limit if set, and a PIN when required.");
+        request.CreatedByUserId = actor;
+        return Ok(await _service.CreateShareLinkAsync(request, cancellationToken));
+    }
 
     [HttpPost("share-links/{shareLinkId:guid}/revoke")]
     public async Task<IActionResult> RevokeShareLink(Guid shareLinkId, CancellationToken cancellationToken)
     {
-        await _service.RevokeShareLinkAsync(shareLinkId, cancellationToken);
-        return NoContent();
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty
+            || !HasDocumentAccess(tenantId, "DMS.DOCUMENTS.SHARE", "DMS.DOCUMENTS.MANAGE")) return Forbid();
+        return await _service.RevokeShareLinkAsync(tenantId, shareLinkId, cancellationToken) ? NoContent() : NotFound();
     }
 
     // ── Audit / access log ───────────────────────────────────
 
     [HttpGet("{id:guid}/access-log")]
     public async Task<IActionResult> GetAccessLog(Guid id, [FromQuery] int top = 50, CancellationToken cancellationToken = default)
-        => Ok(await _service.GetAccessLogAsync(id, top, cancellationToken));
+    {
+        if (await CheckDocumentAccessAsync(id, cancellationToken, "DMS.DOCUMENTS.AUDIT_READ") is { } denied) return denied;
+        return Ok(await _service.GetAccessLogAsync(id, Math.Clamp(top, 1, 250), cancellationToken));
+    }
 
     [HttpGet("by-entity")]
     public async Task<IActionResult> GetByEntity([FromQuery] Guid tenantId, [FromQuery] string entityName, [FromQuery] Guid entityId, CancellationToken cancellationToken)
@@ -299,6 +329,8 @@ public sealed class DocumentsController : ControllerBase
     [HttpPut("rename")]
     public async Task<IActionResult> Rename([FromBody] RenameDocumentRequest request, CancellationToken cancellationToken)
     {
+        if (await CheckDocumentAccessAsync(request.DocumentId, cancellationToken, "DMS.DOCUMENTS.UPDATE", "DMS.DOCUMENTS.MANAGE") is { } denied) return denied;
+        request.ModifiedByUserId = GetCurrentUserId();
         await _service.RenameAsync(request, cancellationToken);
         return NoContent();
     }
@@ -307,12 +339,25 @@ public sealed class DocumentsController : ControllerBase
     public async Task<IActionResult> Delete(Guid id, [FromQuery] Guid? deletedByUserId, CancellationToken cancellationToken)
     {
         var item = await _service.GetByIdAsync(id, cancellationToken);
-        await _service.DeleteAsync(new DeleteDocumentRequest { DocumentId = id, DeletedByUserId = deletedByUserId }, cancellationToken);
-        if (item is not null)
-            await _storageService.DeleteAsync(item.StoragePath, cancellationToken);
+        if (item is null) return NotFound();
+        if (!HasDocumentAccess(item.TenantId, "DMS.DOCUMENTS.DELETE")) return Forbid();
+        await _service.DeleteAsync(new DeleteDocumentRequest { DocumentId = id, DeletedByUserId = GetCurrentUserId() }, cancellationToken);
+        await _storageService.DeleteAsync(item.StoragePath, cancellationToken);
 
         return NoContent();
     }
+
+    private async Task<IActionResult?> CheckDocumentAccessAsync(Guid id, CancellationToken cancellationToken, params string[] permissions)
+    {
+        var item = await _service.GetByIdAsync(id, cancellationToken);
+        if (item is null) return NotFound();
+        return HasDocumentAccess(item.TenantId, permissions) ? null : Forbid();
+    }
+
+    private bool HasDocumentAccess(Guid tenantId, params string[] permissions)
+        => AuthenticatedRequestContext.GetTenantId(User) == tenantId
+            && (User.IsInRole("SYSTEM_ADMIN") || User.IsInRole("TENANT_ADMIN")
+                || permissions.Any(permission => User.HasClaim("permission", permission)));
 
     private Guid? GetCurrentUserId()
     {

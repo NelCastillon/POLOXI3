@@ -16,8 +16,8 @@ public interface IClaimsRepository
     Task<PagedResult<CatEventDto>> SearchCatEventsAsync(Guid tenantId, CancellationToken cancellationToken = default);
     Task<Guid> CreateCatEventAsync(CreateCatEventRequest request, CancellationToken cancellationToken = default);
     Task<CatastrophePageDto> GetCatastrophePageAsync(Guid tenantId, Guid? catEventId, CancellationToken cancellationToken = default);
-    Task MarkAffectedInsuredContactedAsync(Guid affectedInsuredId, CancellationToken cancellationToken = default);
-    Task<int> ApplyGeoTagAsync(Guid catEventId, string? states, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default);
+    Task<bool> MarkAffectedInsuredContactedAsync(Guid tenantId, Guid affectedInsuredId, CancellationToken cancellationToken = default);
+    Task<int?> ApplyGeoTagAsync(Guid tenantId, Guid catEventId, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default);
     Task<int> SendCatBlastAsync(CatBlastRequest request, CancellationToken cancellationToken = default);
     Task<Guid> CreateFastCatFnolAsync(FastCatFnolRequest request, CancellationToken cancellationToken = default);
     Task<Guid> AssignAdjusterAsync(AssignClaimAdjusterRequest request, CancellationToken cancellationToken = default);
@@ -30,4 +30,5 @@ public interface IClaimsRepository
     Task<Guid> LinkDocumentAsync(LinkClaimDocumentRequest request, CancellationToken cancellationToken = default);
     Task<LossRunImportResultDto> ImportLossRunAsync(ImportLossRunRequest request, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<LossRunDto>> GetLossRunsAsync(Guid tenantId, Guid? accountId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<LossRunLineDto>?> GetLossRunLinesAsync(Guid tenantId, Guid lossRunId, CancellationToken cancellationToken = default);
 }

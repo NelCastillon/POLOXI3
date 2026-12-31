@@ -6,13 +6,13 @@ namespace Ams.Application.Abstractions.Services;
 
 public interface IDocumentConfigService
 {
-    Task<DocumentConfigItemDto?> GetByIdAsync(Guid id, CancellationToken ct = default);
+    Task<DocumentConfigItemDto?> GetByIdAsync(Guid tenantId, Guid id, CancellationToken ct = default);
     Task<PagedResult<DocumentConfigItemDto>> SearchAsync(Guid tenantId, string? kind, string? searchTerm, int pageNumber = 1, int pageSize = 50, CancellationToken ct = default);
     Task<PagedResult<DocumentConfigItemDto>> SearchGroupsAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 50, CancellationToken ct = default);
     Task<Guid> CreateAsync(CreateDocumentConfigItemRequest request, CancellationToken ct = default);
     Task<Guid> CreateGroupAsync(CreateDocumentGroupRequest request, CancellationToken ct = default);
-    Task UpdateAsync(Guid id, UpdateDocumentConfigItemRequest request, CancellationToken ct = default);
-    Task UpdateGroupAsync(Guid id, UpdateDocumentGroupRequest request, CancellationToken ct = default);
-    Task DeleteAsync(Guid id, CancellationToken ct = default);
-    Task DeleteGroupAsync(Guid id, CancellationToken ct = default);
+    Task<bool> UpdateAsync(Guid tenantId, Guid id, UpdateDocumentConfigItemRequest request, CancellationToken ct = default);
+    Task<bool> UpdateGroupAsync(Guid tenantId, Guid id, UpdateDocumentGroupRequest request, CancellationToken ct = default);
+    Task<bool> DeleteAsync(Guid tenantId, Guid id, CancellationToken ct = default);
+    Task<bool> DeleteGroupAsync(Guid tenantId, Guid id, CancellationToken ct = default);
 }

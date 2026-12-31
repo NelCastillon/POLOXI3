@@ -97,6 +97,9 @@ public sealed class FinanceService : IFinanceService
     public Task<PagedResult<AccountingPeriodDto>> SearchAccountingPeriodsAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
         => _accountingPeriodRepo.SearchAsync(tenantId, searchTerm, pageNumber, pageSize, cancellationToken);
 
+    public Task<Guid> OpenNextMonthAsync(Guid tenantId, Guid actorId, DateOnly expectedStart, CancellationToken cancellationToken)
+        => _accountingPeriodRepo.OpenNextMonthAsync(tenantId, actorId, expectedStart, cancellationToken);
+
     public Task<Guid> CreateAccountingPeriodAsync(CreateAccountingPeriodRequest request, CancellationToken cancellationToken = default)
         => _accountingPeriodRepo.CreateAsync(request, cancellationToken);
 

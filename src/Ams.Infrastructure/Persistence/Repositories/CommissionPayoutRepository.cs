@@ -24,7 +24,7 @@ public sealed class CommissionPayoutRepository : ICommissionPayoutRepository
     {
         await EnsureSchemaAndSeedAsync(tenantId, cancellationToken);
 
-        var sql = RepositorySql.BuildPagedSearchSql("Commission.CommissionPayout", "PayoutId, TenantId, PayeeId, PayoutDate, TotalAmount, StatusCode, ProcessedDateUtc, Notes, CreatedDateUtc", "Notes LIKE '%' + @SearchTerm + '%'", "PayoutDate DESC");
+        var sql = RepositorySql.BuildPagedSearchSql("Commission.CommissionPayout", "PayoutId, TenantId, PayeeId, PayoutDate, TotalAmount, StatusCode, ProcessedDateUtc, Notes, CreatedDateUtc", "Notes LIKE '%' + @SearchTerm + '%'", "PayoutDate DESC, PayoutId");
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId, SearchTerm = searchTerm, Offset = (Math.Max(pageNumber, 1) - 1) * pageSize, PageSize = pageSize }, cancellationToken: cancellationToken));
         var items = (await multi.ReadAsync<CommissionPayoutDto>()).AsList();
@@ -38,10 +38,24 @@ public sealed class CommissionPayoutRepository : ICommissionPayoutRepository
 
         var id = Guid.NewGuid();
         const string sql = @"
-INSERT INTO Commission.CommissionPayout (PayoutId, TenantId, PayeeId, PayoutDate, TotalAmount, StatusCode, ProcessedDateUtc, Notes, CreatedDateUtc, IsDeleted)
-VALUES (@Id, @TenantId, @PayeeId, @PayoutDate, @TotalAmount, @StatusCode, @ProcessedDateUtc, @Notes, SYSUTCDATETIME(), 0);";
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF @StatusCode<>N'Draft' OR @ProcessedDateUtc IS NOT NULL OR NOT EXISTS (SELECT 1 FROM Commission.CommissionAccountingOption WHERE TenantId=@TenantId AND OptionGroupCode=N'PayoutStatus' AND OptionCode=@StatusCode AND IsActive=1 AND IsDeleted=0)
+    THROW 52720,'A payout must start as a configured draft.',1;
+IF NOT EXISTS (SELECT 1 FROM Commission.CommissionTransaction t WITH(UPDLOCK,HOLDLOCK)
+    JOIN Commission.CommissionPayee p ON p.TenantId=t.TenantId AND p.PayeeId=t.PayeeId AND p.IsActive=1 AND p.IsDeleted=0
+    WHERE t.TenantId=@TenantId AND t.TransactionId=@TransactionId AND t.PayeeId=@PayeeId AND t.StatusCode=N'Approved'
+      AND t.PayoutId IS NULL AND t.IsDeleted=0 AND t.CommissionAmount=@TotalAmount AND t.CommissionAmount>0
+      AND NOT EXISTS (SELECT 1 FROM Commission.CommissionPayoutStatementItem i WITH(UPDLOCK,HOLDLOCK) WHERE i.TenantId=t.TenantId AND i.TransactionId=t.TransactionId AND i.IsDeleted=0))
+    THROW 52721,'Select an approved unassigned transaction with the same payee and amount.',1;
+INSERT INTO Commission.CommissionPayout (PayoutId, TenantId, PayeeId, PayoutDate, TotalAmount, StatusCode, Notes, CreatedDateUtc, CreatedByUserId, IsDeleted)
+VALUES (@Id, @TenantId, @PayeeId, @PayoutDate, @TotalAmount, @StatusCode, @Notes, SYSUTCDATETIME(), @CreatedByUserId, 0);
+UPDATE Commission.CommissionTransaction SET PayoutId=@Id,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@CreatedByUserId
+WHERE TenantId=@TenantId AND TransactionId=@TransactionId AND PayoutId IS NULL AND IsDeleted=0;
+IF @@ROWCOUNT<>1 THROW 52722,'Commission assignment changed. Refresh and retry.',1;
+COMMIT;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.PayeeId, request.PayoutDate, request.TotalAmount, request.StatusCode, request.ProcessedDateUtc, request.Notes }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.TransactionId, request.PayeeId, request.PayoutDate, request.TotalAmount, request.StatusCode, request.ProcessedDateUtc, request.Notes, request.CreatedByUserId }, cancellationToken: cancellationToken));
         return id;
     }
 
@@ -50,16 +64,40 @@ VALUES (@Id, @TenantId, @PayeeId, @PayoutDate, @TotalAmount, @StatusCode, @Proce
         await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
 
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF NOT EXISTS(SELECT 1 FROM Commission.CommissionAccountingOption WHERE TenantId=@TenantId AND OptionGroupCode=N'PayoutStatus' AND OptionCode=@StatusCode AND IsActive=1 AND IsDeleted=0)
+    THROW 52723,'Select an active payout status.',1;
+IF NOT EXISTS (SELECT 1 FROM Commission.CommissionPayee WITH(HOLDLOCK) WHERE TenantId=@TenantId AND PayeeId=@PayeeId AND IsActive=1 AND IsDeleted=0)
+    THROW 52724,'An active payout payee is required.',1;
+IF NOT EXISTS (SELECT 1 FROM Commission.CommissionTransaction WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND PayoutId=@Id AND IsDeleted=0
+    HAVING COUNT(*)=1 AND COUNT(CASE WHEN TransactionId=@TransactionId AND PayeeId=@PayeeId AND CommissionAmount=@TotalAmount AND StatusCode=N'Approved' THEN 1 END)=1)
+    THROW 52724,'Reconcile the payout and its approved commission first.',1;
+IF @StatusCode=N'Processed' AND NOT EXISTS (
+    SELECT 1 FROM Finance.JournalControl j WITH(HOLDLOCK)
+    LEFT JOIN Finance.JournalEntry rev WITH(HOLDLOCK) ON rev.TenantId=j.TenantId AND rev.SourceEventId=j.JournalEntryId
+        AND rev.EntryTypeCode=N'ManualReversal' AND rev.StatusCode=N'Posted' AND rev.IsDeleted=0
+    WHERE j.TenantId=@TenantId AND j.SourceEventId=@Id AND j.EntryTypeCode=N'CommissionPayout'
+    HAVING COUNT(*)=1 AND COUNT(rev.JournalEntryId)=0
+        AND COUNT(CASE WHEN j.ControlStatus=N'GL verified' AND j.TotalDebit=@TotalAmount AND j.EntryDate=@PayoutDate THEN 1 END)=1)
+    THROW 52725,'Processing requires one unreversed verified payout journal matching the date and total.',1;
 UPDATE Commission.CommissionPayout
-SET PayeeId = @PayeeId,
-    PayoutDate = @PayoutDate,
-    TotalAmount = @TotalAmount,
+SET PayoutDate = @PayoutDate,
     StatusCode = @StatusCode,
-    ProcessedDateUtc = @ProcessedDateUtc,
+    ProcessedDateUtc = CASE WHEN @StatusCode=N'Processed' THEN SYSUTCDATETIME() END,
     Notes = @Notes
-WHERE PayoutId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
+WHERE PayoutId=@Id AND TenantId=@TenantId AND IsDeleted=0 AND PayeeId=@PayeeId AND TotalAmount=@TotalAmount
+  AND ((StatusCode=N'Draft' AND @StatusCode IN(N'Draft',N'Approved')) OR (StatusCode=N'Approved' AND @StatusCode=N'Processed' AND PayoutDate=@PayoutDate));
+IF @@ROWCOUNT<>1 THROW 52726,'This payout cannot transition from its current state.',1;
+IF @StatusCode=N'Processed'
+BEGIN
+    UPDATE Commission.CommissionTransaction SET StatusCode=N'Paid',ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId
+    WHERE TenantId=@TenantId AND TransactionId=@TransactionId AND PayoutId=@Id AND IsDeleted=0 AND StatusCode=N'Approved';
+    IF @@ROWCOUNT<>1 THROW 52727,'The approved commission changed during processing.',1;
+END;
+COMMIT;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.PayeeId, request.PayoutDate, request.TotalAmount, request.StatusCode, request.ProcessedDateUtc, request.Notes }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.TransactionId, request.PayeeId, request.PayoutDate, request.TotalAmount, request.StatusCode, request.Notes, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     private async Task EnsureSchemaAndSeedAsync(Guid? tenantId, CancellationToken cancellationToken)
@@ -95,22 +133,7 @@ BEGIN
     IF COL_LENGTH(N'Commission.CommissionPayout', N'IsDeleted') IS NULL ALTER TABLE Commission.CommissionPayout ADD IsDeleted BIT NOT NULL CONSTRAINT DF_CommissionPayout_IsDeleted DEFAULT 0;
 END;
 
-IF @TenantId IS NOT NULL AND @TenantId <> '00000000-0000-0000-0000-000000000000'
-BEGIN
-    EXEC sp_executesql N'
-    IF NOT EXISTS (SELECT 1 FROM Commission.CommissionPayout WHERE TenantId = @SeedTenantId AND IsDeleted = 0)
-    BEGIN
-        DECLARE @PayeeId UNIQUEIDENTIFIER = (SELECT TOP 1 PayeeId FROM Commission.CommissionPayee WHERE TenantId = @SeedTenantId AND IsDeleted = 0 ORDER BY CreatedDateUtc);
-        IF @PayeeId IS NOT NULL
-        BEGIN
-            INSERT INTO Commission.CommissionPayout (PayoutId, TenantId, PayeeId, PayoutDate, TotalAmount, StatusCode, ProcessedDateUtc, Notes, CreatedDateUtc, IsDeleted)
-            VALUES
-            (NEWID(), @SeedTenantId, @PayeeId, DATEADD(day, -14, CONVERT(date, SYSUTCDATETIME())), 4500, N''Processed'', DATEADD(day, -13, SYSUTCDATETIME()), N''Seed payout for earned new business commissions'', SYSUTCDATETIME(), 0),
-            (NEWID(), @SeedTenantId, @PayeeId, DATEADD(day, -7, CONVERT(date, SYSUTCDATETIME())), 3100, N''Approved'', NULL, N''Approved payout awaiting payment run'', SYSUTCDATETIME(), 0),
-            (NEWID(), @SeedTenantId, @PayeeId, CONVERT(date, SYSUTCDATETIME()), 2240, N''Draft'', NULL, N''Draft payout for renewal commissions'', SYSUTCDATETIME(), 0);
-        END
-    END', N'@SeedTenantId UNIQUEIDENTIFIER', @SeedTenantId = @TenantId;
-END;";
+";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));

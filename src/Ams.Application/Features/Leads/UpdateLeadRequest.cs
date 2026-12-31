@@ -35,5 +35,7 @@ public sealed class UpdateLeadRequest
     public int? StatusCode { get; set; }
     public Guid? AccountId { get; set; }
     public Guid? AssignedToUserId { get; set; }
+    [StringLength(2000)]
+    public string? AssignmentNotes { get; set; }
     public Guid? UpdatedByUserId { get; set; }
 }

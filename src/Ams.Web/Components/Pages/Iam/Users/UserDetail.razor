@@ -8,6 +8,8 @@
 @inject CurrentUserContext CurrentUser
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
+@inject IAuthorizationService Authorization
+@inject AuthenticationStateProvider AuthenticationState
 
 <PageTitle>@PageTitle - User Security</PageTitle>
 
@@ -66,8 +68,11 @@ else
             @KpiCard("overview", "Security Score", RiskScore(_user).ToString(), RiskLevel(_user), "bi-shield-fill", RiskTone(_user))
             @KpiCard("access", "Roles", RoleCount.ToString(), "Assigned role coverage", "bi-people", "blue")
             @KpiCard("permissions", "Permissions", EffectivePermissionCount.ToString(), "Effective permissions", "bi-key", "purple")
-            @KpiCard("scopes", "Scopes", ScopeCount.ToString(), "Access boundaries", "bi-diagram-3", "cyan")
-            @KpiCard("sessions", "Sessions", ActiveSessionCount.ToString(), "Active sign-in sessions", "bi-display", "amber")
+            @KpiCard("scopes", "Scope Records", ScopeCount.ToString(), "Informational only", "bi-diagram-3", "cyan")
+            @if (_canManageSessions)
+            {
+                @KpiCard("sessions", "Sessions", ActiveSessionCount.ToString(), "Active sign-in sessions", "bi-display", "amber")
+            }
             @KpiCard("governance", "Governance", GovernanceSignalCount.ToString(), "Requests and review signals", "bi-clipboard-check", "green")
         </section>
 
@@ -75,13 +80,17 @@ else
             @WorkflowButton("Security review", "Open highest-impact posture signals", "bi-shield-exclamation", () => SetTab("overview"))
             @WorkflowButton("Role assignment", "Grant or revoke role membership", "bi-person-plus", () => SetTab("access"))
             @WorkflowButton("Permission override", "Manage direct grants and denies", "bi-key", () => SetTab("permissions"))
-            @WorkflowButton("Scope boundary", "Limit access to branches, regions, or teams", "bi-diagram-3", () => SetTab("scopes"))
-            @WorkflowButton("Session control", "Revoke sessions or unlock sign-in", "bi-box-arrow-right", () => SetTab("sessions"))
+            @WorkflowButton("Scope records", "Review recorded scopes; they do not restrict access", "bi-diagram-3", () => SetTab("scopes"))
+            @if (_canManageSessions)
+            {
+                @WorkflowButton("Session control", "Revoke sessions or unlock sign-in", "bi-box-arrow-right", () => SetTab("sessions"))
+            }
         </section>
 
         <nav class="udd-tabs" aria-label="User detail views">
             @foreach (var tab in _tabs)
             {
+                if (tab.Key == "sessions" && !_canManageSessions) continue;
                 <button type="button" class="udd-tab @(_activeTab == tab.Key ? "udd-tab--active" : null)" @onclick="() => SetTab(tab.Key)">
                     <i class="bi @tab.Icon" aria-hidden="true"></i>
                     <span>@tab.Label</span>
@@ -166,7 +175,7 @@ else
                     }
                     else if (!_scopes.Any())
                     {
-                        @EmptyState("bi-diagram-3", "No scopes assigned", "Add scope boundaries for branch, department, region, or team-based access.")
+                        @EmptyState("bi-diagram-3", "No scopes recorded", "Scope records are informational and do not change access.")
                     }
                     else
                     {
@@ -248,7 +257,22 @@ else
 
 @if (_showAddScope)
 {
-    <div class="udd-modal-backdrop" role="presentation" @onclick="CloseAddScope"><div class="udd-modal udd-modal--sm" role="dialog" aria-modal="true" @onclick:stopPropagation="true"><div class="udd-modal__header"><i class="bi bi-diagram-3" aria-hidden="true"></i><span>Add access scope</span><button type="button" class="udd-icon-btn udd-icon-btn--light ms-auto" @onclick="CloseAddScope"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div><EditForm Model="_scopeForm" OnValidSubmit="SaveScopeAsync"><DataAnnotationsValidator /><div class="udd-modal__body"><div class="udd-form-grid udd-form-grid--one"><label class="udd-field"><span>Scope Type <em>*</em></span><InputSelect class="form-select" @bind-Value="_scopeForm.ScopeTypeCode"><option value="">Select scope...</option><option value="Branch">Branch</option><option value="Department">Department</option><option value="Region">Region</option><option value="Team">Team</option><option value="Tenant">Tenant</option></InputSelect></label><label class="udd-field"><span>Scope Value <em>*</em></span><InputText class="form-control" @bind-Value="_scopeForm.ScopeValue" placeholder="Branch code, department, region, or team" /></label></div></div><div class="udd-modal__footer"><button type="button" class="udd-btn udd-btn--ghost" @onclick="CloseAddScope">Cancel</button><button type="submit" class="udd-btn udd-btn--primary" disabled="@_busy">Assign Scope</button></div></EditForm></div></div>
+    <div class="udd-modal-backdrop" role="presentation">
+        <div class="udd-modal udd-modal--sm" role="dialog" aria-modal="true" aria-labelledby="udd-scope-title">
+            <div class="udd-modal__header"><i class="bi bi-diagram-3" aria-hidden="true"></i><span id="udd-scope-title">Add scope record</span><button type="button" class="udd-icon-btn udd-icon-btn--light ms-auto" aria-label="Close" @onclick="CloseAddScope"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+            <EditForm Model="_scopeForm" OnValidSubmit="SaveScopeAsync">
+                <DataAnnotationsValidator />
+                <div class="udd-modal__body">
+                    <p>This record does not change access or branch and team membership.</p>
+                    <div class="udd-form-grid udd-form-grid--one">
+                        <label class="udd-field"><span>Scope Type <em>*</em></span><InputSelect class="form-select" @bind-Value="_scopeForm.ScopeTypeCode"><option value="">Select scope...</option><option value="Branch">Branch</option><option value="Department">Department</option><option value="Region">Region</option><option value="Team">Team</option><option value="Tenant">Tenant</option></InputSelect></label>
+                        <label class="udd-field"><span>Scope Value <em>*</em></span><InputText class="form-control" @bind-Value="_scopeForm.ScopeValue" placeholder="Branch code, department, region, or team" /></label>
+                    </div>
+                </div>
+                <div class="udd-modal__footer"><button type="button" class="udd-btn udd-btn--ghost" @onclick="CloseAddScope">Cancel</button><button type="submit" class="udd-btn udd-btn--primary" disabled="@_busy">Save Scope Record</button></div>
+            </EditForm>
+        </div>
+    </div>
 }
 
 @if (_showConfirm)
@@ -290,6 +314,7 @@ else
     private bool _permissionsLoading;
     private bool _scopesLoading;
     private bool _sessionsLoading;
+    private bool _canManageSessions;
     private string? _loadError;
     private string _activeTab = "overview";
     private string _permissionSearch = string.Empty;
@@ -323,8 +348,8 @@ else
     private int ActiveSessionCount => _sessions.Count(s => !s.IsRevoked && s.ExpiresDateUtc > DateTime.UtcNow);
     private int GovernanceSignalCount => _accessRequests.Count + _acknowledgements.Count;
     private string ActiveTabTitle => _tabs.FirstOrDefault(t => t.Key == _activeTab)?.Label ?? "Overview";
-    private string ActiveTabHeading => _activeTab switch { "access" => "Role membership", "permissions" => "Permission posture", "scopes" => "Access boundaries", "sessions" => "Session control", "governance" => "Governance intelligence", _ => "Identity posture" };
-    private string ActiveTabDescription => _activeTab switch { "access" => "Review and manage role assignments ranked by access importance.", "permissions" => "Inspect direct overrides and effective permissions inherited from roles.", "scopes" => "Control which organizational boundaries this user can access.", "sessions" => "Monitor active sign-in sessions and revoke access when needed.", "governance" => "Review access requests, acknowledgements, and governance signals.", _ => "Enterprise summary of identity, security, contact, and profile details." };
+    private string ActiveTabHeading => _activeTab switch { "access" => "Role membership", "permissions" => "Permission posture", "scopes" => "Recorded scopes", "sessions" => "Session control", "governance" => "Governance intelligence", _ => "Identity posture" };
+    private string ActiveTabDescription => _activeTab switch { "access" => "Review and manage role assignments ranked by access importance.", "permissions" => "Inspect direct overrides and effective permissions inherited from roles.", "scopes" => "Scope entries are informational. They do not grant or restrict record access and do not change branch or team membership.", "sessions" => "Monitor active sign-in sessions and revoke access when needed.", "governance" => "Review access requests, acknowledgements, and governance signals.", _ => "Enterprise summary of identity, security, contact, and profile details." };
     private string ProfileLocation => string.Join(", ", new[] { _profile?.City, _profile?.StateProvince, _profile?.CountryCode }.Where(x => !string.IsNullOrWhiteSpace(x))).Trim() is { Length: > 0 } value ? value : "-";
     private string PhoneStatusText => IsPhoneValid(_editForm.PhoneNumber) ? $"Phone formatted as {NormalizePhone(_editForm.PhoneNumber)}" : "Enter a valid 10-digit phone number.";
     private string PhoneHintClass => IsPhoneValid(_editForm.PhoneNumber) ? "udd-field-hint udd-hint-good" : "udd-field-hint udd-hint-bad";
@@ -334,6 +359,7 @@ else
         var context = await CurrentUser.RequireAsync();
         _tenantId = context.TenantId;
         _currentUserId = context.UserId;
+        _canManageSessions = (await Authorization.AuthorizeAsync((await AuthenticationState.GetAuthenticationStateAsync()).User, "TenantAdmin")).Succeeded;
         _editContext = new(_editForm);
         _departments = (await Api.GetDepartmentsAsync(_tenantId))?.Where(department => department.IsActive).OrderBy(department => department.DepartmentName).ToList() ?? [];
     }
@@ -398,6 +424,7 @@ else
 
     private async Task LoadSessionsAsync()
     {
+        if (!_canManageSessions) return;
         _sessionsLoading = true;
         try { _sessions = (await Api.SearchUserSessionsAsync(_tenantId, UserId))?.Items.ToList() ?? []; }
         catch { _sessions = []; }

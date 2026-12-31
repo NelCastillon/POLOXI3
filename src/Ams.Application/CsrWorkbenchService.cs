@@ -13,6 +13,6 @@ public sealed class CsrWorkbenchService : ICsrWorkbenchService
         _repository = repository;
     }
 
-    public Task<CsrWorkbenchDto> GetWorkbenchAsync(Guid tenantId, Guid? userId, bool teamScope, string? branchId, string? teamId, CancellationToken cancellationToken = default)
-        => _repository.GetWorkbenchAsync(tenantId, userId, teamScope, branchId, teamId, cancellationToken);
+    public Task<CsrWorkbenchDto> GetWorkbenchAsync(Guid tenantId, Guid userId, bool teamScope, bool canViewAllTeams, Guid? branchId, Guid? teamId, CancellationToken cancellationToken = default)
+        => _repository.GetWorkbenchAsync(tenantId, userId, teamScope, canViewAllTeams, branchId, teamId, cancellationToken);
 }

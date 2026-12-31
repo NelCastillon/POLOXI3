@@ -17,8 +17,7 @@ public sealed class CommissionPayoutBatchRepository : ICommissionPayoutBatchRepo
 
     public async Task<CommissionPayoutBatchDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await EnsureSchemaAndSeedAsync(null, cancellationToken);
-        const string sql = @"SELECT PayoutBatchId, TenantId, BatchReference, PayPeriodStart, PayPeriodEnd, TotalAmount, PayoutCount, StatusCode, ProcessedByUserId, ProcessedDateUtc, CreatedDateUtc FROM Commission.CommissionPayoutBatch WHERE PayoutBatchId = @Id AND IsDeleted = 0;";
+        const string sql = SelectSql + " WHERE PayoutBatchId = @Id AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleOrDefaultAsync<CommissionPayoutBatchDto>(
             new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
@@ -26,13 +25,12 @@ public sealed class CommissionPayoutBatchRepository : ICommissionPayoutBatchRepo
 
     public async Task<PagedResult<CommissionPayoutBatchDto>> SearchAsync(Guid tenantId, string? searchTerm, string? statusCode = null, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
     {
-        await EnsureSchemaAndSeedAsync(tenantId, cancellationToken);
         const string sql = SelectSql + @"
 WHERE TenantId = @TenantId
   AND IsDeleted = 0
   AND (@SearchTerm IS NULL OR @SearchTerm = N'' OR BatchReference LIKE N'%' + @SearchTerm + N'%' OR StatusCode LIKE N'%' + @SearchTerm + N'%')
   AND (@StatusCode IS NULL OR @StatusCode = N'' OR StatusCode = @StatusCode)
-ORDER BY PayPeriodEnd DESC, CreatedDateUtc DESC
+ORDER BY PayPeriodEnd DESC, CreatedDateUtc DESC, PayoutBatchId
 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 
 SELECT COUNT(1)
@@ -67,19 +65,13 @@ WHERE TenantId = @TenantId
 
     public async Task<Guid> CreateAsync(CreateCommissionPayoutBatchRequest request, CancellationToken cancellationToken = default)
     {
-        await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
         var id = Guid.NewGuid();
-        const string sql = @"
-IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'BatchNumber') IS NOT NULL
-BEGIN
-    INSERT INTO Commission.CommissionPayoutBatch (PayoutBatchId, TenantId, BatchNumber, BatchReference, PayPeriodStart, PayPeriodEnd, TotalAmount, PayoutCount, StatusCode, ProcessedByUserId, ProcessedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (@Id, @TenantId, @BatchReference, @BatchReference, @PayPeriodStart, @PayPeriodEnd, @TotalAmount, @PayoutCount, @StatusCode, @ProcessedByUserId, @ProcessedDateUtc, SYSUTCDATETIME(), @CreatedByUserId, 0);
-END
-ELSE
-BEGIN
-    INSERT INTO Commission.CommissionPayoutBatch (PayoutBatchId, TenantId, BatchReference, PayPeriodStart, PayPeriodEnd, TotalAmount, PayoutCount, StatusCode, ProcessedByUserId, ProcessedDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (@Id, @TenantId, @BatchReference, @PayPeriodStart, @PayPeriodEnd, @TotalAmount, @PayoutCount, @StatusCode, @ProcessedByUserId, @ProcessedDateUtc, SYSUTCDATETIME(), @CreatedByUserId, 0);
-END;";
+        const string sql = DraftSql + @"
+INSERT Commission.CommissionPayoutBatch(CommissionPayoutBatchId,PayoutBatchId,TenantId,BatchNumber,BatchReference,PeriodStartDate,PeriodEndDate,PayPeriodStart,PayPeriodEnd,TotalPayoutAmount,TotalAmount,PayoutCount,StatusCodeId,StatusCode,CurrencyCode,CreatedDateUtc,CreatedByUserId,IsDeleted)
+SELECT @Id,@Id,@TenantId,@BatchReference,@BatchReference,@PayPeriodStart,@PayPeriodEnd,@PayPeriodStart,@PayPeriodEnd,@TotalAmount,@TotalAmount,@PayoutCount,@DraftId,@StatusCode,c.CurrencyCode,SYSUTCDATETIME(),@CreatedByUserId,0
+FROM Core.Tenant t JOIN Master.Currency c ON c.CurrencyCode=COALESCE(NULLIF(t.DefaultCurrencyCode,''),t.CurrencyCode) AND c.IsActive=1
+WHERE t.TenantId=@TenantId;
+IF @@ROWCOUNT<>1 THROW 52746,'Configure an active tenant currency before creating a payout batch.',1;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.BatchReference, request.PayPeriodStart, request.PayPeriodEnd, request.TotalAmount, request.PayoutCount, request.StatusCode, request.ProcessedByUserId, request.ProcessedDateUtc, request.CreatedByUserId }, cancellationToken: cancellationToken));
         return id;
@@ -87,118 +79,30 @@ END;";
 
     public async Task UpdateAsync(Guid id, UpdateCommissionPayoutBatchRequest request, CancellationToken cancellationToken = default)
     {
-        await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
-        const string sql = @"
-IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'BatchNumber') IS NOT NULL
-BEGIN
-    UPDATE Commission.CommissionPayoutBatch
-    SET BatchNumber = @BatchReference,
-        BatchReference = @BatchReference,
-        PayPeriodStart = @PayPeriodStart,
-        PayPeriodEnd = @PayPeriodEnd,
-        TotalAmount = @TotalAmount,
-        PayoutCount = @PayoutCount,
-        StatusCode = @StatusCode,
-        ProcessedByUserId = @ProcessedByUserId,
-        ProcessedDateUtc = @ProcessedDateUtc,
-        ModifiedDateUtc = SYSUTCDATETIME(),
-        ModifiedByUserId = @ModifiedByUserId
-    WHERE PayoutBatchId = @Id AND IsDeleted = 0;
-END
-ELSE
-BEGIN
-    UPDATE Commission.CommissionPayoutBatch
-    SET BatchReference = @BatchReference,
-    PayPeriodStart = @PayPeriodStart,
-    PayPeriodEnd = @PayPeriodEnd,
-    TotalAmount = @TotalAmount,
-    PayoutCount = @PayoutCount,
-    StatusCode = @StatusCode,
-    ProcessedByUserId = @ProcessedByUserId,
-    ProcessedDateUtc = @ProcessedDateUtc,
-    ModifiedDateUtc = SYSUTCDATETIME(),
-        ModifiedByUserId = @ModifiedByUserId
-    WHERE PayoutBatchId = @Id AND IsDeleted = 0;
-END;";
+        const string sql = DraftSql + @"
+UPDATE b SET BatchNumber=@BatchReference,BatchReference=@BatchReference,PeriodStartDate=@PayPeriodStart,PeriodEndDate=@PayPeriodEnd,
+    PayPeriodStart=@PayPeriodStart,PayPeriodEnd=@PayPeriodEnd,TotalAmount=@TotalAmount,TotalPayoutAmount=@TotalAmount,PayoutCount=@PayoutCount,
+    ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@ModifiedByUserId
+FROM Commission.CommissionPayoutBatch b WHERE b.PayoutBatchId=@Id AND b.TenantId=@TenantId AND b.IsDeleted=0 AND b.StatusCodeId=@DraftId
+    AND b.StatusCode=@StatusCode AND b.ProcessedDateUtc IS NULL AND b.ApprovedDateUtc IS NULL AND b.ReleasedDateUtc IS NULL
+    AND b.TotalAmount=b.TotalPayoutAmount
+    AND NOT EXISTS(SELECT 1 FROM Commission.CommissionPayoutItem i WITH(HOLDLOCK) WHERE i.CommissionPayoutBatchId=b.CommissionPayoutBatchId)
+    AND NOT EXISTS(SELECT 1 FROM Commission.CommissionPayoutStatement s WITH(HOLDLOCK) WHERE s.PayoutBatchId=b.PayoutBatchId AND s.TenantId=b.TenantId AND s.IsDeleted=0);
+IF @@ROWCOUNT<>1 THROW 52747,'Only unassigned tenant draft batches can be edited.',1;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.BatchReference, request.PayPeriodStart, request.PayPeriodEnd, request.TotalAmount, request.PayoutCount, request.StatusCode, request.ProcessedByUserId, request.ProcessedDateUtc, request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.BatchReference, request.PayPeriodStart, request.PayPeriodEnd, request.TotalAmount, request.PayoutCount, request.StatusCode, request.ProcessedByUserId, request.ProcessedDateUtc, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
 
     public Task EnsureSeedAsync(Guid tenantId, CancellationToken cancellationToken = default)
-        => EnsureSchemaAndSeedAsync(tenantId, cancellationToken);
+        => Task.CompletedTask;
 
-    private async Task EnsureSchemaAndSeedAsync(Guid? tenantId, CancellationToken cancellationToken)
-    {
-        const string sql = @"
-IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'Commission') EXEC(N'CREATE SCHEMA Commission');
-
-IF OBJECT_ID(N'Commission.CommissionPayoutBatch', N'U') IS NULL
-BEGIN
-    CREATE TABLE Commission.CommissionPayoutBatch
-    (
-        PayoutBatchId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY,
-        TenantId UNIQUEIDENTIFIER NOT NULL,
-        BatchReference NVARCHAR(80) NOT NULL,
-        PayPeriodStart DATE NOT NULL,
-        PayPeriodEnd DATE NOT NULL,
-        TotalAmount DECIMAL(18,2) NOT NULL DEFAULT 0,
-        PayoutCount INT NOT NULL DEFAULT 0,
-        StatusCode NVARCHAR(50) NOT NULL DEFAULT N'Draft',
-        ProcessedByUserId UNIQUEIDENTIFIER NULL,
-        ProcessedDateUtc DATETIME2 NULL,
-        CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
-        CreatedByUserId UNIQUEIDENTIFIER NULL,
-        ModifiedDateUtc DATETIME2 NULL,
-        ModifiedByUserId UNIQUEIDENTIFIER NULL,
-        IsDeleted BIT NOT NULL DEFAULT 0
-    );
-END;
-
-IF OBJECT_ID(N'Commission.CommissionPayoutBatch', N'U') IS NOT NULL
-BEGIN
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'PayoutBatchId') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD PayoutBatchId UNIQUEIDENTIFIER NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'TenantId') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD TenantId UNIQUEIDENTIFIER NOT NULL CONSTRAINT DF_CommissionPayoutBatch_TenantId DEFAULT '00000000-0000-0000-0000-000000000000';
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'BatchReference') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD BatchReference NVARCHAR(80) NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'PayPeriodStart') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD PayPeriodStart DATE NOT NULL CONSTRAINT DF_CommissionPayoutBatch_Start DEFAULT DATEADD(day, -14, CONVERT(date, SYSUTCDATETIME()));
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'PayPeriodEnd') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD PayPeriodEnd DATE NOT NULL CONSTRAINT DF_CommissionPayoutBatch_End DEFAULT CONVERT(date, SYSUTCDATETIME());
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'TotalAmount') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD TotalAmount DECIMAL(18,2) NOT NULL CONSTRAINT DF_CommissionPayoutBatch_Total DEFAULT 0;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'PayoutCount') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD PayoutCount INT NOT NULL CONSTRAINT DF_CommissionPayoutBatch_Count DEFAULT 0;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'StatusCode') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD StatusCode NVARCHAR(50) NOT NULL CONSTRAINT DF_CommissionPayoutBatch_Status DEFAULT N'Draft';
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'ProcessedByUserId') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD ProcessedByUserId UNIQUEIDENTIFIER NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'ProcessedDateUtc') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD ProcessedDateUtc DATETIME2 NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'CreatedDateUtc') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD CreatedDateUtc DATETIME2 NOT NULL CONSTRAINT DF_CommissionPayoutBatch_Created DEFAULT SYSUTCDATETIME();
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'CreatedByUserId') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD CreatedByUserId UNIQUEIDENTIFIER NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'ModifiedDateUtc') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD ModifiedDateUtc DATETIME2 NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'ModifiedByUserId') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD ModifiedByUserId UNIQUEIDENTIFIER NULL;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'IsDeleted') IS NULL ALTER TABLE Commission.CommissionPayoutBatch ADD IsDeleted BIT NOT NULL CONSTRAINT DF_CommissionPayoutBatch_IsDeleted DEFAULT 0;
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'BatchNumber') IS NOT NULL EXEC(N'UPDATE Commission.CommissionPayoutBatch SET BatchReference = BatchNumber WHERE BatchReference IS NULL OR BatchReference = N''''');
-END;
-
-IF @TenantId IS NOT NULL AND @TenantId <> '00000000-0000-0000-0000-000000000000' AND NOT EXISTS (SELECT 1 FROM Commission.CommissionPayoutBatch WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    IF COL_LENGTH(N'Commission.CommissionPayoutBatch', N'BatchNumber') IS NOT NULL
-    BEGIN
-        INSERT INTO Commission.CommissionPayoutBatch (PayoutBatchId, TenantId, BatchNumber, BatchReference, PayPeriodStart, PayPeriodEnd, TotalAmount, PayoutCount, StatusCode, CreatedDateUtc, IsDeleted)
-        VALUES
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(SYSUTCDATETIME(), 'yyyyMM'), N'-001'), CONCAT(N'PAY-', FORMAT(SYSUTCDATETIME(), 'yyyyMM'), N'-001'), DATEADD(day, -14, CONVERT(date, SYSUTCDATETIME())), CONVERT(date, SYSUTCDATETIME()), 18500, 8, N'Draft', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(DATEADD(month, -1, SYSUTCDATETIME()), 'yyyyMM'), N'-001'), CONCAT(N'PAY-', FORMAT(DATEADD(month, -1, SYSUTCDATETIME()), 'yyyyMM'), N'-001'), DATEADD(day, -45, CONVERT(date, SYSUTCDATETIME())), DATEADD(day, -31, CONVERT(date, SYSUTCDATETIME())), 24250, 12, N'Processed', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(DATEADD(month, -2, SYSUTCDATETIME()), 'yyyyMM'), N'-001'), CONCAT(N'PAY-', FORMAT(DATEADD(month, -2, SYSUTCDATETIME()), 'yyyyMM'), N'-001'), DATEADD(day, -75, CONVERT(date, SYSUTCDATETIME())), DATEADD(day, -61, CONVERT(date, SYSUTCDATETIME())), 31100, 16, N'Paid', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(DATEADD(day, 14, SYSUTCDATETIME()), 'yyyyMM'), N'-PRE'), CONCAT(N'PAY-', FORMAT(DATEADD(day, 14, SYSUTCDATETIME()), 'yyyyMM'), N'-PRE'), CONVERT(date, SYSUTCDATETIME()), DATEADD(day, 14, CONVERT(date, SYSUTCDATETIME())), 9800, 5, N'Pending', SYSUTCDATETIME(), 0);
-    END
-    ELSE
-    BEGIN
-        INSERT INTO Commission.CommissionPayoutBatch (PayoutBatchId, TenantId, BatchReference, PayPeriodStart, PayPeriodEnd, TotalAmount, PayoutCount, StatusCode, CreatedDateUtc, IsDeleted)
-        VALUES
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(SYSUTCDATETIME(), 'yyyyMM'), N'-001'), DATEADD(day, -14, CONVERT(date, SYSUTCDATETIME())), CONVERT(date, SYSUTCDATETIME()), 18500, 8, N'Draft', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(DATEADD(month, -1, SYSUTCDATETIME()), 'yyyyMM'), N'-001'), DATEADD(day, -45, CONVERT(date, SYSUTCDATETIME())), DATEADD(day, -31, CONVERT(date, SYSUTCDATETIME())), 24250, 12, N'Processed', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(DATEADD(month, -2, SYSUTCDATETIME()), 'yyyyMM'), N'-001'), DATEADD(day, -75, CONVERT(date, SYSUTCDATETIME())), DATEADD(day, -61, CONVERT(date, SYSUTCDATETIME())), 31100, 16, N'Paid', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, CONCAT(N'PAY-', FORMAT(DATEADD(day, 14, SYSUTCDATETIME()), 'yyyyMM'), N'-PRE'), CONVERT(date, SYSUTCDATETIME()), DATEADD(day, 14, CONVERT(date, SYSUTCDATETIME())), 9800, 5, N'Pending', SYSUTCDATETIME(), 0);
-    END
-END;";
-
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
-    }
+    private const string DraftSql = @"
+DECLARE @DraftId int;
+SELECT @DraftId=s.StatusCodeId FROM Master.StatusCode s JOIN Master.StatusCategory c ON c.StatusCategoryId=s.StatusCategoryId
+WHERE c.CategoryCode=N'COMMISSION_PAYOUT' AND s.StatusCode=N'DRAFT' AND s.IsActive=1 AND s.StatusCode=UPPER(@StatusCode);
+IF @@ROWCOUNT<>1 OR @ProcessedDateUtc IS NOT NULL OR @ProcessedByUserId IS NOT NULL OR @PayPeriodStart>@PayPeriodEnd
+    THROW 52745,'Only configured drafts with valid dates can be saved. Use verified payouts for settlement.',1;
+";
 
     private const string SelectSql = @"
 SELECT PayoutBatchId,
@@ -207,6 +111,7 @@ SELECT PayoutBatchId,
        PayPeriodStart,
        PayPeriodEnd,
        TotalAmount,
+       TotalPayoutAmount,
        PayoutCount,
        StatusCode,
        ProcessedByUserId,

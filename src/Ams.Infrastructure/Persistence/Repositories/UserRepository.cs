@@ -9,6 +9,20 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 
 public sealed class UserRepository : IUserRepository
 {
+    private const string CurrentRoles = """
+OUTER APPLY (
+    SELECT COUNT(1) AS AssignedRoleCount,
+           STRING_AGG(CONVERT(nvarchar(max), r.RoleName), ',') AS AssignedRoleNames,
+           STRING_AGG(CONVERT(nvarchar(max), r.RoleCode), ',') AS AssignedRoleCodes
+    FROM IAM.UserRole ur
+    JOIN IAM.Role r ON r.RoleId = ur.RoleId AND (r.TenantId = u.TenantId OR r.TenantId IS NULL)
+    WHERE ur.UserId = u.UserId AND ur.TenantId = u.TenantId AND ur.IsActive = 1 AND ur.IsDeleted = 0
+      AND ur.EffectiveStartDateUtc <= SYSUTCDATETIME()
+      AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())
+      AND r.IsActive = 1 AND r.IsDeleted = 0 AND CHARINDEX(',', r.RoleCode) = 0
+) roles
+""";
+
     private readonly ISqlConnectionFactory _connectionFactory;
     public UserRepository(ISqlConnectionFactory connectionFactory) => _connectionFactory = connectionFactory;
 
@@ -16,12 +30,11 @@ public sealed class UserRepository : IUserRepository
     {
         const string sql = @"
 SELECT u.UserId, u.TenantId, u.BranchId, u.UserName, u.Email, u.FullName, u.DisplayName, u.PhoneNumber, u.UserTypeCode, u.StatusCode, u.MfaEnabled, u.TimeZoneCode, u.LocaleCode, u.DepartmentId, COALESCE(d.DepartmentName,u.Department) Department, u.JobTitleId, COALESCE(j.JobTitleName,u.JobTitle) JobTitle, u.PasswordChangedDateUtc, u.IsLockedOut, u.LockoutEndDateUtc, u.FailedLoginAttempts, u.LastLoginDateUtc, u.CreatedDateUtc, u.ModifiedDateUtc,
-       (SELECT COUNT(1) FROM IAM.UserRole ur WHERE ur.UserId = u.UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0) AS AssignedRoleCount,
-       (SELECT STRING_AGG(r.RoleName, ',') FROM IAM.UserRole ur JOIN IAM.Role r ON r.RoleId = ur.RoleId WHERE ur.UserId = u.UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0) AS AssignedRoleNames,
-       (SELECT STRING_AGG(r.RoleCode, ',') FROM IAM.UserRole ur JOIN IAM.Role r ON r.RoleId = ur.RoleId WHERE ur.UserId = u.UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0) AS AssignedRoleCodes
+       roles.AssignedRoleCount, roles.AssignedRoleNames, roles.AssignedRoleCodes
 FROM IAM.[User] u
 LEFT JOIN Agency.Department d ON d.DepartmentId=u.DepartmentId AND d.TenantId=u.TenantId AND d.IsDeleted=0
 LEFT JOIN IAM.JobTitle j ON j.JobTitleId=u.JobTitleId AND j.TenantId=u.TenantId AND j.IsDeleted=0
+" + CurrentRoles + @"
 WHERE u.UserId = @Id AND u.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleOrDefaultAsync<UserDto>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
@@ -32,12 +45,11 @@ WHERE u.UserId = @Id AND u.IsDeleted = 0;";
         var sql = @"
 ;WITH Cte AS (
     SELECT u.UserId, u.TenantId, u.BranchId, u.UserName, u.Email, u.FullName, u.DisplayName, u.PhoneNumber, u.UserTypeCode, u.StatusCode, u.MfaEnabled, u.TimeZoneCode, u.LocaleCode, u.DepartmentId, COALESCE(d.DepartmentName,u.Department) Department, u.JobTitleId, COALESCE(j.JobTitleName,u.JobTitle) JobTitle, u.PasswordChangedDateUtc, u.IsLockedOut, u.LockoutEndDateUtc, u.FailedLoginAttempts, u.LastLoginDateUtc, u.CreatedDateUtc, u.ModifiedDateUtc,
-           (SELECT COUNT(1) FROM IAM.UserRole ur WHERE ur.UserId = u.UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0) AS AssignedRoleCount,
-           (SELECT STRING_AGG(r.RoleName, ',') FROM IAM.UserRole ur JOIN IAM.Role r ON r.RoleId = ur.RoleId WHERE ur.UserId = u.UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0) AS AssignedRoleNames,
-           (SELECT STRING_AGG(r.RoleCode, ',') FROM IAM.UserRole ur JOIN IAM.Role r ON r.RoleId = ur.RoleId WHERE ur.UserId = u.UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0) AS AssignedRoleCodes
+           roles.AssignedRoleCount, roles.AssignedRoleNames, roles.AssignedRoleCodes
     FROM IAM.[User] u
     LEFT JOIN Agency.Department d ON d.DepartmentId=u.DepartmentId AND d.TenantId=u.TenantId AND d.IsDeleted=0
     LEFT JOIN IAM.JobTitle j ON j.JobTitleId=u.JobTitleId AND j.TenantId=u.TenantId AND j.IsDeleted=0
+" + CurrentRoles + @"
     WHERE u.TenantId = @TenantId AND u.IsDeleted = 0
       AND (@SearchTerm IS NULL OR @SearchTerm = '' OR u.FullName LIKE '%' + @SearchTerm + '%' OR u.Email LIKE '%' + @SearchTerm + '%' OR u.UserName LIKE '%' + @SearchTerm + '%')
 )
@@ -212,11 +224,13 @@ ORDER BY u.FullName;";
     public async Task<Guid> GrantPermissionAsync(GrantUserPermissionRequest request, CancellationToken cancellationToken = default)
     {
         var id = Guid.NewGuid();
-        const string sql = @"INSERT INTO IAM.UserPermission
-VALUES (@UserPermissionId, @TenantId, @UserId, @PermissionId, @IsGranted, @GrantedByUserId, GETUTCDATE(), @ExpiresDateUtc, GETUTCDATE(), 0);";
+        const string sql = @"INSERT INTO IAM.UserPermission (UserPermissionId,TenantId,UserId,PermissionId,IsGranted,GrantedByUserId,GrantedDateUtc,EffectiveStartDateUtc,ExpiresDateUtc,Reason,CreatedDateUtc,IsDeleted)
+SELECT @UserPermissionId,@TenantId,@UserId,@PermissionId,@IsGranted,@GrantedByUserId,SYSUTCDATETIME(),@EffectiveStartDateUtc,@ExpiresDateUtc,@Reason,SYSUTCDATETIME(),0
+FROM IAM.[User] u JOIN IAM.Permission p ON p.PermissionId=@PermissionId AND (p.TenantId=u.TenantId OR p.TenantId IS NULL) AND p.IsActive=1 AND p.IsDeleted=0
+WHERE u.UserId=@UserId AND u.TenantId=@TenantId AND u.IsDeleted=0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserPermissionId = id, request.TenantId, request.UserId, request.PermissionId, request.IsGranted, request.GrantedByUserId, request.ExpiresDateUtc }, cancellationToken: cancellationToken));
-        return id;
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { UserPermissionId = id, request.TenantId, request.UserId, request.PermissionId, request.IsGranted, request.GrantedByUserId, request.EffectiveStartDateUtc, request.ExpiresDateUtc, request.Reason }, cancellationToken: cancellationToken));
+        return affected == 1 ? id : Guid.Empty;
     }
 
     public async Task RevokePermissionAsync(Guid userPermissionId, Guid? revokedByUserId, CancellationToken cancellationToken = default)

@@ -1,4 +1,5 @@
 @page "/tenant/dashboard/alerts"
+@attribute [Authorize(Policy = Ams.Application.Common.AgencyDashboardAccess.Admin)]
 @page "/tenant/portal/alerts"
 @namespace Ams.Web.Components.Pages.Tenant.Dashboard
 @using System.Globalization
@@ -23,7 +24,7 @@
 
 @if (_showConfirm && _confirmAction is not null)
 {
-    <div class="al-modal-backdrop" role="presentation" @onclick="CancelConfirm">
+    <div class="al-modal-backdrop" role="presentation">
         <div class="al-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="alertConfirmTitle" @onclick:stopPropagation="true">
             <span class="al-confirm-icon al-confirm-@_confirmAction.Kind"><i class="bi @_confirmAction.Icon" aria-hidden="true"></i></span>
             <h2 id="alertConfirmTitle">@_confirmAction.Title</h2>
@@ -78,7 +79,7 @@
         <section class="al-kpi-strip" aria-label="Alert KPI filters">
             @foreach (var metric in Metrics)
             {
-                <button type="button" class="@MetricCardClass(metric)" title="@metric.Caption" @onclick="@(() => SetFilter(metric.Filter))">
+                <button type="button" class="@MetricCardClass(metric)" aria-pressed="@(_activeFilter == metric.Filter ? "true" : "false")" title="@metric.Caption" @onclick="@(() => SetFilter(metric.Filter))">
                     <span class="al-kpi-icon"><i class="bi @metric.Icon" aria-hidden="true"></i></span>
                     <span><span class="al-kpi-val">@metric.Value</span><span class="al-kpi-lbl">@metric.Label</span><small>@metric.Caption</small></span>
                 </button>
@@ -139,9 +140,17 @@
             }
         </section>
 
-        @if (_alerts.Count == 0)
+        @if (_loadError is not null)
         {
-            <section class="al-empty-state"><i class="bi bi-check-circle" aria-hidden="true"></i><strong>No alerts available</strong><span>No alert records matched this tenant. Sync tenant monitoring data or seed alert records to activate the command center.</span><button type="button" class="al-btn al-btn--primary" @onclick="LoadAsync">Retry sync</button></section>
+            <section class="al-empty-state"><strong>Alert data unavailable</strong><button type="button" class="al-btn al-btn--primary" @onclick="LoadAsync">Retry</button></section>
+        }
+        else if (_alerts.Count == 0)
+        {
+            <section class="al-empty-state"><i class="bi bi-check-circle" aria-hidden="true"></i><strong>No alerts recorded</strong><span>This tenant has no alert records.</span></section>
+        }
+        else if (SearchResultCount == 0)
+        {
+            <section class="al-empty-state"><i class="bi bi-search" aria-hidden="true"></i><strong>No alerts match this view</strong><span>Clear the current filters to see the full tenant queue.</span><button type="button" class="al-btn al-btn--primary" @onclick="ResetFilters">Clear filters</button></section>
         }
         else
         {
@@ -158,7 +167,7 @@
                     }
                     else if (_view == "critical")
                     {
-                        <div class="al-section-head"><div><h2>Critical and high alerts</h2><p>Urgent alerts ranked by severity, status, escalation, and age.</p></div><button type="button" class="al-btn al-btn--ghost al-btn--sm" @onclick='() => SetFilter("critical")'>Critical Filter</button></div>
+                        <div class="al-section-head"><div><h2>Active critical alerts</h2><p>Critical alerts ranked by status, escalation, and age.</p></div></div>
                         <div class="al-card-grid">
                             @foreach (var alert in CriticalRows)
                             {
@@ -230,9 +239,9 @@
                         <div class="al-rules-card"><header><strong>Recommended actions</strong><span>@PriorityLabel(_selected)</span></header>@foreach (var action in RecommendedActions(_selected)) { <p><em>@action</em><span>active</span></p> }</div>
                         <div class="al-notes-card"><strong>Workflow notes</strong><p>@(_selected.Notes ?? "No workflow notes recorded for this alert.")</p><small>Triggered @FormatDateTime(_selected.TriggeredDateUtc)</small></div>
                         <div class="al-detail-actions">
-                            <button type="button" class="al-btn al-btn--ghost" @onclick='() => ConfirmAssignToMe(_selected)' disabled="@IsResolved(_selected)"><i class="bi bi-person-check" aria-hidden="true"></i> Assign to me</button>
-                            <button type="button" class="al-btn al-btn--ghost" @onclick='() => ConfirmAcknowledge(_selected)' disabled="@IsResolved(_selected)"><i class="bi bi-check2-circle" aria-hidden="true"></i> Acknowledge</button>
-                            <button type="button" class="al-btn al-btn--ghost" @onclick='() => ConfirmEscalate(_selected)' disabled="@IsResolved(_selected)"><i class="bi bi-arrow-up-circle" aria-hidden="true"></i> Escalate</button>
+                            <button type="button" class="al-btn al-btn--ghost" @onclick='() => ConfirmAssignToMe(_selected)' disabled="@(_busy || IsResolved(_selected) || _selected.OwnerUserId == _tenantAdminUserId)"><i class="bi bi-person-check" aria-hidden="true"></i> Assign to me</button>
+                            <button type="button" class="al-btn al-btn--ghost" @onclick='() => ConfirmAcknowledge(_selected)' disabled="@(_busy || !CanAcknowledge(_selected))"><i class="bi bi-check2-circle" aria-hidden="true"></i> Acknowledge</button>
+                            <button type="button" class="al-btn al-btn--ghost" @onclick='() => ConfirmEscalate(_selected)' disabled="@(_busy || IsResolved(_selected) || _selected.EscalatedDateUtc.HasValue)"><i class="bi bi-arrow-up-circle" aria-hidden="true"></i> Escalate</button>
                             <button type="button" class="al-btn al-btn--primary" @onclick='() => ConfirmResolve(_selected)' disabled="@IsResolved(_selected)"><i class="bi bi-check-circle" aria-hidden="true"></i> Resolve</button>
                         </div>
                     }
@@ -266,9 +275,9 @@
 
     private string ToastIconClass => _toastKind switch { "danger" => "bi-exclamation-triangle-fill", "warning" => "bi-exclamation-circle-fill", _ => "bi-check-circle-fill" };
     private int SearchResultCount => _view switch { "critical" => CriticalRows.Count, "assigned" => OwnershipRows.Count, _ => FilteredAlerts.Count };
-    private int OpenCount => _alerts.Count(a => IsOpenStatus(a.StatusCode));
-    private int CriticalCount => _alerts.Count(a => a.SeverityCode.Equals("Critical", StringComparison.OrdinalIgnoreCase));
-    private int HighCount => _alerts.Count(a => a.SeverityCode.Equals("High", StringComparison.OrdinalIgnoreCase));
+    private int OpenCount => _alerts.Count(a => !IsResolved(a));
+    private int CriticalCount => _alerts.Count(IsActiveCritical);
+    private int HighCount => _alerts.Count(a => !IsResolved(a) && a.SeverityCode.Equals("High", StringComparison.OrdinalIgnoreCase));
     private int UnassignedCount => _alerts.Count(a => a.OwnerUserId is null && !IsResolved(a));
     private int EscalatedCount => _alerts.Count(a => a.EscalatedDateUtc.HasValue);
     private int StaleCount => _alerts.Count(a => !IsResolved(a) && AlertAgeHours(a) >= 24);
@@ -290,8 +299,8 @@
     ];
 
     private IReadOnlyList<AlertDto> FilteredAlerts => ApplyAlertFilters(_alerts).ToList();
-    private IReadOnlyList<AlertDto> CriticalRows => ApplyAlertFilters(_alerts.Where(a => SeverityOrder(a.SeverityCode) <= 1)).ToList();
-    private IReadOnlyList<AlertDto> OwnershipRows => ApplyAlertFilters(_alerts.Where(a => a.OwnerUserId is null || a.OwnerUserId == _tenantAdminUserId || a.StatusCode.Equals("Acknowledged", StringComparison.OrdinalIgnoreCase))).ToList();
+    private IReadOnlyList<AlertDto> CriticalRows => ApplyAlertFilters(_alerts.Where(IsActiveCritical)).ToList();
+    private IReadOnlyList<AlertDto> OwnershipRows => ApplyAlertFilters(_alerts.Where(a => !IsResolved(a))).ToList();
     private IReadOnlyList<DistributionRow> SeverityDistribution => BuildDistribution(_alerts, a => string.IsNullOrWhiteSpace(a.SeverityCode) ? "Unknown" : a.SeverityCode, SeverityBadgeClass);
     private IReadOnlyList<DistributionRow> StatusDistribution => BuildDistribution(_alerts, a => string.IsNullOrWhiteSpace(a.StatusCode) ? "Unknown" : a.StatusCode, StatusBadgeClass);
     private IReadOnlyList<DistributionRow> ServiceDistribution => BuildDistribution(_alerts, a => string.IsNullOrWhiteSpace(a.ServiceName) ? "Unknown" : a.ServiceName, _ => "al-badge-info").Take(8).ToList();
@@ -310,8 +319,16 @@
         try
         {
             if (_tenantId == Guid.Empty) await ResolveCurrentUserContextAsync();
-            var result = await Api.SearchAlertsAsync(tenantId: _tenantId, pageSize: 250);
-            _alerts = result?.Items?.ToList() ?? [];
+            const int pageSize = 250;
+            var alerts = new List<AlertDto>();
+            for (var page = 1; ; page++)
+            {
+                var result = await Api.SearchAlertsAsync(tenantId: _tenantId, pageNumber: page, pageSize: pageSize)
+                    ?? throw new InvalidOperationException("The alert service did not return a page.");
+                alerts.AddRange(result.Items);
+                if (result.Items.Count < pageSize || (long)page * pageSize >= result.TotalCount) break;
+            }
+            _alerts = alerts.DistinctBy(a => a.AlertId).ToList();
             _selected = _selected is null ? FilteredAlerts.FirstOrDefault() : _alerts.FirstOrDefault(a => a.AlertId == _selected.AlertId) ?? FilteredAlerts.FirstOrDefault();
         }
         catch (Exception ex)
@@ -341,8 +358,8 @@
 
         query = _activeFilter switch
         {
-            "open" => query.Where(a => IsOpenStatus(a.StatusCode)),
-            "critical" => query.Where(a => a.SeverityCode.Equals("Critical", StringComparison.OrdinalIgnoreCase) || a.SeverityCode.Equals("High", StringComparison.OrdinalIgnoreCase)),
+            "open" => query.Where(a => !IsResolved(a)),
+            "critical" => query.Where(IsActiveCritical),
             "unassigned" => query.Where(a => a.OwnerUserId is null && !IsResolved(a)),
             "stale" => query.Where(a => !IsResolved(a) && AlertAgeHours(a) >= 24),
             "escalated" => query.Where(a => a.EscalatedDateUtc.HasValue),
@@ -377,7 +394,11 @@
     private void ShowToast(string message, string kind) { _toastMessage = message.Length <= 140 ? message : $"{message[..137]}..."; _toastKind = ToastKind(kind); _toastVisible = true; }
     private void HideToast() => _toastVisible = false;
 
-    private void ConfirmAcknowledge(AlertDto alert) => OpenConfirm(new("Acknowledge alert", $"Acknowledge {alert.AlertName} and mark it as owned for follow-up?", "Acknowledge", "al-btn--primary", "bi-check2-circle", "success", () => AcknowledgeAsync(alert)));
+    private static bool CanAcknowledge(AlertDto alert) => !IsResolved(alert) && alert.StatusCode.Equals("Open", StringComparison.OrdinalIgnoreCase);
+    private void ConfirmAcknowledge(AlertDto alert)
+    {
+        if (CanAcknowledge(alert)) OpenConfirm(new("Acknowledge alert", $"Mark {alert.AlertName} as reviewed? Its owner will not change.", "Acknowledge", "al-btn--primary", "bi-check2-circle", "success", () => AcknowledgeAsync(alert)));
+    }
     private void ConfirmResolve(AlertDto alert) => OpenConfirm(new("Resolve alert", $"Resolve {alert.AlertName}? This will close the active alert workflow.", "Resolve", "al-btn--primary", "bi-check-circle", "success", () => ResolveAsync(alert)));
     private void ConfirmAssignToMe(AlertDto alert) => OpenConfirm(new("Assign alert", $"Assign {alert.AlertName} to you for ownership?", "Assign to me", "al-btn--primary", "bi-person-check", "info", () => AssignToMeAsync(alert)));
     private void ConfirmEscalate(AlertDto alert) => OpenConfirm(new("Escalate alert", $"Escalate {alert.AlertName} to Critical severity?", "Escalate", "al-btn--danger", "bi-arrow-up-circle", "danger", () => EscalateAsync(alert)));
@@ -386,7 +407,7 @@
 
     private async Task ExecuteConfirmedAsync()
     {
-        if (_confirmAction is null) return;
+        if (_busy || _confirmAction is null) return;
         _busy = true;
         try
         {
@@ -407,28 +428,28 @@
 
     private async Task AcknowledgeAsync(AlertDto alert)
     {
-        await Api.AcknowledgeAlertAsync(alert.AlertId, new AcknowledgeAlertRequest { AcknowledgedByUserId = _tenantAdminUserId, Notes = $"Acknowledged from tenant alerts command center on {DateTime.UtcNow:O}." });
+        await Api.AcknowledgeAlertAsync(alert.AlertId, new AcknowledgeAlertRequest());
         await LoadAndSelectAsync(alert.AlertId);
         ShowToast($"{alert.AlertName} acknowledged.", "success");
     }
 
     private async Task ResolveAsync(AlertDto alert)
     {
-        await Api.ResolveAlertAsync(alert.AlertId, new ResolveAlertRequest { ResolvedByUserId = _tenantAdminUserId, Notes = $"Resolved from tenant alerts command center on {DateTime.UtcNow:O}." });
+        await Api.ResolveAlertAsync(alert.AlertId, new ResolveAlertRequest());
         await LoadAndSelectAsync(alert.AlertId);
         ShowToast($"{alert.AlertName} resolved.", "success");
     }
 
     private async Task AssignToMeAsync(AlertDto alert)
     {
-        await Api.AssignAlertAsync(alert.AlertId, new AssignAlertRequest { OwnerUserId = _tenantAdminUserId, Notes = $"Assigned from tenant alerts command center on {DateTime.UtcNow:O}." });
+        await Api.AssignAlertAsync(alert.AlertId, new AssignAlertRequest { OwnerUserId = _tenantAdminUserId });
         await LoadAndSelectAsync(alert.AlertId);
         ShowToast($"{alert.AlertName} assigned to you.", "success");
     }
 
     private async Task EscalateAsync(AlertDto alert)
     {
-        await Api.EscalateAlertAsync(alert.AlertId, new EscalateAlertRequest { SeverityCode = "Critical", Notes = $"Escalated from tenant alerts command center on {DateTime.UtcNow:O}." });
+        await Api.EscalateAlertAsync(alert.AlertId, new EscalateAlertRequest { SeverityCode = "Critical" });
         await LoadAndSelectAsync(alert.AlertId);
         ShowToast($"{alert.AlertName} escalated to Critical.", "warning");
     }
@@ -478,7 +499,8 @@
     private int ViewCount(string view) => view switch { "critical" => CriticalRows.Count, "assigned" => OwnershipRows.Count, "analytics" => _alerts.Count, "table" => FilteredAlerts.Count, _ => FilteredAlerts.Count };
     private bool IsSelected(AlertDto alert) => _selected?.AlertId == alert.AlertId;
     private static bool Contains(string? value, string term) => !string.IsNullOrWhiteSpace(value) && value.Contains(term, StringComparison.OrdinalIgnoreCase);
-    private static bool IsResolved(AlertDto alert) => alert.StatusCode.Equals("Resolved", StringComparison.OrdinalIgnoreCase) || alert.ResolvedDateUtc.HasValue;
+    private static bool IsResolved(AlertDto alert) => !IsOpenStatus(alert.StatusCode) || alert.ResolvedDateUtc.HasValue;
+    private static bool IsActiveCritical(AlertDto alert) => !IsResolved(alert) && alert.SeverityCode.Equals("Critical", StringComparison.OrdinalIgnoreCase);
     private static bool IsOpenStatus(string status) => !status.Equals("Resolved", StringComparison.OrdinalIgnoreCase) && !status.Equals("Closed", StringComparison.OrdinalIgnoreCase);
     private static double AlertAgeHours(AlertDto alert) => Math.Max(0, (DateTime.UtcNow - alert.TriggeredDateUtc).TotalHours);
     private static string WidthPct(double value, double max) => (max <= 0 ? 4 : Math.Max(4, Math.Min(100, value / max * 100))).ToString("F1", CultureInfo.InvariantCulture) + "%";

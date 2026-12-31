@@ -23,26 +23,9 @@
     </div>
 }
 
-@if (_showStatusConfirm && _statusTarget is not null && !string.IsNullOrWhiteSpace(_pendingStatus))
-{
-    <div class="pb-modal-backdrop" role="presentation" @onclick="CancelStatusUpdate">
-        <div class="pb-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="pb-status-title" @onclick:stopPropagation="true">
-            <div class="um-confirm-dialog">
-                <div class="um-confirm-icon @(_pendingStatus == "Paid" ? null : "um-confirm-icon--danger")"><i class="bi @PendingStatusIcon" aria-hidden="true"></i></div>
-                <div class="um-confirm-title" id="pb-status-title">@PendingStatusTitle</div>
-                <div class="um-confirm-body">Mark payout batch <strong>@_statusTarget.BatchReference</strong> for <strong>@_statusTarget.TotalAmount.ToString("C2")</strong> as <strong>@_pendingStatus</strong>?</div>
-                <div class="um-modal-footer">
-                    <button type="button" class="um-btn um-btn-ghost" @onclick="CancelStatusUpdate" disabled="@_busy">Cancel</button>
-                    <button type="button" class="um-btn @(_pendingStatus == "Paid" ? "um-btn-primary" : "um-btn-danger")" @onclick="ExecuteStatusUpdateAsync" disabled="@_busy">@PendingStatusAction</button>
-                </div>
-            </div>
-        </div>
-    </div>
-}
-
 @if (_showModel)
 {
-    <div class="pb-modal-backdrop" role="presentation" @onclick="CloseModel">
+    <div class="pb-modal-backdrop" role="presentation">
         <div class="pb-modal pb-model-modal" role="dialog" aria-modal="true" aria-labelledby="pb-model-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi bi-bar-chart-line" aria-hidden="true"></i>
@@ -73,7 +56,7 @@
 
 @if (_showForm)
 {
-    <div class="pb-modal-backdrop" role="presentation" @onclick="CloseForm">
+    <div class="pb-modal-backdrop" role="presentation">
         <div class="pb-modal pb-action-modal" role="dialog" aria-modal="true" aria-labelledby="pb-form-title" @onclick:stopPropagation="true">
             <div class="um-modal-header">
                 <i class="bi bi-box-seam" aria-hidden="true"></i>
@@ -85,11 +68,11 @@
                 <div class="um-modal-body">
                     <div class="pb-modal-intro">
                         <span><i class="bi bi-shield-check" aria-hidden="true"></i> Payout workflow</span>
-                        <p>Create or update a payout batch by pay period. Processing and paid transitions require confirmation.</p>
+                        <p>Plan a draft by pay period. Saving a batch does not record a payment.</p>
                     </div>
                     <div class="um-form-grid">
                         <div class="um-field"><label>Batch Reference <span class="text-danger">*</span></label><InputText class="form-control" @bind-Value="_form.BatchReference" /></div>
-                        <div class="um-field"><label>Status <span class="text-danger">*</span></label><InputSelect class="form-select" @bind-Value="_form.StatusCode">@foreach (var status in _statuses) { <option value="@status">@status</option> }</InputSelect></div>
+                        <div class="um-field"><label>Status</label><span class="form-control">@_form.StatusCode</span><small>Draft only. Settlement requires verified payout evidence.</small></div>
                         <div class="um-field"><label>Pay Period Start <span class="text-danger">*</span></label><InputDate class="form-control" @bind-Value="_form.PayPeriodStart" /></div>
                         <div class="um-field"><label>Pay Period End <span class="text-danger">*</span></label><InputDate class="form-control" @bind-Value="_form.PayPeriodEnd" /></div>
                         <div class="um-field"><label>Total Amount</label><InputNumber class="form-control" @bind-Value="_form.TotalAmount" /></div>
@@ -129,7 +112,7 @@
 
     <section class="pb-content-layout">
         <div class="pb-grid-wrap">
-            <div class="pb-grid-toolbar"><div><strong>Payout batch register</strong><span>@ActiveFilterText</span></div><div class="pb-toolbar-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters"><i class="bi bi-eraser" aria-hidden="true"></i> Reset</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ProcessSelected" disabled="@(!CanProcessSelected)"><i class="bi bi-gear" aria-hidden="true"></i> Process</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="PaySelected" disabled="@(!CanPaySelected)"><i class="bi bi-cash-stack" aria-hidden="true"></i> Pay</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> Add</button></div></div>
+            <div class="pb-grid-toolbar"><div><strong>Payout batch register</strong><span>@ActiveFilterText</span></div><div class="pb-toolbar-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ResetFilters"><i class="bi bi-eraser" aria-hidden="true"></i> Reset</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> Add</button></div></div>
             @if (_loading)
             {
                 <div class="pb-loading"><i class="bi bi-arrow-repeat pb-spin" aria-hidden="true"></i><strong>Loading payout batches...</strong><span>Syncing schema, seed data, and payout batch register.</span></div>
@@ -140,7 +123,7 @@
             }
             else
             {
-                <div class="pb-table-scroll"><table class="pb-table"><thead><tr><th>Batch</th><th>Period</th><th class="pb-number">Amount</th><th class="pb-number">Payouts</th><th>Status</th><th>Processed</th><th class="pb-actions-col">Actions</th></tr></thead><tbody>@foreach (var item in PagedItems) { <tr class="@RowClass(item)" @onclick="() => SelectBatch(item)"><td><div class="pb-batch-cell"><span class="pb-batch-icon"><i class="bi bi-box-seam" aria-hidden="true"></i></span><span><strong>@item.BatchReference</strong><small>@item.CreatedDateUtc.InZone(Temporal.Zone).ToString("g")</small></span></div></td><td><div class="pb-period-cell"><strong>@item.PayPeriodStart.ToString("MMM d") - @item.PayPeriodEnd.ToString("MMM d, yyyy")</strong><span>@((item.PayPeriodEnd.DayNumber - item.PayPeriodStart.DayNumber + 1).ToString("N0")) day period</span></div></td><td class="pb-number pb-net">@item.TotalAmount.ToString("C0")</td><td class="pb-number">@item.PayoutCount.ToString("N0")</td><td><span class="pb-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td><td>@(item.ProcessedDateUtc?.InZone(Temporal.Zone).ToString("MMM d, yyyy") ?? "-")</td><td><div class="pb-row-acts"><button type="button" class="um-btn um-btn-primary um-btn-xs" title="Inspect" @onclick:stopPropagation="true" @onclick="() => SelectBatch(item)"><i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Process" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Processed")' disabled="@(item.StatusCode == "Processed" || item.StatusCode == "Paid")"><i class="bi bi-gear" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Pay" @onclick:stopPropagation="true" @onclick='() => ConfirmStatusUpdate(item, "Paid")' disabled="@(item.StatusCode == "Paid")"><i class="bi bi-cash-stack" aria-hidden="true"></i></button></div></td></tr> }</tbody></table></div>
+                <div class="pb-table-scroll"><table class="pb-table"><thead><tr><th>Batch</th><th>Period</th><th class="pb-number">Amount</th><th class="pb-number">Payouts</th><th>Status</th><th>Processed</th><th class="pb-actions-col">Actions</th></tr></thead><tbody>@foreach (var item in PagedItems) { <tr class="@RowClass(item)" @onclick="() => SelectBatch(item)"><td><div class="pb-batch-cell"><span class="pb-batch-icon"><i class="bi bi-box-seam" aria-hidden="true"></i></span><span><strong>@item.BatchReference</strong><small>@item.CreatedDateUtc.InZone(Temporal.Zone).ToString("g")</small></span></div></td><td><div class="pb-period-cell"><strong>@item.PayPeriodStart.ToString("MMM d") - @item.PayPeriodEnd.ToString("MMM d, yyyy")</strong><span>@((item.PayPeriodEnd.DayNumber - item.PayPeriodStart.DayNumber + 1).ToString("N0")) day period</span></div></td><td class="pb-number pb-net">@item.TotalAmount.ToString("C0")</td><td class="pb-number">@item.PayoutCount.ToString("N0")</td><td><span class="pb-status-chip @StatusCss(item.StatusCode)">@item.StatusCode</span></td><td>@(item.ProcessedDateUtc?.InZone(Temporal.Zone).ToString("MMM d, yyyy") ?? "-")</td><td><div class="pb-row-acts"><button type="button" class="um-btn um-btn-primary um-btn-xs" title="Inspect" @onclick:stopPropagation="true" @onclick="() => SelectBatch(item)"><i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i></button><button type="button" class="um-btn um-btn-ghost um-btn-xs" title="Edit" @onclick:stopPropagation="true" @onclick="() => OpenEdit(item)"><i class="bi bi-pencil" aria-hidden="true"></i></button></div></td></tr> }</tbody></table></div>
                 <div class="pb-pager"><span>Showing @PageStart-@PageEnd of @_filtered.Count</span><div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="PrevPage" disabled="@(_page == 1)">Previous</button><span>Page @_page of @TotalPages</span><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NextPage" disabled="@(_page >= TotalPages)">Next</button></div></div>
             }
         </div>
@@ -152,10 +135,16 @@
             else
             {
                 <div class="pb-detail-head"><div><span class="pb-detail-eyebrow"><i class="bi bi-box-seam" aria-hidden="true"></i> Batch detail</span><h2>@_selected.BatchReference</h2><div class="pb-detail-meta"><span>@_selected.PayPeriodStart.ToString("MMM d") - @_selected.PayPeriodEnd.ToString("MMM d, yyyy")</span><span class="pb-status-chip @StatusCss(_selected.StatusCode)">@_selected.StatusCode</span></div></div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button></div>
-                <div class="pb-detail-body"><div class="pb-impact-card"><span>Total payout amount</span><strong>@_selected.TotalAmount.ToString("C2")</strong><small>@_selected.PayoutCount.ToString("N0") payouts - @((_selected.PayoutCount <= 0 ? 0 : _selected.TotalAmount / _selected.PayoutCount).ToString("C0")) average</small></div><div class="pb-detail-summary"><div class="pb-meta-row"><span class="pb-meta-lbl">Period Start</span><span class="pb-meta-val">@_selected.PayPeriodStart.ToString("MMM d, yyyy")</span></div><div class="pb-meta-row"><span class="pb-meta-lbl">Period End</span><span class="pb-meta-val">@_selected.PayPeriodEnd.ToString("MMM d, yyyy")</span></div><div class="pb-meta-row"><span class="pb-meta-lbl">Created</span><span class="pb-meta-val">@_selected.CreatedDateUtc.InZone(Temporal.Zone).ToString("g")</span></div><div class="pb-meta-row"><span class="pb-meta-lbl">Processed</span><span class="pb-meta-val">@(_selected.ProcessedDateUtc?.InZone(Temporal.Zone).ToString("g") ?? "Not processed")</span></div></div><div class="pb-note-card"><span><i class="bi bi-diagram-3" aria-hidden="true"></i> Workflow note</span><p>@BatchWorkflowNote(_selected)</p></div><div class="pb-detail-actions"><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="() => OpenEdit(_selected)"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenModel"><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Model</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => ConfirmStatusUpdate(_selected, "Processed")' disabled="@(_selected.StatusCode == "Processed" || _selected.StatusCode == "Paid")"><i class="bi bi-gear" aria-hidden="true"></i> Process</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => ConfirmStatusUpdate(_selected, "Paid")' disabled="@(_selected.StatusCode == "Paid")"><i class="bi bi-cash-stack" aria-hidden="true"></i> Pay</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/commissions/statements")'><i class="bi bi-file-earmark-text" aria-hidden="true"></i> Statements</button></div></div>
+                <div class="pb-detail-body"><div class="pb-impact-card"><span>Total payout amount</span><strong>@_selected.TotalAmount.ToString("C2")</strong><small>@_selected.PayoutCount.ToString("N0") payouts - @((_selected.PayoutCount <= 0 ? 0 : _selected.TotalAmount / _selected.PayoutCount).ToString("C0")) average</small></div><div class="pb-detail-summary"><div class="pb-meta-row"><span class="pb-meta-lbl">Period Start</span><span class="pb-meta-val">@_selected.PayPeriodStart.ToString("MMM d, yyyy")</span></div><div class="pb-meta-row"><span class="pb-meta-lbl">Period End</span><span class="pb-meta-val">@_selected.PayPeriodEnd.ToString("MMM d, yyyy")</span></div><div class="pb-meta-row"><span class="pb-meta-lbl">Created</span><span class="pb-meta-val">@_selected.CreatedDateUtc.InZone(Temporal.Zone).ToString("g")</span></div><div class="pb-meta-row"><span class="pb-meta-lbl">Processed</span><span class="pb-meta-val">@(_selected.ProcessedDateUtc?.InZone(Temporal.Zone).ToString("g") ?? "Not processed")</span></div></div><div class="pb-note-card"><span><i class="bi bi-diagram-3" aria-hidden="true"></i> Workflow note</span><p>@BatchWorkflowNote(_selected)</p></div>
+                </div>
             }
         </aside>
     </section>
+    <div class="alert alert-info">Batches are draft plans. Record settlement against approved commissions with verified payout journals.</div>
+    @foreach (var batch in _items.Where(x => x.HasAmountConflict))
+    {
+        <div class="alert alert-warning" role="alert">@batch.BatchReference: batch amount @batch.TotalAmount.ToString("N2") differs from payout total @batch.TotalPayoutAmount.ToString("N2"). Excluded from funding totals until reconciled.</div>
+    }
 </div>
 
 @code {
@@ -165,19 +154,18 @@
     private List<CommissionPayoutBatchDto> _items = [];
     private List<CommissionPayoutBatchDto> _filtered = [];
     private CommissionPayoutBatchDto? _selected;
-    private CommissionPayoutBatchDto? _statusTarget;
     private PayoutBatchForm _form = new();
     private Guid _editingId = Guid.Empty;
     private string _searchTerm = string.Empty;
     private string _statusFilter = string.Empty;
     private string _kpiFilter = "all";
-    private string? _pendingStatus;
     private int _page = 1;
-    private bool _loading, _busy, _showForm, _showModel, _showStatusConfirm, _toastVisible;
+    private bool _loading, _busy, _showForm, _showModel, _toastVisible;
     private string _toastMessage = string.Empty;
     private string _toastKind = "success";
     private string? _loadError, _formError;
-    private readonly List<string> _statuses = ["Draft", "Pending", "Processed", "Paid"];
+    private List<string> _statuses = [];
+    private string? _draft;
 
     private IEnumerable<CommissionPayoutBatchDto> PagedItems => _filtered.Skip((_page - 1) * PageSize).Take(PageSize);
     private int TotalPages => Math.Max(1, (int)Math.Ceiling(_filtered.Count / (double)PageSize));
@@ -191,29 +179,71 @@
     private int PendingPayouts => _items.Where(x => x.StatusCode == "Pending").Sum(x => x.PayoutCount);
     private int ProcessedPayouts => _items.Where(x => x.StatusCode == "Processed").Sum(x => x.PayoutCount);
     private int PaidPayouts => _items.Where(x => x.StatusCode == "Paid").Sum(x => x.PayoutCount);
-    private decimal DraftAmount => _items.Where(x => x.StatusCode == "Draft").Sum(x => x.TotalAmount);
-    private decimal PendingAmount => _items.Where(x => x.StatusCode == "Pending").Sum(x => x.TotalAmount);
-    private decimal ProcessedAmount => _items.Where(x => x.StatusCode == "Processed").Sum(x => x.TotalAmount);
-    private decimal PaidAmount => _items.Where(x => x.StatusCode == "Paid").Sum(x => x.TotalAmount);
-    private bool CanProcessSelected => _selected is not null && _selected.StatusCode is not "Processed" and not "Paid";
-    private bool CanPaySelected => _selected is not null && _selected.StatusCode != "Paid";
+    private IEnumerable<CommissionPayoutBatchDto> Funding => _items.Where(x => !x.HasAmountConflict);
+    private decimal DraftAmount => Funding.Where(x => x.StatusCode == "Draft").Sum(x => x.TotalAmount);
+    private decimal PendingAmount => Funding.Where(x => x.StatusCode == "Pending").Sum(x => x.TotalAmount);
+    private decimal ProcessedAmount => Funding.Where(x => x.StatusCode == "Processed").Sum(x => x.TotalAmount);
+    private decimal PaidAmount => Funding.Where(x => x.StatusCode == "Paid").Sum(x => x.TotalAmount);
     private string ToastIconClass => _toastKind switch { "danger" => "bi-exclamation-triangle-fill", "warning" => "bi-exclamation-circle-fill", "info" => "bi-info-circle-fill", _ => "bi-check-circle-fill" };
     private string ActiveFilterText => _kpiFilter == "all" ? "All payout batches" : $"Filtered by {_kpiFilter}";
-    private string PendingStatusIcon => _pendingStatus switch { "Processed" => "bi-gear", "Paid" => "bi-cash-stack", "Draft" => "bi-pencil-square", _ => "bi-arrow-repeat" };
-    private string PendingStatusTitle => _pendingStatus switch { "Processed" => "Process Payout Batch", "Paid" => "Mark Batch Paid", "Draft" => "Return Batch to Draft", _ => "Update Batch" };
-    private string PendingStatusAction => _pendingStatus switch { "Processed" => "Process", "Paid" => "Mark Paid", "Draft" => "Return to Draft", _ => "Update" };
-    private IReadOnlyList<KpiModel> Kpis => [new("all", "Batches", _items.Count.ToString("N0"), "All records", "bi-box-seam", "pb-ki-blue"), new("Draft", "Draft", DraftBatches.ToString("N0"), "In build", "bi-pencil-square", "pb-ki-gray"), new("Pending", "Pending", PendingBatches.ToString("N0"), "Needs approval", "bi-hourglass", "pb-ki-amber"), new("Processed", "Processed", ProcessedBatches.ToString("N0"), "Ready to pay", "bi-gear", "pb-ki-purple"), new("Paid", "Paid", PaidBatches.ToString("N0"), "Completed", "bi-check2-circle", "pb-ki-green"), new("amount", "Total $", _items.Sum(x => x.TotalAmount).ToString("C0"), "Batch funding", "bi-currency-dollar", "pb-ki-cyan")];
+    private IReadOnlyList<KpiModel> Kpis => [new("all", "Batches", _items.Count.ToString("N0"), "All records", "bi-box-seam", "pb-ki-blue"), new("Draft", "Draft", DraftBatches.ToString("N0"), "In build", "bi-pencil-square", "pb-ki-gray"), new("Pending", "Pending", PendingBatches.ToString("N0"), "Needs approval", "bi-hourglass", "pb-ki-amber"), new("Processed", "Processed", ProcessedBatches.ToString("N0"), "Ready to pay", "bi-gear", "pb-ki-purple"), new("Paid", "Paid", PaidBatches.ToString("N0"), "Completed", "bi-check2-circle", "pb-ki-green"), new("amount", "Total $", Funding.Sum(x => x.TotalAmount).ToString("C0"), "Batch funding", "bi-currency-dollar", "pb-ki-cyan")];
     private string SearchFilter { get => _searchTerm; set { _searchTerm = value; ApplyFilters(resetPage: true); } }
     private string StatusFilter { get => _statusFilter; set { _statusFilter = value; ApplyFilters(resetPage: true); } }
 
     protected override async Task OnInitializedAsync() { await ResolveCurrentUserContextAsync(); Breadcrumbs.SetCrumbs(new("Home", "/"), new("Commissions", "/commissions2"), new("Payout Batches", "/commissions/payout-batches")); await LoadAsync(); }
-    private async Task LoadAsync() { _loading = true; _loadError = null; try { await Api.EnsureCommissionSeedAsync(_tenantId, _tenantAdminUserId); await Api.EnsureCommissionPayoutBatchesSeedAsync(_tenantId); var batches = await Api.SearchCommissionPayoutBatchesAsync(_tenantId, string.Empty); _items = batches?.Items.OrderBy(x => StatusSort(x.StatusCode)).ThenByDescending(x => x.PayPeriodEnd).ToList() ?? []; ApplyFilters(resetPage: true); EnsureSelectedStillVisible(); } catch (Exception ex) { _loadError = $"Commission payout batches failed to load: {ex.Message}"; ShowToast(_loadError, "danger"); _items = []; _filtered = []; } finally { _loading = false; } }
-    private void ApplyFilters(bool resetPage) { IEnumerable<CommissionPayoutBatchDto> query = _items; if (!string.IsNullOrWhiteSpace(_searchTerm)) { var term = _searchTerm.Trim(); query = query.Where(x => Contains(x.BatchReference, term) || Contains(x.StatusCode, term)); } if (!string.IsNullOrWhiteSpace(_statusFilter)) query = query.Where(x => x.StatusCode == _statusFilter); query = _kpiFilter switch { "Draft" => query.Where(x => x.StatusCode == "Draft"), "Pending" => query.Where(x => x.StatusCode == "Pending"), "Processed" => query.Where(x => x.StatusCode == "Processed"), "Paid" => query.Where(x => x.StatusCode == "Paid"), _ => query }; _filtered = query.OrderBy(x => StatusSort(x.StatusCode)).ThenByDescending(x => x.PayPeriodEnd).ToList(); if (resetPage) _page = 1; if (_page > TotalPages) _page = TotalPages; }
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        _draft = null;
+        try
+        {
+            var options = await Api.GetCommissionFinanceOptionsAsync(_tenantId) ?? [];
+            _draft = options.SingleOrDefault(x => x.GroupCode == "PayoutBatchStatus" && x.Code == "Draft")?.Code;
+            var batches = await Api.SearchCommissionPayoutBatchesAsync(_tenantId, string.Empty);
+            _items = batches?.Items.OrderBy(x => StatusSort(x.StatusCode)).ThenByDescending(x => x.PayPeriodEnd).ToList() ?? [];
+            _statuses = _items.Select(x => x.StatusCode).Distinct().ToList();
+            ApplyFilters(resetPage: true);
+            EnsureSelectedStillVisible();
+        }
+        catch (Exception ex) { _loadError = $"Commission payout batches failed to load: {ex.Message}"; ShowToast(_loadError, "danger"); _items = []; _filtered = []; _selected = null; }
+        finally { _loading = false; }
+    }
+    private void ApplyFilters(bool resetPage)
+    {
+        IEnumerable<CommissionPayoutBatchDto> query = _kpiFilter == "amount" ? Funding : _items;
+        if (!string.IsNullOrWhiteSpace(_searchTerm))
+        {
+            var term = _searchTerm.Trim();
+            query = query.Where(x => Contains(x.BatchReference, term) || Contains(x.StatusCode, term));
+        }
+        if (!string.IsNullOrWhiteSpace(_statusFilter)) query = query.Where(x => x.StatusCode == _statusFilter);
+        if (_kpiFilter is not ("all" or "amount" or "")) query = query.Where(x => x.StatusCode == _kpiFilter);
+        _filtered = query.OrderBy(x => StatusSort(x.StatusCode)).ThenByDescending(x => x.PayPeriodEnd).ToList();
+        if (resetPage) _page = 1;
+        if (_page > TotalPages) _page = TotalPages;
+        EnsureSelectedStillVisible();
+    }
     private void SetKpiFilter(string filter) { _kpiFilter = _kpiFilter == filter && filter != "all" ? "all" : filter; if (_kpiFilter != "amount") _statusFilter = _statuses.Contains(_kpiFilter) ? _kpiFilter : string.Empty; ApplyFilters(resetPage: true); }
     private void ResetFilters() { _searchTerm = string.Empty; _statusFilter = string.Empty; _kpiFilter = "all"; ApplyFilters(resetPage: true); ShowToast("Payout batch filters reset.", "info"); }
     private void SelectBatch(CommissionPayoutBatchDto item) => _selected = item;
-    private void OpenCreate() { _editingId = Guid.Empty; _formError = null; _form = new PayoutBatchForm { BatchReference = $"PAY-{DateTime.UtcNow:yyyyMM}-{Math.Max(_items.Count + 1, 1):000}", PayPeriodStart = DateTime.Today.AddDays(-14), PayPeriodEnd = DateTime.Today, TotalAmount = Math.Max(1000, DraftAmount == 0 ? 18500 : DraftAmount), PayoutCount = Math.Max(1, DraftPayouts == 0 ? 8 : DraftPayouts), StatusCode = "Draft" }; _showForm = true; }
-    private void OpenEdit(CommissionPayoutBatchDto item) { _editingId = item.PayoutBatchId; _formError = null; _form = new PayoutBatchForm { BatchReference = item.BatchReference, PayPeriodStart = item.PayPeriodStart.ToDateTime(TimeOnly.MinValue), PayPeriodEnd = item.PayPeriodEnd.ToDateTime(TimeOnly.MinValue), TotalAmount = item.TotalAmount, PayoutCount = item.PayoutCount, StatusCode = item.StatusCode }; _showForm = true; }
+    private void OpenCreate()
+    {
+        if (_draft is null) { ShowToast("Configure the draft payout status first.", "warning"); return; }
+        _editingId = Guid.Empty;
+        _formError = null;
+        _form = new PayoutBatchForm { BatchReference = string.Empty, StatusCode = _draft };
+        _showForm = true;
+    }
+    private void OpenEdit(CommissionPayoutBatchDto item)
+    {
+        if (item.HasAmountConflict) { ShowToast("Reconcile conflicting payout totals before editing.", "warning"); return; }
+        if (_draft is null || item.StatusCode != _draft) { ShowToast("Only draft batches can be edited.", "warning"); return; }
+        _editingId = item.PayoutBatchId;
+        _formError = null;
+        _form = new PayoutBatchForm { BatchReference = item.BatchReference, PayPeriodStart = item.PayPeriodStart.ToDateTime(TimeOnly.MinValue), PayPeriodEnd = item.PayPeriodEnd.ToDateTime(TimeOnly.MinValue), TotalAmount = item.TotalAmount, PayoutCount = item.PayoutCount, StatusCode = item.StatusCode };
+        _showForm = true;
+    }
     private void CloseForm() { if (_busy) return; _showForm = false; }
     private void OpenModel() => _showModel = true;
     private void CloseModel() => _showModel = false;
@@ -221,17 +251,12 @@
     private Task NotifyValidationAsync(EditContext _) { ShowToast("Please correct validation errors before saving.", "warning"); return Task.CompletedTask; }
     private CreateCommissionPayoutBatchRequest ToCreateRequest() => new() { TenantId = _tenantId, BatchReference = _form.BatchReference, PayPeriodStart = DateOnly.FromDateTime(_form.PayPeriodStart), PayPeriodEnd = DateOnly.FromDateTime(_form.PayPeriodEnd), TotalAmount = _form.TotalAmount, PayoutCount = _form.PayoutCount, StatusCode = _form.StatusCode, ProcessedByUserId = _form.StatusCode is "Processed" or "Paid" ? _tenantAdminUserId : null, ProcessedDateUtc = _form.StatusCode is "Processed" or "Paid" ? DateTime.UtcNow : null, CreatedByUserId = _tenantAdminUserId };
     private UpdateCommissionPayoutBatchRequest ToUpdateRequest() => new() { TenantId = _tenantId, PayoutBatchId = _editingId, BatchReference = _form.BatchReference, PayPeriodStart = DateOnly.FromDateTime(_form.PayPeriodStart), PayPeriodEnd = DateOnly.FromDateTime(_form.PayPeriodEnd), TotalAmount = _form.TotalAmount, PayoutCount = _form.PayoutCount, StatusCode = _form.StatusCode, ProcessedByUserId = _form.StatusCode is "Processed" or "Paid" ? _tenantAdminUserId : null, ProcessedDateUtc = _form.StatusCode is "Processed" or "Paid" ? DateTime.UtcNow : null, ModifiedByUserId = _tenantAdminUserId };
-    private void ProcessSelected() { if (_selected is not null) ConfirmStatusUpdate(_selected, "Processed"); }
-    private void PaySelected() { if (_selected is not null) ConfirmStatusUpdate(_selected, "Paid"); }
-    private void ConfirmStatusUpdate(CommissionPayoutBatchDto item, string status) { _statusTarget = item; _pendingStatus = status; _showStatusConfirm = true; }
-    private void CancelStatusUpdate() { if (_busy) return; _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; }
-    private async Task ExecuteStatusUpdateAsync() { if (_statusTarget is null || string.IsNullOrWhiteSpace(_pendingStatus)) return; _busy = true; var selectedId = _statusTarget.PayoutBatchId; try { await Api.UpdateCommissionPayoutBatchAsync(_statusTarget.PayoutBatchId, new UpdateCommissionPayoutBatchRequest { TenantId = _tenantId, PayoutBatchId = _statusTarget.PayoutBatchId, BatchReference = _statusTarget.BatchReference, PayPeriodStart = _statusTarget.PayPeriodStart, PayPeriodEnd = _statusTarget.PayPeriodEnd, TotalAmount = _statusTarget.TotalAmount, PayoutCount = _statusTarget.PayoutCount, StatusCode = _pendingStatus, ProcessedByUserId = _pendingStatus is "Processed" or "Paid" ? _tenantAdminUserId : _statusTarget.ProcessedByUserId, ProcessedDateUtc = _pendingStatus is "Processed" or "Paid" ? DateTime.UtcNow : _statusTarget.ProcessedDateUtc, ModifiedByUserId = _tenantAdminUserId }); ShowToast($"Payout batch marked {_pendingStatus.ToLowerInvariant()}.", "success"); _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; await LoadAsync(); _selected = _items.FirstOrDefault(x => x.PayoutBatchId == selectedId) ?? _selected; } catch (Exception ex) { ShowToast($"Update failed: {ex.Message}", "danger"); } finally { _busy = false; } }
     private async Task ExportAsync() { if (!_filtered.Any()) { ShowToast("No payout batches are available to export.", "warning"); return; } var csv = new StringBuilder(); csv.AppendLine("PayoutBatchId,BatchReference,PayPeriodStart,PayPeriodEnd,TotalAmount,PayoutCount,Status,ProcessedDate,CreatedDate"); foreach (var item in _filtered) csv.AppendLine(string.Join(',', Csv(item.PayoutBatchId.ToString()), Csv(item.BatchReference), Csv(item.PayPeriodStart.ToString("yyyy-MM-dd")), Csv(item.PayPeriodEnd.ToString("yyyy-MM-dd")), item.TotalAmount, item.PayoutCount, Csv(item.StatusCode), Csv(item.ProcessedDateUtc?.ToString("O") ?? string.Empty), Csv(item.CreatedDateUtc.ToString("O")))); var bytes = Encoding.UTF8.GetBytes(csv.ToString()); await Js.InvokeVoidAsync("amsDownload.downloadBase64", $"commission-payout-batches-{DateTime.UtcNow:yyyyMMddHHmmss}.csv", "text/csv", Convert.ToBase64String(bytes)); ShowToast($"Exported {_filtered.Count:N0} payout batches.", "success"); }
     private void PrevPage() { if (_page > 1) _page--; }
     private void NextPage() { if (_page < TotalPages) _page++; }
     private void HideToast() => _toastVisible = false;
     private void ShowToast(string message, string kind) { _toastMessage = message; _toastKind = kind; _toastVisible = true; }
-    private void EnsureSelectedStillVisible() => _selected = _selected is null ? _filtered.FirstOrDefault() : _items.FirstOrDefault(x => x.PayoutBatchId == _selected.PayoutBatchId) ?? _filtered.FirstOrDefault();
+    private void EnsureSelectedStillVisible() => _selected = _selected is null ? _filtered.FirstOrDefault() : _filtered.FirstOrDefault(x => x.PayoutBatchId == _selected.PayoutBatchId) ?? _filtered.FirstOrDefault();
     private bool ValidateForm() { if (string.IsNullOrWhiteSpace(_form.BatchReference)) { _formError = "Batch Reference is required."; ShowToast(_formError, "warning"); return false; } if (_form.PayPeriodEnd < _form.PayPeriodStart) { _formError = "Pay Period End must be on or after Pay Period Start."; ShowToast(_formError, "warning"); return false; } if (_form.TotalAmount < 0) { _formError = "Total Amount cannot be negative."; ShowToast(_formError, "warning"); return false; } if (_form.PayoutCount < 0) { _formError = "Payout Count cannot be negative."; ShowToast(_formError, "warning"); return false; } return true; }
     private static bool Contains(string? value, string term) => value?.Contains(term, StringComparison.OrdinalIgnoreCase) == true;
     private static int StatusSort(string status) => status switch { "Draft" => 0, "Pending" => 1, "Processed" => 2, "Paid" => 3, _ => 4 };

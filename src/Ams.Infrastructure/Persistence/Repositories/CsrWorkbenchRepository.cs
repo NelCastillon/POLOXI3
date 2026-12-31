@@ -13,9 +13,19 @@ public sealed class CsrWorkbenchRepository : ICsrWorkbenchRepository
         _connectionFactory = connectionFactory;
     }
 
-    public async Task<CsrWorkbenchDto> GetWorkbenchAsync(Guid tenantId, Guid? userId, bool teamScope, string? branchId, string? teamId, CancellationToken cancellationToken = default)
+    public async Task<CsrWorkbenchDto> GetWorkbenchAsync(Guid tenantId, Guid userId, bool teamScope, bool canViewAllTeams, Guid? branchId, Guid? teamId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+DECLARE @AvailableTeams TABLE (TeamId uniqueidentifier PRIMARY KEY, TeamName nvarchar(255) NOT NULL);
+INSERT INTO @AvailableTeams (TeamId, TeamName)
+SELECT t.TeamId, t.TeamName
+FROM Agency.Team t
+WHERE t.TenantId = @TenantId AND t.IsActive = 1 AND t.IsDeleted = 0
+  AND (@CanViewAllTeams = 1 OR EXISTS (
+      SELECT 1 FROM IAM.UserTeam m
+      WHERE m.TenantId = t.TenantId AND m.UserId = @UserId AND m.TeamId = t.TeamId AND m.IsDeleted = 0
+  ));
+
 ;WITH QueueItems AS (
     SELECT
         sr.ServiceRequestId AS ItemId,
@@ -65,22 +75,43 @@ public sealed class CsrWorkbenchRepository : ICsrWorkbenchRepository
         COALESCE(CASE WHEN ISJSON(sr.Description) = 1 THEN JSON_VALUE(sr.Description, '$.notes') END, sr.Description) AS Notes,
         CONCAT('/ops/service-requests?searchTerm=', sr.RequestNumber) AS DetailUrl
     FROM OPS.ServiceRequest sr
-    LEFT JOIN Client.Account a ON a.AccountId = sr.AccountId
-    LEFT JOIN IAM.[User] u ON u.UserId = sr.AssignedToUserId
+    LEFT JOIN Client.Account a ON a.AccountId = sr.AccountId AND a.TenantId = sr.TenantId AND a.IsDeleted = 0
+    LEFT JOIN IAM.[User] u ON u.UserId = sr.AssignedToUserId AND u.TenantId = sr.TenantId AND u.IsDeleted = 0
     WHERE sr.TenantId = @TenantId
       AND sr.IsDeleted = 0
       AND sr.StatusCode NOT IN ('Resolved', 'Closed')
-      AND (@TeamScope = 1 OR @UserId IS NULL OR sr.AssignedToUserId = @UserId)
+      AND (@BranchId IS NULL OR EXISTS (
+          SELECT 1 FROM Agency.Branch b
+          WHERE b.TenantId = sr.TenantId AND b.BranchId = @BranchId AND b.BranchId = u.BranchId
+            AND b.IsActive = 1 AND b.IsDeleted = 0
+      ))
+      AND ((@TeamScope = 0 AND u.UserId = @UserId)
+          OR (@TeamScope = 1 AND (
+              (@CanViewAllTeams = 1 AND @TeamId IS NULL)
+              OR EXISTS (
+                  SELECT 1 FROM IAM.UserTeam assignee
+                  JOIN @AvailableTeams t ON t.TeamId = assignee.TeamId
+                  WHERE assignee.TenantId = sr.TenantId AND assignee.UserId = u.UserId AND assignee.IsDeleted = 0
+                    AND (@TeamId IS NULL OR t.TeamId = @TeamId)
+              )
+          )))
 )
 SELECT TOP 200 *
 FROM QueueItems
 ORDER BY
     CASE Priority WHEN 'Critical' THEN 0 WHEN 'Urgent' THEN 1 WHEN 'High' THEN 2 WHEN 'Normal' THEN 3 ELSE 4 END,
     DueDate,
-    CreatedAt DESC;";
+    CreatedAt DESC;
+
+SELECT BranchId AS Id, BranchName AS Name FROM Agency.Branch
+WHERE TenantId = @TenantId AND IsActive = 1 AND IsDeleted = 0 ORDER BY BranchName, BranchId;
+SELECT TeamId AS Id, TeamName AS Name FROM @AvailableTeams ORDER BY TeamName, TeamId;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var items = (await cn.QueryAsync<CsrWorkbenchItemDto>(new CommandDefinition(sql, new { TenantId = tenantId, UserId = userId, TeamScope = teamScope }, cancellationToken: cancellationToken))).AsList();
+        using var results = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { tenantId, userId, teamScope, canViewAllTeams, branchId, teamId }, cancellationToken: cancellationToken));
+        var items = (await results.ReadAsync<CsrWorkbenchItemDto>()).AsList();
+        var branches = (await results.ReadAsync<CsrWorkbenchFilterOptionDto>()).AsList();
+        var teams = (await results.ReadAsync<CsrWorkbenchFilterOptionDto>()).AsList();
 
         var serviceRequests = items.Where(i => i.QueueCode == "service-requests").ToList();
         var endorsements = items.Where(i => i.QueueCode == "endorsements").ToList();
@@ -91,6 +122,8 @@ ORDER BY
 
         return new CsrWorkbenchDto
         {
+            Branches = branches,
+            Teams = teams,
             Counts = new CsrWorkbenchCountsDto
             {
                 ServiceRequests = serviceRequests.Count,

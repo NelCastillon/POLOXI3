@@ -17,6 +17,7 @@ public sealed class ESignRequestDto
     public string? ProviderStatus { get; init; }
     public string? IdempotencyKey { get; init; }
     public bool IsOverdue { get; init; }
+    public bool CanCancelBeforeDispatch { get; init; }
     public DateTime SentDate { get; init; }
     public DateTime DueDate { get; init; }
     public DateTime? CompletedDate { get; init; }

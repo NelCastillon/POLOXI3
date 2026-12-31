@@ -70,6 +70,8 @@ public sealed class ReportRepository : IReportRepository
                 FROM Core.ReportExecution re
                 INNER JOIN Core.ReportDefinition rd ON rd.ReportDefinitionId = re.ReportDefinitionId
                 WHERE re.TenantId = @TenantId AND re.IsDeleted = 0
+                  AND (rd.TenantId IS NULL OR rd.TenantId = @TenantId)
+                  AND (re.StoragePath IS NULL OR re.StoragePath NOT LIKE '/reports/%')
                   AND (@SearchTerm IS NULL OR rd.ReportName LIKE '%' + @SearchTerm + '%'
                                           OR re.StatusCode  = @SearchTerm)
             )
@@ -79,6 +81,8 @@ public sealed class ReportRepository : IReportRepository
             FROM Core.ReportExecution re
             INNER JOIN Core.ReportDefinition rd ON rd.ReportDefinitionId = re.ReportDefinitionId
             WHERE re.TenantId = @TenantId AND re.IsDeleted = 0
+              AND (rd.TenantId IS NULL OR rd.TenantId = @TenantId)
+              AND (re.StoragePath IS NULL OR re.StoragePath NOT LIKE '/reports/%')
               AND (@SearchTerm IS NULL OR rd.ReportName LIKE '%' + @SearchTerm + '%'
                                       OR re.StatusCode  = @SearchTerm);
             """;

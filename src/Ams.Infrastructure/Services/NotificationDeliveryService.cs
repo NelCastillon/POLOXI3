@@ -4,6 +4,7 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.Communications;
 using Dapper;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace Ams.Infrastructure.Services;
@@ -11,7 +12,8 @@ namespace Ams.Infrastructure.Services;
 public sealed class NotificationDeliveryService(
     ISqlConnectionFactory connectionFactory,
     IDocumentStorageService storage,
-    ILogger<NotificationDeliveryService> logger) : INotificationDeliveryService
+    ILogger<NotificationDeliveryService> logger,
+    IConfiguration? settings = null) : INotificationDeliveryService
 {
     public async Task<Guid> QueueEmailAsync(QueueEmailNotificationRequest request, CancellationToken cancellationToken = default)
     {
@@ -67,7 +69,7 @@ WHERE TenantId=@TenantId AND NotificationId=@NotificationId AND IsDeleted=0 AND 
 SELECT notification.NotificationId,notification.TenantId,notification.RecipientAddress,notification.ReplyToAddress,notification.Subject,notification.Body,notification.IsBodyHtml,notification.AttemptCount,notification.MaxAttempts,
        provider.ProviderCode,provider.EndpointReference,provider.SenderAddress,provider.SenderDisplayName,provider.CredentialReference,provider.ConfigurationJson,provider.RetryDelaySeconds
 FROM Core.Notification notification
-OUTER APPLY(SELECT TOP(1) candidate.* FROM Core.NotificationDeliveryProvider candidate WHERE candidate.ChannelCode=N'Email' AND candidate.IsActive=1 AND candidate.IsDeleted=0 AND (candidate.TenantId=notification.TenantId OR candidate.TenantId IS NULL) ORDER BY CASE WHEN candidate.TenantId=notification.TenantId THEN 0 ELSE 1 END) provider
+OUTER APPLY(SELECT TOP(1) candidate.* FROM Core.NotificationDeliveryProvider candidate WHERE candidate.ChannelCode=N'Email' AND candidate.IsActive=1 AND candidate.IsDeleted=0 AND (candidate.TenantId=notification.TenantId OR candidate.TenantId IS NULL) ORDER BY CASE WHEN candidate.TenantId=notification.TenantId THEN 0 ELSE 1 END,candidate.ProviderCode) provider
 WHERE notification.TenantId=@TenantId AND notification.NotificationId=@NotificationId AND notification.IsDeleted=0;
 SELECT attachment.DocumentId,attachment.StorageReference,attachment.FileName,attachment.ContentType,document.StoragePath
 FROM Core.NotificationAttachment attachment LEFT JOIN DMS.Document document ON document.TenantId=attachment.TenantId AND document.DocumentId=attachment.DocumentId AND document.IsDeleted=0
@@ -83,12 +85,14 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
         if (string.IsNullOrWhiteSpace(item.EndpointReference) || string.IsNullOrWhiteSpace(item.SenderAddress))
             return await FailAsync(connection, item, "SMTP provider configuration is incomplete.", cancellationToken);
 
+        var acceptedBySmtp = false;
         try
         {
             var endpoint = new Uri(item.EndpointReference);
             if (!string.Equals(endpoint.Scheme, "smtp", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("SMTP endpoint must use smtp://.");
             var configuration = System.Text.Json.JsonSerializer.Deserialize<SmtpConfiguration>(item.ConfigurationJson, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
             using var message = new MailMessage { From = new(item.SenderAddress, item.SenderDisplayName), Subject = item.Subject, Body = item.Body, IsBodyHtml = item.IsBodyHtml };
+            await AddCampaignTrackingAsync(connection, item, message, cancellationToken);
             message.To.Add(item.RecipientAddress);
             if (!string.IsNullOrWhiteSpace(item.ReplyToAddress)) message.ReplyToList.Add(item.ReplyToAddress);
             var downloads = new List<DocumentStorageDownloadResult>();
@@ -106,18 +110,24 @@ WHERE attachment.TenantId=@TenantId AND attachment.NotificationId=@NotificationI
                 if (!string.IsNullOrWhiteSpace(configuration.Username)) client.Credentials = new NetworkCredential(configuration.Username, ResolveSecret(item.CredentialReference));
                 if (await CheckCampaignAsync(connection, tenantId, notificationId, cancellationToken) is { } blockedAtSend) return blockedAtSend;
                 await client.SendMailAsync(message, cancellationToken);
+                acceptedBySmtp = true;
+                await connection.ExecuteAsync(new CommandDefinition("UPDATE Core.Notification SET StatusCode=N'Sent',DeliveryStatus=N'Sent',SentDateUtc=SYSUTCDATETIME(),DeliveredDateUtc=SYSUTCDATETIME(),NextAttemptDateUtc=NULL,LeaseOwner=NULL,LeaseExpiresDateUtc=NULL,ErrorMessage=NULL,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND NotificationId=@NotificationId;", new { TenantId = tenantId, NotificationId = notificationId }, cancellationToken: CancellationToken.None));
             }
             finally
             {
                 foreach (var download in downloads) await download.Content.DisposeAsync();
             }
             const string sentSql = """
-UPDATE Core.Notification SET StatusCode=N'Sent',DeliveryStatus=N'Sent',SentDateUtc=SYSUTCDATETIME(),DeliveredDateUtc=SYSUTCDATETIME(),NextAttemptDateUtc=NULL,LeaseOwner=NULL,LeaseExpiresDateUtc=NULL,ErrorMessage=NULL,ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@TenantId AND NotificationId=@NotificationId;
 INSERT Core.NotificationDeliveryAttempt(TenantId,NotificationId,ProviderName,ChannelCode,StatusCode,AttemptDateUtc,CreatedDateUtc,IsDeleted) VALUES(@TenantId,@NotificationId,@ProviderCode,N'Email',N'Sent',SYSUTCDATETIME(),SYSUTCDATETIME(),0);
 INSERT Core.NotificationAuditLog(TenantId,NotificationId,ActionName,Details,CreatedDateUtc,IsDeleted) VALUES(@TenantId,@NotificationId,N'Sent',N'Email sent through shared Notification Platform.',SYSUTCDATETIME(),0);
 """;
             await connection.ExecuteAsync(new CommandDefinition(sentSql, new { TenantId = tenantId, NotificationId = notificationId, item.ProviderCode }, cancellationToken: cancellationToken));
             await ReconcileCampaignAsync(connection, tenantId, notificationId, cancellationToken);
+            return new(notificationId, "Sent", $"smtp:{notificationId}", null, false);
+        }
+        catch (Exception ex) when (acceptedBySmtp)
+        {
+            logger.LogError(ex, "SMTP accepted notification {NotificationId}, but delivery bookkeeping did not finish. Check the persisted notification before retrying.", notificationId);
             return new(notificationId, "Sent", $"smtp:{notificationId}", null, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -136,6 +146,7 @@ INSERT Core.NotificationAuditLog(TenantId,NotificationId,ActionName,Details,Crea
     SELECT TOP(@BatchSize) * FROM Core.Notification WITH(UPDLOCK,READPAST,ROWLOCK)
     WHERE ChannelCode=N'Email' AND DeliveryProvider=N'PLATFORM_SMTP' AND NULLIF(LTRIM(RTRIM(RecipientAddress)),N'') IS NOT NULL
       AND ExternalCorrelationId IS NOT NULL AND IsDeleted=0 AND StatusCode IN(N'Queued',N'Failed',N'Processing') AND AttemptCount<MaxAttempts
+      AND (StatusCode<>N'Failed' OR NextAttemptDateUtc IS NOT NULL)
       AND COALESCE(NextAttemptDateUtc,CreatedDateUtc)<=SYSUTCDATETIME()
       AND (LeaseExpiresDateUtc IS NULL OR LeaseExpiresDateUtc<SYSUTCDATETIME())
     ORDER BY COALESCE(NextAttemptDateUtc,CreatedDateUtc),CreatedDateUtc
@@ -147,6 +158,48 @@ OUTPUT inserted.TenantId,inserted.NotificationId;
         var items = (await connection.QueryAsync<QueueRow>(new CommandDefinition(sql, new { BatchSize = Math.Clamp(batchSize, 1, 100), LeaseOwner = leaseOwner, LeaseSeconds = (int)leaseDuration.TotalSeconds }, cancellationToken: cancellationToken))).AsList();
         foreach (var item in items) await DeliverAsync(item.TenantId, item.NotificationId, cancellationToken);
         return items.Count;
+    }
+
+    private async Task AddCampaignTrackingAsync(System.Data.IDbConnection connection, DeliveryRow item, MailMessage message, CancellationToken ct)
+    {
+        if (message.IsBodyHtml || !Uri.TryCreate(settings?["CampaignTracking:PublicApiBaseUrl"], UriKind.Absolute, out var root)
+            || root.Scheme != Uri.UriSchemeHttps || root.UserInfo.Length != 0 || root.Query.Length != 0 || root.Fragment.Length != 0) return;
+
+        var source = await connection.QuerySingleOrDefaultAsync<TrackingSource>(new CommandDefinition("""
+SELECT r.CampaignRecipientId,c.LandingPageUrl
+FROM Core.Notification n
+JOIN Comms.CampaignRecipientEligibility r ON r.TenantId=n.TenantId AND r.NotificationId=n.NotificationId AND r.ConsentEligible=1
+JOIN Comms.Campaign c ON c.TenantId=r.TenantId AND c.CampaignId=r.CampaignId AND c.IsDeleted=0
+WHERE n.TenantId=@TenantId AND n.NotificationId=@NotificationId AND n.EntityName=N'Campaign' AND n.IsDeleted=0
+AND EXISTS (SELECT 1 FROM Client.AccountCommunicationPreference p WHERE p.TenantId=r.TenantId AND p.AccountId=r.AccountId AND p.ContactId=r.ContactId AND p.ChannelCode=N'EMAIL' AND p.CommunicationPurposeCode=N'CAMPAIGN_TRACKING' AND p.PreferenceStatusCode=N'OPTED_IN' AND p.ConsentDateUtc IS NOT NULL AND p.IsDeleted=0)
+AND NOT EXISTS (SELECT 1 FROM Client.AccountCommunicationPreference p WHERE p.TenantId=r.TenantId AND p.AccountId=r.AccountId AND (p.ContactId=r.ContactId OR p.ContactId IS NULL) AND p.ChannelCode=N'EMAIL' AND p.CommunicationPurposeCode=N'CAMPAIGN_TRACKING' AND p.PreferenceStatusCode=N'OPTED_OUT' AND p.IsDeleted=0);
+""", new { item.TenantId, item.NotificationId }, cancellationToken: ct));
+        if (source is null) return;
+        string? destination = null;
+        var allowedHosts = settings?.GetSection("CampaignTracking:AllowedDestinationHosts").GetChildren().Select(x => x.Value) ?? [];
+        if (Uri.TryCreate(source.LandingPageUrl, UriKind.Absolute, out var target) && target.Scheme == Uri.UriSchemeHttps
+            && target.UserInfo.Length == 0 && target.IsDefaultPort && target.AbsoluteUri.Length <= 2048
+            && allowedHosts.Contains(target.IdnHost, StringComparer.OrdinalIgnoreCase)) destination = target.AbsoluteUri;
+
+        var tracked = await connection.QuerySingleAsync<TrackingLink>(new CommandDefinition("""
+SET XACT_ABORT ON; BEGIN TRAN;
+IF NOT EXISTS(SELECT 1 FROM Comms.CampaignTracking WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND CampaignRecipientId=@CampaignRecipientId AND IsDeleted=0)
+ INSERT Comms.CampaignTracking(CampaignTrackingId,TenantId,CampaignRecipientId,Destination) VALUES(NEWID(),@TenantId,@CampaignRecipientId,@destination);
+SELECT CampaignTrackingId,Destination FROM Comms.CampaignTracking WHERE TenantId=@TenantId AND CampaignRecipientId=@CampaignRecipientId AND IsDeleted=0;
+COMMIT;
+""", new { item.TenantId, source.CampaignRecipientId, destination }, cancellationToken: ct));
+        var trackingUrl = $"{root.AbsoluteUri.TrimEnd('/')}/api/campaign-tracking/{tracked.CampaignTrackingId:D}";
+        var plain = message.Body;
+        var body = WebUtility.HtmlEncode(plain).Replace("\n", "<br>");
+        if (tracked.Destination is not null)
+        {
+            body += $"<p><a href=\"{WebUtility.HtmlEncode(trackingUrl + "/click")}\">View campaign details</a></p>";
+            plain += $"\r\n\r\nView campaign details: {trackingUrl}/click";
+        }
+        body += $"<img src=\"{WebUtility.HtmlEncode(trackingUrl + "/open.gif")}\" width=\"1\" height=\"1\" alt=\"\">";
+        message.Body = string.Empty;
+        message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(plain, System.Text.Encoding.UTF8, "text/plain"));
+        message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(body, System.Text.Encoding.UTF8, "text/html"));
     }
 
     private static async Task<NotificationDeliveryResult?> CheckCampaignAsync(System.Data.IDbConnection connection, Guid tenantId, Guid notificationId, CancellationToken ct)
@@ -203,6 +256,8 @@ INSERT Core.NotificationDeliveryAttempt(TenantId,NotificationId,ProviderName,Cha
     }
 
     private sealed record QueueRow(Guid TenantId, Guid NotificationId);
+    private sealed record TrackingSource(Guid CampaignRecipientId, string? LandingPageUrl);
+    private sealed record TrackingLink(Guid CampaignTrackingId, string? Destination);
     private sealed record AttachmentRow(Guid? DocumentId, string? StorageReference, string FileName, string? ContentType, string? StoragePath);
     private sealed record DeliveryRow(Guid NotificationId, Guid TenantId, string? RecipientAddress, string? ReplyToAddress, string Subject, string Body, bool IsBodyHtml, int AttemptCount, int MaxAttempts, string? ProviderCode, string? EndpointReference, string? SenderAddress, string? SenderDisplayName, string? CredentialReference, string ConfigurationJson, int RetryDelaySeconds);
     private sealed class SmtpConfiguration { public string? Username { get; set; } public bool EnableSsl { get; set; } = true; }

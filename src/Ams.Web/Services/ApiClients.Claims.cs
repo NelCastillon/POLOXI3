@@ -13,6 +13,21 @@ public sealed partial class ApiClient
     public Task<ClaimDetailDto?> GetClaimDetailAsync(Guid tenantId, Guid claimId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<ClaimDetailDto>($"api/claims/{claimId}?tenantId={tenantId}", cancellationToken);
 
+    public async Task<List<ClaimDto>> GetClaimsWorkspaceRowsAsync(Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        const int pageSize = 250;
+        var claims = new Dictionary<Guid, ClaimDto>();
+        for (var page = 1; ; page++)
+        {
+            var result = await SearchClaimsAsync(tenantId, pageNumber: page, pageSize: pageSize, cancellationToken: cancellationToken)
+                ?? throw new InvalidOperationException("No claims response was returned.");
+            foreach (var claim in result.Items) claims[claim.ClaimId] = claim;
+            if (claims.Count == result.TotalCount) return claims.Values.ToList();
+            if (result.Items.Count < pageSize)
+                throw new InvalidOperationException("The claim register changed during refresh. Refresh again to load a complete result.");
+        }
+    }
+
     public Task<List<ClaimOptionDto>?> GetClaimOptionsAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<List<ClaimOptionDto>>($"api/claims/options?tenantId={tenantId}", cancellationToken);
 
@@ -60,6 +75,9 @@ public sealed partial class ApiClient
     public Task<List<LossRunDto>?> GetLossRunsAsync(Guid tenantId, Guid? accountId = null, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<List<LossRunDto>>($"api/claims/loss-runs?tenantId={tenantId}&accountId={accountId}", cancellationToken);
 
+    public Task<List<LossRunLineDto>?> GetLossRunLinesAsync(Guid tenantId, Guid id, CancellationToken cancellationToken = default)
+        => _httpClient.GetFromJsonAsync<List<LossRunLineDto>>($"api/claims/loss-runs/{id}/lines?tenantId={tenantId}", cancellationToken);
+
     public async Task UpdateClaimStatusAsync(Guid claimId, UpdateClaimStatusRequest request, CancellationToken cancellationToken = default)
     {
         var response = await _httpClient.PatchAsJsonAsync($"api/claims/{claimId}/status", request, cancellationToken);
@@ -92,15 +110,15 @@ public sealed partial class ApiClient
     public Task<CatastrophePageDto?> GetCatastrophePageAsync(Guid tenantId, Guid? catEventId = null, CancellationToken cancellationToken = default)
         => _httpClient.GetFromJsonAsync<CatastrophePageDto>($"api/claims/cat/page?tenantId={tenantId}&catEventId={catEventId}", cancellationToken);
 
-    public async Task MarkAffectedInsuredContactedAsync(Guid affectedInsuredId, CancellationToken cancellationToken = default)
+    public async Task MarkAffectedInsuredContactedAsync(Guid tenantId, Guid affectedInsuredId, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PatchAsync($"api/claims/cat/affected/{affectedInsuredId}/contacted", null, cancellationToken);
+        var response = await _httpClient.PatchAsync($"api/claims/cat/affected/{affectedInsuredId}/contacted?tenantId={tenantId}", null, cancellationToken);
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task<int> ApplyGeoTagAsync(Guid catEventId, string? states, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default)
+    public async Task<int> ApplyGeoTagAsync(Guid tenantId, Guid catEventId, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default)
     {
-        var response = await _httpClient.PostAsJsonAsync($"api/claims/cat/events/{catEventId}/geo-tag", new { States = states, Counties = counties, Zips = zips, Lob = lob, MinTiv = minTiv }, cancellationToken);
+        var response = await _httpClient.PostAsJsonAsync($"api/claims/cat/events/{catEventId}/geo-tag?tenantId={tenantId}", new { Counties = counties, Zips = zips, Lob = lob, MinTiv = minTiv }, cancellationToken);
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<GeoTagResult>(cancellationToken: cancellationToken);
         return result?.Count ?? 0;

@@ -1,4 +1,5 @@
 @page "/intelligence/search-matching/settings"
+@attribute [Authorize(Policy = Ams.Web.Security.IntelligencePolicies.Configure)]
 @using Ams.Application.Features.SearchMatching
 @inject ApiClient Api
 @inject IJSRuntime JS
@@ -17,7 +18,7 @@
     else if (_model is not null)
     {
         <section class="intel-panel">
-            <h2>Operational telemetry</h2>
+            <h2>Retained tenant activity</h2>
             <div class="intel-kpis">
                 <article><span>Executions</span><strong>@_model.Telemetry.ExecutionCount</strong></article>
                 <article><span>Completed</span><strong>@_model.Telemetry.CompletedExecutionCount</strong></article>
@@ -97,18 +98,35 @@
 
 @code {
     private SearchMatchingAdministration? _model; private object? _editor; private string _editorTitle = ""; private string _tab = "profiles"; private string? _error; private bool _busy;
-    private static readonly string[] AlgorithmKinds = ["EXACT", "NORMALIZED", "PHONETIC", "EDIT_DISTANCE", "FUZZY", "SEMANTIC"];
-    private static readonly string[] TermKinds = ["SYNONYM", "REPLACEMENT", "ABBREVIATION", "STOP_WORD"];
+    private IReadOnlyList<string> AlgorithmKinds => _model?.AlgorithmKinds ?? [];
+    private IReadOnlyList<string> TermKinds => _model?.NormalizationKinds ?? [];
     protected override Task OnInitializedAsync() => LoadAsync();
     private string TabClass(string tab) => _tab == tab ? "active" : "";
     private async Task LoadAsync() { try { _busy = true; _error = null; _model = await Api.GetSearchMatchingAdministrationAsync(); } catch (Exception ex) { _error = ex.Message; } finally { _busy = false; } }
     private void NewProfile() => Open("New tenant profile", new SaveMatchProfileSettingRequest { ExactThreshold = 95, StrongThreshold = 85, PossibleThreshold = 70, MaximumCandidates = 25, SemanticMaximumConcepts = 12 });
     private void EditProfile(MatchProfileSetting x) => Open(x.IsInherited ? "Create tenant override" : "Edit tenant profile", new SaveMatchProfileSettingRequest { MatchProfileId = x.IsInherited ? null : x.MatchProfileId, ProfileCode = x.ProfileCode, EntityTypeCode = x.EntityTypeCode, DisplayName = x.DisplayName, Description = x.Description, ExactThreshold = x.ExactThreshold, StrongThreshold = x.StrongThreshold, PossibleThreshold = x.PossibleThreshold, MaximumCandidates = x.MaximumCandidates, SemanticMaximumConcepts = x.SemanticMaximumConcepts, RequiresReview = x.RequiresReview, IsActive = x.IsActive, RowVersion = x.IsInherited ? null : x.RowVersion });
-    private void NewRule(MatchProfileSetting x) => Open("New field rule", new SaveMatchFieldRuleSettingRequest { MatchProfileId = x.MatchProfileId, MatchAlgorithmId = _model!.Algorithms.First(y => y.IsActive).MatchAlgorithmId, Weight = 10, MinimumSimilarity = 70, SortOrder = x.FieldRules.Count * 10 + 10 });
+    private void NewRule(MatchProfileSetting x)
+    {
+        if (_model?.Algorithms.FirstOrDefault(y => y.IsActive) is not { } algorithm)
+        {
+            _error = "Enable a matching algorithm before adding a field rule.";
+            return;
+        }
+
+        Open("New field rule", new SaveMatchFieldRuleSettingRequest { MatchProfileId = x.MatchProfileId, MatchAlgorithmId = algorithm.MatchAlgorithmId, Weight = 10, MinimumSimilarity = 70, SortOrder = x.FieldRules.Count * 10 + 10 });
+    }
     private void EditRule(MatchFieldRuleSetting x) => Open("Edit field rule", new SaveMatchFieldRuleSettingRequest { MatchFieldRuleId = x.MatchFieldRuleId, MatchProfileId = x.MatchProfileId, FieldCode = x.FieldCode, DisplayName = x.DisplayName, MatchAlgorithmId = x.MatchAlgorithmId, Weight = x.Weight, MinimumSimilarity = x.MinimumSimilarity, IsRequired = x.IsRequired, IsCriticalIdentifier = x.IsCriticalIdentifier, ExactMatchOnly = x.ExactMatchOnly, IsSensitive = x.IsSensitive, SortOrder = x.SortOrder, IsActive = x.IsActive, RowVersion = x.RowVersion });
-    private void NewAlgorithm() => Open("New tenant algorithm", new SaveMatchAlgorithmSettingRequest { AlgorithmKindCode = "FUZZY" });
+    private void NewAlgorithm()
+    {
+        if (AlgorithmKinds.FirstOrDefault() is not { } kind) { _error = "No algorithm kinds are configured."; return; }
+        Open("New tenant algorithm", new SaveMatchAlgorithmSettingRequest { AlgorithmKindCode = kind });
+    }
     private void EditAlgorithm(MatchAlgorithmSetting x) => Open(x.IsInherited ? "Create tenant algorithm override" : "Edit tenant algorithm", new SaveMatchAlgorithmSettingRequest { MatchAlgorithmId = x.IsInherited ? null : x.MatchAlgorithmId, AlgorithmCode = x.AlgorithmCode, DisplayName = x.DisplayName, AlgorithmKindCode = x.AlgorithmKindCode, Description = x.Description, ConfigurationJson = x.ConfigurationJson, IsActive = x.IsActive, RowVersion = x.IsInherited ? null : x.RowVersion });
-    private void NewTerm() => Open("New normalization term", new SaveNormalizationTermSettingRequest { EntityTypeCode = "Global", FieldCode = "Global", TermKindCode = "SYNONYM" });
+    private void NewTerm()
+    {
+        if (TermKinds.FirstOrDefault() is not { } kind) { _error = "No normalization kinds are configured."; return; }
+        Open("New normalization term", new SaveNormalizationTermSettingRequest { TermKindCode = kind });
+    }
     private void EditTerm(NormalizationTermSetting x) => Open(x.IsInherited ? "Create tenant normalization override" : "Edit normalization term", new SaveNormalizationTermSettingRequest { NormalizationTermId = x.IsInherited ? null : x.NormalizationTermId, EntityTypeCode = x.EntityTypeCode, FieldCode = x.FieldCode, SourceValue = x.SourceValue, NormalizedValue = x.NormalizedValue, TermKindCode = x.TermKindCode, CultureCode = x.CultureCode, SortOrder = x.SortOrder, IsActive = x.IsActive, RowVersion = x.IsInherited ? null : x.RowVersion });
     private void Open(string title, object editor) { _editorTitle = title; _editor = editor; _error = null; } private void CloseEditor() => _editor = null;
     private async Task SaveEditorAsync() { try { _busy = true; if (_editor is SaveMatchProfileSettingRequest p) await Api.SaveMatchProfileSettingAsync(p); else if (_editor is SaveMatchFieldRuleSettingRequest r) await Api.SaveMatchFieldRuleSettingAsync(r); else if (_editor is SaveMatchAlgorithmSettingRequest a) await Api.SaveMatchAlgorithmSettingAsync(a); else if (_editor is SaveNormalizationTermSettingRequest n) await Api.SaveNormalizationTermSettingAsync(n); _editor = null; await LoadAsync(); } catch (Exception ex) { _error = ex.Message; } finally { _busy = false; } }

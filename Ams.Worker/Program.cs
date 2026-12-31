@@ -25,9 +25,13 @@ using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 
 var builder = Host.CreateApplicationBuilder(args);
+if (builder.Environment.EnvironmentName == GoldenRuntime.EnvironmentName)
+    throw new InvalidOperationException("Worker dispatch is not available in GoldenWork.");
 
 builder.Configuration.AddJsonFile("appsettings.Development.json", optional: true, reloadOnChange: true);
 builder.Configuration.AddUserSecrets<Program>(optional: true, reloadOnChange: false);
+GoldenRuntime.RejectProtected(new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(
+    builder.Configuration.GetConnectionString("DefaultConnection") ?? "").InitialCatalog);
 
 builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
 builder.Services.AddInfrastructure(builder.Configuration);

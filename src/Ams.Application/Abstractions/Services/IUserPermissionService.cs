@@ -12,7 +12,7 @@ public interface IUserPermissionService
     Task                                           RevokeAsync(Guid userPermissionId, Guid? revokedByUserId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<UserPermissionScopeDto>>    GetScopesAsync(Guid userPermissionId, CancellationToken cancellationToken = default);
     Task<Guid>                                     AddScopeAsync(AddPermissionScopeRequest request, CancellationToken cancellationToken = default);
-    Task                                           RemoveScopeAsync(Guid userPermissionScopeId, CancellationToken cancellationToken = default);
+    Task<bool>                                     RemoveScopeAsync(Guid tenantId, Guid userPermissionId, Guid userPermissionScopeId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PermissionConflictDto>>     ValidateConflictsAsync(Guid tenantId, Guid? userId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PermissionScopePreviewDto>> PreviewEffectiveScopeAsync(Guid tenantId, Guid userId, CancellationToken cancellationToken = default);
 }

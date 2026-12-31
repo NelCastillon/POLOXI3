@@ -161,7 +161,7 @@
     <section class="ef-workflow-strip" aria-label="Engagement workflow actions">
         <button class="ef-workflow-card" @onclick="OpenCreateFactor"><i class="bi bi-plus-square" aria-hidden="true"></i><span><strong>Create factor</strong><span>Add engagement criteria.</span></span></button>
         <button class="ef-workflow-card" @onclick="ActivateAllFactors"><i class="bi bi-check2-circle" aria-hidden="true"></i><span><strong>Activate factors</strong><span>Enable all engagement logic.</span></span></button>
-        <button class="ef-workflow-card" @onclick="SeedDefaultFactorsAsync"><i class="bi bi-stars" aria-hidden="true"></i><span><strong>Seed defaults</strong><span>Add enterprise defaults if empty.</span></span></button>
+        <button class="ef-workflow-card" @onclick="OpenCreateFactor"><i class="bi bi-plus-circle" aria-hidden="true"></i><span><strong>Create engagement factor</strong><span>Configure a factor for this tenant.</span></span></button>
         <button class="ef-workflow-card" @onclick="ShowAnalytics"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><span><strong>Analyze engagement</strong><span>Review level distribution.</span></span></button>
     </section>
 
@@ -483,16 +483,20 @@
             if (_tenantId == Guid.Empty) _tenantId = (await CurrentUser.RequireAsync()).TenantId;
 
             var factorsTask = Api.GetLeadEngagementFactorsAsync(_tenantId);
-            var leadsTask = Api.SearchLeadsAsync(_tenantId, string.IsNullOrWhiteSpace(_searchTerm) ? null : _searchTerm);
+            var leadsTask = Api.LoadLeadRegisterAsync(_tenantId, string.IsNullOrWhiteSpace(_searchTerm) ? null : _searchTerm);
             await Task.WhenAll(factorsTask, leadsTask);
 
             _factors = factorsTask.Result?.OrderBy(x => x.SortOrder).ThenBy(x => x.FactorName).ToList() ?? [];
-            var leadItems = leadsTask.Result?.Items?.Take(25).ToList() ?? [];
+            var leadItems = leadsTask.Result.Items;
             var rows = new List<LeadEngagementRow>();
-            foreach (var lead in leadItems)
+            foreach (var batch in leadItems.Chunk(6))
             {
-                var summary = await Api.GetLeadEngagementSummaryAsync(lead.LeadId);
-                rows.Add(new LeadEngagementRow(lead.LeadId, $"{lead.FirstName} {lead.LastName}".Trim(), lead.AccountName ?? "-", summary?.Score ?? 0, NormalizeLevel(summary?.Level)));
+                rows.AddRange(await Task.WhenAll(batch.Select(async lead =>
+                {
+                    var summary = await Api.GetLeadEngagementSummaryAsync(lead.LeadId)
+                        ?? throw new InvalidOperationException($"Missing engagement summary for {lead.LeadNumber}.");
+                    return new LeadEngagementRow(lead.LeadId, $"{lead.FirstName} {lead.LastName}".Trim(), lead.AccountName ?? "-", summary.Score, NormalizeLevel(summary.Level));
+                })));
             }
 
             _leads = rows.OrderByDescending(x => x.Score).ToList();
@@ -638,29 +642,6 @@
         await LoadAsync();
     }
 
-    private async Task SeedDefaultFactorsAsync()
-    {
-        if (_factors.Count > 0) { await ShowToastAsync("Default engagement data already exists.", "info"); return; }
-        OpenConfirm(new("Seed default engagement", "Create enterprise default engagement factors for this tenant?", "Seed defaults", "um-btn-primary", "bi-stars", "warning", CreateDefaultFactorsAsync));
-    }
-
-    private async Task CreateDefaultFactorsAsync()
-    {
-        var defaults = new[]
-        {
-            new LeadEngagementFactorSeed("Recent activity logged", "ActivityCount", "GreaterThanOrEqual", "1", 20, 10),
-            new LeadEngagementFactorSeed("Opened nurture email", "EmailsOpened", "GreaterThanOrEqual", "1", 15, 20),
-            new LeadEngagementFactorSeed("Clicked campaign link", "Clicks", "GreaterThanOrEqual", "1", 18, 30),
-            new LeadEngagementFactorSeed("Visited portal", "PortalVisits", "GreaterThanOrEqual", "2", 12, 40),
-            new LeadEngagementFactorSeed("No recent touch", "DaysSinceTouch", "GreaterThan", "30", -20, 50)
-        };
-        foreach (var factor in defaults)
-        {
-            await Api.CreateLeadEngagementFactorAsync(new CreateLeadEngagementFactorRequest { TenantId = _tenantId, FactorName = factor.FactorName, Metric = factor.Metric, Operator = factor.Operator, Value = factor.Value, Points = factor.Points, IsActive = true, SortOrder = factor.SortOrder });
-        }
-        await ShowToastAsync("Default engagement factors seeded.", "success");
-        await LoadAsync();
-    }
 
     private void OpenConfirm(ConfirmAction action) { _confirmAction = action; _showConfirm = true; }
     private void CancelConfirm() { if (!_busy) { _showConfirm = false; _confirmAction = null; } }
@@ -706,7 +687,6 @@
     private sealed record ConfirmAction(string Title, string Message, string ButtonText, string ButtonClass, string Icon, string Kind, Func<Task> ExecuteAsync);
     private sealed record DistributionRow(string Label, int Count, double WidthPercent, string Tone) { public double Percent { get; init; } }
     private sealed record MetricBreakdownRow(string Metric, int Total, int Active, double WidthPercent);
-    private sealed record LeadEngagementFactorSeed(string FactorName, string Metric, string Operator, string Value, int Points, int SortOrder);
     private sealed record LeadEngagementRow(Guid LeadId, string FullName, string AccountName, int Score, string Level);
 
     private sealed class LeadEngagementFactorForm

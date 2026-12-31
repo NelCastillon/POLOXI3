@@ -16,7 +16,7 @@ public sealed class KnowledgeMigrationContractTests
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(8, resources.Length);
+        Assert.Equal(9, resources.Length);
         Assert.Contains("0001_InsuranceSemanticLayerFoundation", resources[0], StringComparison.Ordinal);
         Assert.Contains("0002_InsuranceSemanticLayerMvpCatalog", resources[1], StringComparison.Ordinal);
         Assert.Contains("0003_ImportStagingLifecycle", resources[2], StringComparison.Ordinal);
@@ -25,6 +25,12 @@ public sealed class KnowledgeMigrationContractTests
         Assert.Contains("0006_IntelligenceOntologyCompletion", resources[5], StringComparison.Ordinal);
         Assert.Contains("0007_WorkflowKnowledgeBase", resources[6], StringComparison.Ordinal);
         Assert.Contains("0008_WorkflowKnowledgeNavigation", resources[7], StringComparison.Ordinal);
+        Assert.Contains("0009_OperationsGuide", resources[8], StringComparison.Ordinal);
+        var operations = Read(assembly, resources[8]);
+        Assert.Contains("EntityNames", operations, StringComparison.Ordinal);
+        Assert.Contains("g.TenantId IS NULL", operations, StringComparison.Ordinal);
+        Assert.Contains("/policies/non-renewals", operations, StringComparison.Ordinal);
+        Assert.Contains("/finance/journalentries", operations, StringComparison.Ordinal);
 
         var foundation = Read(assembly, resources[0]);
         Assert.Contains("CREATE SCHEMA knowledge", foundation, StringComparison.OrdinalIgnoreCase);

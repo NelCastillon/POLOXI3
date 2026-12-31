@@ -49,6 +49,7 @@ public sealed class CommunicationCampaignReadinessDto
     public int QueuedNotifications { get; set; }
     public int SentNotifications { get; set; }
     public int FailedNotifications { get; set; }
+    public int CancelledNotifications { get; set; }
     public List<string> Blockers { get; set; } = [];
     public bool CanDispatch => Blockers.Count == 0;
 }

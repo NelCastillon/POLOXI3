@@ -303,14 +303,15 @@ public sealed class PolicyEndorsementWorkflowContractTests
 
         Assert.Contains("Api.GetAccount360Async(_tenantId, _policy.AccountId)", page, StringComparison.Ordinal);
         Assert.Contains("_account360?.ServiceAssignments", page, StringComparison.Ordinal);
-        Assert.Contains("Api.SearchUsersAsync(_tenantId, pageSize: 1000)", page, StringComparison.Ordinal);
+        Assert.Contains("Api.LoadPolicyUsersAsync(_tenantId)", page, StringComparison.Ordinal);
         Assert.Contains("Api.ReplaceAccountServiceAssignmentsAsync(_policy.AccountId", page, StringComparison.Ordinal);
         Assert.Contains("AccountId = _policy.AccountId", page, StringComparison.Ordinal);
         Assert.Contains("Primary Account Manager", page, StringComparison.Ordinal);
         Assert.Contains("Primary Producer", page, StringComparison.Ordinal);
         Assert.Contains("Changes update the persisted service team", page, StringComparison.Ordinal);
         Assert.DoesNotContain("new UserDto", page, StringComparison.Ordinal);
-        Assert.DoesNotContain("AccountManagerName", page, StringComparison.Ordinal);
+        Assert.Contains("AccountManager = row.AccountManagerName", page, StringComparison.Ordinal);
+        Assert.Single(page.Split('\n').Where(line => line.Contains("AccountManagerName", StringComparison.Ordinal)));
     }
 
     [Fact]

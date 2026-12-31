@@ -45,20 +45,20 @@
 
 @if (_showForm)
 {
-    <div class="pin-modal-backdrop" role="presentation" @onclick="CloseForm">
+    <div class="pin-modal-backdrop" role="presentation">
         <div class="pin-form-modal" role="dialog" aria-modal="true" aria-labelledby="portalInviteFormTitle" @onclick:stopPropagation="true">
             <EditForm Model="_inviteForm" OnValidSubmit="SendAsync">
                 <DataAnnotationsValidator />
                 <div class="pin-modal-header">
                     <span class="pin-modal-icon"><i class="bi bi-envelope-plus" aria-hidden="true"></i></span>
                     <div>
-                        <h2 id="portalInviteFormTitle">Send Portal Invite</h2>
-                        <p>Invite a client contact to portal access using the existing tenant invite workflow.</p>
+                        <h2 id="portalInviteFormTitle">Save Portal Invitation</h2>
+                        <p>Record a pending invitation for a contact on the selected account.</p>
                     </div>
                     <button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" @onclick="CloseForm" disabled="@_saving" aria-label="Close"><i class="bi bi-x-lg"></i></button>
                 </div>
                 <div class="pin-modal-body">
-                    <div class="pin-form-banner"><i class="bi bi-shield-lock" aria-hidden="true"></i><span><strong>Secure invite workflow</strong><span>Portal invitation tokens are created by the API and scoped to the current tenant.</span></span></div>
+                    <div class="pin-form-banner"><i class="bi bi-info-circle" aria-hidden="true"></i><span><strong>Record only</strong><span>Saving does not send an email or activate client access.</span></span></div>
                     <div class="pin-form-grid">
                         <div class="pin-field pin-field-wide">
                             <label for="inviteAccount">Account <span>*</span></label>
@@ -105,7 +105,7 @@
                         {
                             <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
                         }
-                        Send Invite
+                        Save Invitation
                     </button>
                 </div>
             </EditForm>
@@ -124,14 +124,14 @@
                     <span><i class="bi bi-shield-lock" aria-hidden="true"></i> Tenant scoped</span>
                     <span><i class="bi bi-stars" aria-hidden="true"></i> Urgency ranked</span>
                 </div>
-                <p>Send, monitor, resend, and prioritize client portal invitations across accounts and contacts with a full-width enterprise workspace.</p>
+                <p>Maintain invitation records for client contacts. Email delivery and client activation are not available here.</p>
             </div>
         </div>
         <div class="pin-hero-actions">
             <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading" title="Refresh portal invites"><i class="bi @(_loading ? "bi-arrow-repeat pin-spin" : "bi-arrow-clockwise")" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/accounts")' title="Open accounts"><i class="bi bi-building" aria-hidden="true"></i> Accounts</button>
             <button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/contacts")' title="Open contacts"><i class="bi bi-person-lines-fill" aria-hidden="true"></i> Contacts</button>
-            <button type="button" class="um-btn um-btn-primary" @onclick="OpenCreate"><i class="bi bi-send" aria-hidden="true"></i> Send Invite</button>
+            <button type="button" class="um-btn um-btn-primary" @onclick="OpenCreate"><i class="bi bi-envelope-plus" aria-hidden="true"></i> New Invitation</button>
         </div>
     </section>
 
@@ -157,7 +157,7 @@
         </section>
 
         <section class="pin-workflow-strip" aria-label="Portal invite workflow actions">
-            <button type="button" class="pin-workflow-card pin-workflow-primary" @onclick="OpenCreate"><i class="bi bi-envelope-plus" aria-hidden="true"></i><span><strong>Send invite</strong><span>Create a tenant-scoped portal invitation.</span></span></button>
+            <button type="button" class="pin-workflow-card pin-workflow-primary" @onclick="OpenCreate"><i class="bi bi-envelope-plus" aria-hidden="true"></i><span><strong>New invitation</strong><span>Save a tenant-scoped invitation record.</span></span></button>
             <button type="button" class="pin-workflow-card" @onclick='() => SetFilter("Pending")'><i class="bi bi-hourglass-split" aria-hidden="true"></i><span><strong>Pending follow-up</strong><span>Review unaccepted invitations.</span></span></button>
             <button type="button" class="pin-workflow-card" @onclick='() => SetFilter("Expiring")'><i class="bi bi-alarm" aria-hidden="true"></i><span><strong>Expiring soon</strong><span>Prioritize invites near expiration.</span></span></button>
             <button type="button" class="pin-workflow-card" @onclick='() => SetView("analytics")'><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><span><strong>Analytics</strong><span>Monitor acceptance and risk.</span></span></button>
@@ -283,7 +283,7 @@
     private decimal MaxImportance => Math.Max(1m, FilteredRows.Select(ImportanceScore).DefaultIfEmpty(1m).Max());
     private IEnumerable<AccountDto> AccountOptions => _accounts.OrderBy(x => x.AccountName);
     private IEnumerable<ContactDto> ContactOptions => _inviteForm.AccountId.HasValue ? _contacts.Where(c => c.AccountId == _inviteForm.AccountId.Value).OrderBy(ContactName) : _contacts.OrderBy(ContactName);
-    private IEnumerable<string> StatusOptions => _items.Select(DisplayStatus).Concat(["Pending", "Accepted", "Expired", "Expiring", "Revoked"]).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
+    private IEnumerable<string> StatusOptions => _items.Select(DisplayStatus).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
     private IEnumerable<string> AccountFilterOptions => _items.Select(x => x.AccountName).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x);
     private IReadOnlyList<PortalInviteDto> FilteredRows => ApplyInviteFilters(_items).ToList();
     private IReadOnlyList<PortalInviteDto> PendingRows => ApplyInviteFilters(_items.Where(i => i.StatusCode == "Pending" || IsExpired(i) || IsExpiringSoon(i))).ToList();
@@ -307,6 +307,7 @@
         {
             if (_tenantId == Guid.Empty) await ResolveCurrentUserContextAsync();
             _items = (await Api.SearchPortalInvitesAsync(_tenantId, pageSize: 250))?.Items.ToList() ?? [];
+            if (!StatusOptions.Contains(_statusFilter, StringComparer.OrdinalIgnoreCase)) _statusFilter = string.Empty;
             _accounts = (await Api.SearchAccountsAsync(_tenantId, pageSize: 250))?.Items.ToList() ?? [];
             _contacts = (await Api.SearchContactsAsync(_tenantId, pageSize: 500))?.Items.ToList() ?? [];
             _selected = _selected is null ? FilteredRows.FirstOrDefault() : _items.FirstOrDefault(i => i.PortalInviteId == _selected.PortalInviteId) ?? FilteredRows.FirstOrDefault();
@@ -360,7 +361,7 @@
     private void ApplyExpirationDistribution(string label) { _activeFilter = label is "Expiring Soon" ? "Expiring" : label is "Expired" ? "Expired" : "all"; _view = "table"; _selected = FilteredRows.FirstOrDefault() ?? _items.FirstOrDefault(); }
     private void OpenCreate() { _inviteForm = new(); _formError = null; _showForm = true; }
     private void CloseForm() { if (_saving) return; _showForm = false; _inviteForm = new(); _formError = null; }
-    private void ConfirmResend(PortalInviteDto invite) => OpenConfirm(new("Resend portal invite", $"Create a new portal invite for {invite.ContactName} at {invite.InviteEmail}?", "Resend", "um-btn-primary", "bi-arrow-repeat", "warning", () => ResendAsync(invite)));
+    private void ConfirmResend(PortalInviteDto invite) => OpenConfirm(new("Save a new invitation record", $"Save another record for {invite.ContactName} at {invite.InviteEmail}? No email will be sent.", "Save Record", "um-btn-primary", "bi-arrow-repeat", "warning", () => ResendAsync(invite)));
     private void OpenConfirm(ConfirmAction action) { _confirmAction = action; _showConfirm = true; }
     private void CancelConfirm() { if (!_saving) { _showConfirm = false; _confirmAction = null; } }
     private async Task ExecuteConfirmedAsync() { if (_confirmAction is null) return; _saving = true; try { var action = _confirmAction; await action.ExecuteAsync(); _showConfirm = false; _confirmAction = null; } catch (Exception ex) { ShowToast($"Action failed: {ex.Message}", "danger"); } finally { _saving = false; } }
@@ -380,12 +381,12 @@
             _showForm = false;
             _inviteForm = new();
             await LoadAsync();
-            ShowToast("Portal invite sent.", "success");
+            ShowToast("Invitation record saved. No email was sent.", "success");
         }
         catch (Exception ex)
         {
-            _formError = $"Send failed: {ex.Message}";
-            ShowToast($"Send failed: {ex.Message}", "danger");
+            _formError = $"Save failed: {ex.Message}";
+            ShowToast($"Save failed: {ex.Message}", "danger");
         }
         finally
         {
@@ -397,7 +398,7 @@
     {
         await Api.CreatePortalInviteAsync(new CreatePortalInviteRequest { TenantId = _tenantId, AccountId = invite.AccountId, ContactId = invite.ContactId, InviteEmail = invite.InviteEmail, ExpiresDateUtc = DateTime.UtcNow.AddDays(30), CreatedByUserId = _tenantAdminUserId });
         await LoadAsync();
-        ShowToast("Portal invite resent.", "success");
+        ShowToast("New invitation record saved. No email was sent.", "success");
     }
 
     private void ShowToast(string message, string kind) { _toastMessage = message.Length <= 140 ? message : $"{message[..137]}..."; _toastKind = ToastKind(kind); _toastVisible = true; }

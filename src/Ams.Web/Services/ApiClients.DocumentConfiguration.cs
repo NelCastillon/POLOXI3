@@ -15,27 +15,39 @@ public sealed partial class ApiClient
 
     public async Task<Guid> CreateDocumentConfigItemAsync(CreateDocumentConfigItemRequest request, CancellationToken ct = default)
     {
-        var r = await _httpClient.PostAsJsonAsync("api/document-config", request, ct);
-        r.EnsureSuccessStatusCode();
+        using var r = await _httpClient.PostAsJsonAsync("api/document-config", request, ct);
+        await EnsureSuccessWithDetailsAsync(r, ct);
         return (await r.Content.ReadFromJsonAsync<IdResult>(cancellationToken: ct))!.Id;
     }
 
     public async Task<Guid> CreateDocumentGroupAsync(CreateDocumentGroupRequest request, CancellationToken ct = default)
     {
-        var r = await _httpClient.PostAsJsonAsync("api/document-config/groups", request, ct);
-        r.EnsureSuccessStatusCode();
+        using var r = await _httpClient.PostAsJsonAsync("api/document-config/groups", request, ct);
+        await EnsureSuccessWithDetailsAsync(r, ct);
         return (await r.Content.ReadFromJsonAsync<IdResult>(cancellationToken: ct))!.Id;
     }
 
     public async Task UpdateDocumentConfigItemAsync(Guid id, UpdateDocumentConfigItemRequest request, CancellationToken ct = default)
-        => (await _httpClient.PutAsJsonAsync($"api/document-config/{id}", request, ct)).EnsureSuccessStatusCode();
+    {
+        using var response = await _httpClient.PutAsJsonAsync($"api/document-config/{id}", request, ct);
+        await EnsureSuccessWithDetailsAsync(response, ct);
+    }
 
     public async Task UpdateDocumentGroupAsync(Guid id, UpdateDocumentGroupRequest request, CancellationToken ct = default)
-        => (await _httpClient.PutAsJsonAsync($"api/document-config/groups/{id}", request, ct)).EnsureSuccessStatusCode();
+    {
+        using var response = await _httpClient.PutAsJsonAsync($"api/document-config/groups/{id}", request, ct);
+        await EnsureSuccessWithDetailsAsync(response, ct);
+    }
 
     public async Task DeleteDocumentConfigItemAsync(Guid id, CancellationToken ct = default)
-        => (await _httpClient.DeleteAsync($"api/document-config/{id}", ct)).EnsureSuccessStatusCode();
+    {
+        using var response = await _httpClient.DeleteAsync($"api/document-config/{id}", ct);
+        await EnsureSuccessWithDetailsAsync(response, ct);
+    }
 
     public async Task DeleteDocumentGroupAsync(Guid id, CancellationToken ct = default)
-        => (await _httpClient.DeleteAsync($"api/document-config/groups/{id}", ct)).EnsureSuccessStatusCode();
+    {
+        using var response = await _httpClient.DeleteAsync($"api/document-config/groups/{id}", ct);
+        await EnsureSuccessWithDetailsAsync(response, ct);
+    }
 }

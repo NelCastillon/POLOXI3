@@ -88,7 +88,7 @@ public sealed class DocumentService : IDocumentService
                 break;
         }
     }
-    public Task UpdateMetadataAsync(UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default) => _repository.UpdateMetadataAsync(request, cancellationToken);
+    public Task<bool> UpdateMetadataAsync(Guid tenantId, UpdateDocumentMetadataRequest request, CancellationToken cancellationToken = default) => _repository.UpdateMetadataAsync(tenantId, request, cancellationToken);
     public Task ArchiveAsync(Guid documentId, Guid? modifiedByUserId, CancellationToken cancellationToken = default) => _repository.ArchiveAsync(documentId, modifiedByUserId, cancellationToken);
 
     // Version control
@@ -118,7 +118,7 @@ public sealed class DocumentService : IDocumentService
     // Secure sharing
     public Task<IReadOnlyList<DocumentShareLinkDto>> GetShareLinksAsync(Guid documentId, CancellationToken cancellationToken = default) => _repository.GetShareLinksAsync(documentId, cancellationToken);
     public Task<Guid> CreateShareLinkAsync(CreateDocumentShareLinkRequest request, CancellationToken cancellationToken = default) => _repository.CreateShareLinkAsync(request, cancellationToken);
-    public Task RevokeShareLinkAsync(Guid shareLinkId, CancellationToken cancellationToken = default) => _repository.RevokeShareLinkAsync(shareLinkId, cancellationToken);
+    public Task<bool> RevokeShareLinkAsync(Guid tenantId, Guid shareLinkId, CancellationToken cancellationToken = default) => _repository.RevokeShareLinkAsync(tenantId, shareLinkId, cancellationToken);
 
     // Audit / access log
     public Task<IReadOnlyList<DocumentAccessLogDto>> GetAccessLogAsync(Guid documentId, int top = 50, CancellationToken cancellationToken = default) => _repository.GetAccessLogAsync(documentId, top, cancellationToken);

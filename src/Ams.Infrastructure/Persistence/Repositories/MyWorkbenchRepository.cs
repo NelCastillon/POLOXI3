@@ -23,17 +23,17 @@ public sealed class MyWorkbenchRepository : IMyWorkbenchRepository
         const string sql = @"
 SELECT TOP 50 TaskItemId, TaskNumber, Title, Description, TaskTypeCode, PriorityCode, StatusCode, StageCode,
        RelatedEntityName, RelatedEntityId, DueDate, CompletedDate,
-       CAST(CASE WHEN DueDate < @WorkDate AND StatusCode NOT IN ('Completed','Done','Closed') THEN 1 ELSE 0 END AS bit) AS IsOverdue,
-       CAST(CASE WHEN StatusCode IN ('Completed','Done','Closed') OR CompletedDate IS NOT NULL THEN 1 ELSE 0 END AS bit) AS IsCompleted,
+       CAST(CASE WHEN DueDate < @WorkDate AND StatusCode NOT IN ('Completed','Closed','Cancelled') THEN 1 ELSE 0 END AS bit) AS IsOverdue,
+       CAST(CASE WHEN StatusCode IN ('Completed','Closed') THEN 1 ELSE 0 END AS bit) AS IsCompleted,
        CreatedDateUtc
 FROM OPS.TaskItem
 WHERE TenantId = @TenantId
   AND IsDeleted = 0
-  AND (@UserId IS NULL OR AssignedToUserId = @UserId OR CreatedByUserId = @UserId OR AssignedToUserId IS NULL)
+  AND AssignedToUserId = @UserId
   AND (@SearchTerm IS NULL OR @SearchTerm = '' OR Title LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR TaskTypeCode LIKE '%' + @SearchTerm + '%' OR RelatedEntityName LIKE '%' + @SearchTerm + '%')
   AND (@PriorityCode IS NULL OR @PriorityCode = '' OR PriorityCode = @PriorityCode)
   AND (@StatusCode IS NULL OR @StatusCode = '' OR StatusCode = @StatusCode)
-ORDER BY CASE WHEN DueDate < @WorkDate AND StatusCode NOT IN ('Completed','Done','Closed') THEN 0 ELSE 1 END, DueDate, CreatedDateUtc DESC;
+ORDER BY CASE WHEN DueDate < @WorkDate AND StatusCode NOT IN ('Completed','Closed','Cancelled') THEN 0 ELSE 1 END, DueDate, CreatedDateUtc DESC;
 
 SELECT TOP 20 EventId, Title, Notes AS AccountName, EventTypeCode, StartDateTimeUtc AS StartDateTime, EndDateTimeUtc AS EndDateTime, TimeZoneId AS Location
 FROM OPS.CalendarEvent
@@ -62,11 +62,11 @@ WHERE TenantId = @TenantId
 ORDER BY IsRead, CreatedDateUtc DESC;
 
 SELECT
-    SUM(CASE WHEN t.StatusCode NOT IN ('Completed','Done','Closed') THEN 1 ELSE 0 END) AS OpenTasks,
-    SUM(CASE WHEN t.DueDate < @WorkDate AND t.StatusCode NOT IN ('Completed','Done','Closed') THEN 1 ELSE 0 END) AS OverdueTasks,
-    SUM(CASE WHEN t.CompletedDate = @WorkDate OR (CAST(t.ModifiedDateUtc AS date) = CAST(@StartUtc AS date) AND t.StatusCode IN ('Completed','Done','Closed')) THEN 1 ELSE 0 END) AS CompletedToday
+    COUNT(CASE WHEN t.StatusCode NOT IN ('Completed','Closed','Cancelled') THEN 1 END) AS OpenTasks,
+    COUNT(CASE WHEN t.DueDate < @WorkDate AND t.StatusCode NOT IN ('Completed','Closed','Cancelled') THEN 1 END) AS OverdueTasks,
+    COUNT(CASE WHEN t.CompletedDate = @WorkDate AND t.StatusCode IN ('Completed','Closed') THEN 1 END) AS CompletedToday
 FROM OPS.TaskItem t
-WHERE t.TenantId = @TenantId AND t.IsDeleted = 0 AND (@UserId IS NULL OR t.AssignedToUserId = @UserId OR t.CreatedByUserId = @UserId OR t.AssignedToUserId IS NULL);
+WHERE t.TenantId = @TenantId AND t.IsDeleted = 0 AND t.AssignedToUserId = @UserId;
 
 SELECT COUNT(1) FROM OPS.OperationalActivityLog WHERE TenantId = @TenantId AND IsDeleted = 0 AND ActivityDate = @WorkDate;
 SELECT COUNT(1) FROM Core.Notification WHERE TenantId = @TenantId AND IsDeleted = 0 AND IsRead = 0 AND (@UserId IS NULL OR RecipientUserId = @UserId OR RecipientUserId = '00000000-0000-0000-0000-000000000000');

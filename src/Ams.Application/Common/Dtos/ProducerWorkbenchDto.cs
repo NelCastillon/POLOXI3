@@ -12,7 +12,7 @@ public sealed class ProducerWorkbenchDto
     public List<WorkbenchLeadDto>         MyLeads          { get; set; } = [];
     public List<WorkbenchOpportunityDto>  MyOpportunities  { get; set; } = [];
     public List<WorkbenchQuoteFollowupDto> QuoteFollowups  { get; set; } = [];
-    public List<WorkbenchRenewalDto>       RenewalCallList { get; set; } = [];
+    public List<ProducerRenewalCallDto>    RenewalCallList { get; set; } = [];
     public List<WorkbenchCrossSellDto>     CrossSellList   { get; set; } = [];
     public List<WorkbenchNotificationDto>  Messages        { get; set; } = [];
 }
@@ -26,10 +26,10 @@ public sealed class ProducerWorkbenchLogContactRequest
     public string ItemType { get; set; } = string.Empty;
 
     [Required, StringLength(50)]
-    public string ContactMethod { get; set; } = "Call";
+    public string ContactMethod { get; set; } = string.Empty;
 
     [Required, StringLength(200)]
-    public string Subject { get; set; } = "Producer workbench contact";
+    public string Subject { get; set; } = string.Empty;
 
     [StringLength(2000)]
     public string? Notes { get; set; }
@@ -115,10 +115,10 @@ public sealed class UpdateProducerRenewalCallRequest
 public sealed class WorkbenchGoalDto
 {
     public decimal WrittenPremium  { get; set; }
-    public decimal GoalPremium     { get; set; } = 1;
-    public double  WrittenPct      => GoalPremium == 0 ? 0 : (double)(WrittenPremium / GoalPremium * 100);
+    public decimal? GoalPremium    { get; set; }
+    public double? WrittenPct      => GoalPremium is > 0 ? (double)(WrittenPremium / GoalPremium.Value * 100) : null;
     public int     NewPolicies     { get; set; }
-    public double  RetentionRate   { get; set; }
+    public double? RetentionRate   { get; set; }
     public decimal PipelineValue   { get; set; }
     public int     UnreadMessages  { get; set; }
 }
@@ -221,10 +221,12 @@ public sealed class WorkbenchRenewalDto
 // ── Cross-sell ───────────────────────────────────────────────────────────────
 public sealed class WorkbenchCrossSellDto
 {
+    public Guid    OpportunityId { get; set; }
     public Guid    AccountId     { get; set; }
     public string  AccountName   { get; set; } = string.Empty;
     public string? CurrentLobs   { get; set; }
     public string? TargetLob     { get; set; }
+    public string? StatusCode    { get; set; }
     public decimal OppPremium    { get; set; }
     public double  Score         { get; set; }
     public string? Reason        { get; set; }

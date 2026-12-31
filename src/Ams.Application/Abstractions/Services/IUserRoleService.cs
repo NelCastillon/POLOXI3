@@ -6,6 +6,7 @@ namespace Ams.Application.Abstractions.Services;
 
 public interface IUserRoleService
 {
+    Task<bool> CanManageAssignmentAsync(Guid tenantId, Guid userRoleId, CancellationToken cancellationToken = default);
     Task<PagedResult<UserRoleDto>>            SearchAsync(Guid tenantId, Guid? userId, Guid? roleId, bool? isActive, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
     Task<Guid>                               AssignAsync(AssignUserRoleRequest request, CancellationToken cancellationToken = default);
     Task                                     RevokeAsync(RevokeUserRoleRequest request, CancellationToken cancellationToken = default);

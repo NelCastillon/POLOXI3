@@ -32,8 +32,8 @@ public sealed class UsersController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateUserRequest request, CancellationToken cancellationToken)
     {
-        if (!AuthenticatedRequestContext.HasTenantAccess(User, request.TenantId) || AuthenticatedRequestContext.GetUserId(User) is not Guid actorId) return Forbid();
-        request.CreatedByUserId = actorId;
+        if (!AuthenticatedRequestContext.CanManageUsers(User, request.TenantId)) return Forbid();
+        request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         var id = await _service.CreateAsync(request, cancellationToken);
         return CreatedAtAction(nameof(GetById), new { id }, new { id });
     }
@@ -104,27 +104,40 @@ public sealed class UsersController : ControllerBase
 
     private async Task<bool> CanAccessUserAsync(Guid id, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || !AuthenticatedRequestContext.CanManageUsers(User, tenantId)) return false;
         var item = await _service.GetByIdAsync(id, cancellationToken);
-        return item is not null && AuthenticatedRequestContext.HasTenantAccess(User, item.TenantId)
-            && AuthenticatedRequestContext.GetUserId(User) is not null;
+        return item?.TenantId == tenantId;
     }
 
     [HttpGet("{id:guid}/permissions")]
     public async Task<IActionResult> GetDirectPermissions(Guid id, CancellationToken cancellationToken)
-        => Ok(await _service.GetDirectPermissionsAsync(id, cancellationToken));
+        => await GetPermissionTenantAsync(id, cancellationToken) is Guid tenantId
+            ? Ok((await _service.GetDirectPermissionsAsync(id, cancellationToken)).Where(p => p.TenantId == tenantId)) : Forbid();
 
     [HttpPost("{id:guid}/permissions")]
     public async Task<IActionResult> GrantPermission(Guid id, [FromBody] GrantUserPermissionRequest request, CancellationToken cancellationToken)
     {
+        if (await GetPermissionTenantAsync(id, cancellationToken) is not Guid tenantId || request.TenantId != tenantId) return Forbid();
         request.UserId = id;
+        request.GrantedByUserId = AuthenticatedRequestContext.GetUserId(User);
+        request.ApprovedByUserId = null;
         var permId = await _service.GrantPermissionAsync(request, cancellationToken);
-        return Ok(new { id = permId });
+        return permId == Guid.Empty ? BadRequest("Select an active permission available to this tenant.") : Ok(new { id = permId });
     }
 
     [HttpDelete("{id:guid}/permissions/{permissionId:guid}")]
     public async Task<IActionResult> RevokePermission(Guid id, Guid permissionId, [FromQuery] Guid? revokedByUserId, CancellationToken cancellationToken)
     {
-        await _service.RevokePermissionAsync(permissionId, revokedByUserId, cancellationToken);
+        if (await GetPermissionTenantAsync(id, cancellationToken) is not Guid tenantId) return Forbid();
+        var grants = await _service.GetDirectPermissionsAsync(id, cancellationToken);
+        if (!grants.Any(p => p.TenantId == tenantId && p.UserPermissionId == permissionId)) return NotFound();
+        await _service.RevokePermissionAsync(permissionId, AuthenticatedRequestContext.GetUserId(User), cancellationToken);
         return NoContent();
+    }
+
+    private async Task<Guid?> GetPermissionTenantAsync(Guid id, CancellationToken cancellationToken)
+    {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || !AuthenticatedRequestContext.CanManagePermissions(User, tenantId)) return null;
+        return (await _service.GetByIdAsync(id, cancellationToken))?.TenantId == tenantId ? tenantId : null;
     }
 }

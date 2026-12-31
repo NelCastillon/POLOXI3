@@ -6,9 +6,9 @@ namespace Ams.Application.Abstractions.Services;
 
 public interface IPortalConfigService
 {
-    Task<PortalConfigItemDto?> GetByIdAsync(Guid id, CancellationToken ct = default);
+    Task<PortalConfigItemDto?> GetByIdAsync(Guid tenantId, Guid id, CancellationToken ct = default);
     Task<PagedResult<PortalConfigItemDto>> SearchAsync(Guid tenantId, string kind, string? searchTerm, int pageNumber = 1, int pageSize = 50, CancellationToken ct = default);
     Task<Guid> CreateAsync(CreatePortalConfigItemRequest request, CancellationToken ct = default);
-    Task UpdateAsync(Guid id, UpdatePortalConfigItemRequest request, CancellationToken ct = default);
-    Task DeleteAsync(Guid id, CancellationToken ct = default);
+    Task<bool> UpdateAsync(Guid tenantId, Guid id, UpdatePortalConfigItemRequest request, CancellationToken ct = default);
+    Task<bool> DeleteAsync(Guid tenantId, Guid id, CancellationToken ct = default);
 }

@@ -20,11 +20,20 @@ using Azure.Core;
 using Azure.Identity;
 
 var builder = WebApplication.CreateBuilder(args);
+var golden = await GoldenRuntime.ConfigureAsync(builder, api: true);
 
 builder.Services.AddControllers(options => { options.Filters.Add<TenantBoundaryActionFilter>(); options.Filters.Add<CrmResourceBoundaryActionFilter>(); options.Filters.Add<CommissionResourceBoundaryActionFilter>(); options.Filters.Add<EntityAuditActionFilter>(); });
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("CampaignTracking", context => System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 120,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        }));
     options.AddPolicy("PublicOnboarding", context => System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
         {
@@ -62,6 +71,11 @@ builder.Services.AddAuthorization(options =>
 {
     options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
     options.AddPolicy("PlatformAdmin", policy => policy.RequireAuthenticatedUser().RequireRole("SYSTEM_ADMIN"));
+    options.AddPolicy("PortalAdministration", policy => policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        Ams.Api.Security.AuthenticatedRequestContext.GetTenantId(context.User) is Guid tenantId && tenantId != Guid.Empty
+        && Ams.Api.Security.AuthenticatedRequestContext.GetUserId(context.User) is Guid userId && userId != Guid.Empty
+        && (context.User.IsInRole("TENANT_ADMIN") || context.User.IsInRole("SYSTEM_ADMIN")
+            || context.User.HasClaim("permission", "PORTAL_CONFIG_MANAGE"))));
     foreach (var permission in new[]
     {
         KnowledgePolicies.ConceptsRead,
@@ -104,6 +118,9 @@ builder.Services.AddApiServices();
 var app = builder.Build();
 
 // ── Run database migrations on startup ───────────────────────
+if (golden)
+    GoldenRuntime.RestrictApi(app);
+else
 using (var scope = app.Services.CreateScope())
 {
     var migrator = scope.ServiceProvider.GetRequiredService<DatabaseMigrator>();

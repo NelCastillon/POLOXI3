@@ -385,7 +385,7 @@
             <EditForm Model="_activityForm" OnValidSubmit="SaveActivityAsync" OnInvalidSubmit="NotifyValidationAsync"><DataAnnotationsValidator />
                 <div class="rrc-modal-body"><div class="rrc-form-grid">
                     <div class="rrc-field"><label>Type <span class="rrc-text-danger">*</span></label><InputSelect class="rrc-input" @bind-Value="_activityForm.ActivityType">@foreach (var s in ActivityOptions){<option>@s</option>}</InputSelect></div>
-                    <div class="rrc-field"><label>Outcome <span class="rrc-text-danger">*</span></label><InputText class="rrc-input" @bind-Value="_activityForm.Outcome" /></div>
+                    <div class="rrc-field"><label>Outcome <span class="rrc-text-danger">*</span></label><InputSelect class="rrc-input" @bind-Value="_activityForm.Outcome">@foreach (var value in OptionValues("ActivityOutcome")) { <option>@value</option> }</InputSelect></div>
                     <div class="rrc-field rrc-field--full"><label>Subject <span class="rrc-text-danger">*</span></label><InputText class="rrc-input" @bind-Value="_activityForm.Subject" /></div>
                     <div class="rrc-field rrc-field--full"><label>Notes</label><InputTextArea class="rrc-input" rows="4" @bind-Value="_activityForm.Notes" /></div>
                 </div></div>
@@ -403,8 +403,8 @@
             <EditForm Model="_offerForm" OnValidSubmit="SaveOfferAsync" OnInvalidSubmit="NotifyValidationAsync"><DataAnnotationsValidator />
                 <div class="rrc-modal-body"><div class="rrc-form-grid">
                     <div class="rrc-field rrc-field--full"><label>Offer Name <span class="rrc-text-danger">*</span></label><InputText class="rrc-input" @bind-Value="_offerForm.OfferName" /></div>
-                    <div class="rrc-field"><label>Offer Type <span class="rrc-text-danger">*</span></label><InputText class="rrc-input" @bind-Value="_offerForm.OfferType" /></div>
-                    <div class="rrc-field"><label>Status <span class="rrc-text-danger">*</span></label><InputSelect class="rrc-input" @bind-Value="_offerForm.Status"><option>Draft</option><option>Presented</option><option>Accepted</option><option>Rejected</option></InputSelect></div>
+                    <div class="rrc-field"><label>Offer Type <span class="rrc-text-danger">*</span></label><InputSelect class="rrc-input" @bind-Value="_offerForm.OfferType">@foreach (var value in OptionValues("OfferType")) { <option>@value</option> }</InputSelect></div>
+                    <div class="rrc-field"><label>Status <span class="rrc-text-danger">*</span></label><InputSelect class="rrc-input" @bind-Value="_offerForm.Status">@foreach (var value in OptionValues("OfferStatus")) { <option>@value</option> }</InputSelect></div>
                     <div class="rrc-field"><label>Premium Impact</label><InputNumber class="rrc-input" @bind-Value="_offerForm.PremiumImpact" /></div>
                     <div class="rrc-field"><label>Retention Lift</label><InputNumber class="rrc-input" @bind-Value="_offerForm.RetentionLift" /></div>
                     <div class="rrc-field rrc-field--full"><label>Notes</label><InputTextArea class="rrc-input" rows="3" @bind-Value="_offerForm.Notes" /></div>
@@ -479,12 +479,11 @@
         (string.IsNullOrWhiteSpace(_producerFilter) || string.Equals(c.Producer, _producerFilter, StringComparison.OrdinalIgnoreCase)) &&
         (string.IsNullOrWhiteSpace(_priorityFilter) || string.Equals(c.Priority, _priorityFilter, StringComparison.OrdinalIgnoreCase)) &&
         (_activeFilter == "All" ||
-         (_activeFilter == "At Risk" && (c.IsAtRisk || c.RiskScore >= 70) && !c.IsSaved) ||
+         (_activeFilter == "At Risk" && c.IsAtRisk && !c.IsSaved) ||
          (_activeFilter == "Critical" && (string.Equals(c.Priority, "Critical", StringComparison.OrdinalIgnoreCase) || c.IsEscalated)) ||
          (_activeFilter == "Saved" && (c.IsSaved || string.Equals(c.Stage, "Saved", StringComparison.OrdinalIgnoreCase))) ||
          (_activeFilter == "30 Days" && c.DaysToExpiration is >= 0 and <= 30 && !c.IsSaved) ||
-         (_activeFilter == "Offers" && CaseOffers(c.RetentionCaseId).Any(o => o.Status is "Draft" or "Presented")) ||
-         (_activeFilter == "High Probability" && c.RetentionProbability >= 75)))
+         (_activeFilter == "Offers" && CaseOffers(c.RetentionCaseId).Any(o => o.Status is "Draft" or "Presented"))))
         .OrderByDescending(c => c.IsEscalated)
         .ThenByDescending(c => c.IsAtRisk)
         .ThenBy(c => c.DaysToExpiration < 0 ? int.MaxValue : c.DaysToExpiration)
@@ -497,7 +496,8 @@
     private IEnumerable<string> PriorityOptions => _cases.Select(c => c.Priority).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
     private IEnumerable<string> StageGroups => StageOptions.Concat(StageFilterOptions).Distinct(StringComparer.OrdinalIgnoreCase);
     private IEnumerable<string> OptionValues(string group) => _workflowOptions.Where(x => x.OptionGroupCode == group).OrderBy(x => x.SortOrder).Select(x => x.OptionCode);
-    private decimal PremiumAtRisk => _cases.Where(c => !c.IsSaved && !string.Equals(c.Stage, "Saved", StringComparison.OrdinalIgnoreCase)).Sum(c => c.CurrentPremium);
+    private string DefaultValue(string group) => _workflowOptions.FirstOrDefault(x => x.OptionGroupCode == group && x.IsDefault)?.OptionCode ?? OptionValues(group).FirstOrDefault() ?? string.Empty;
+    private decimal PremiumAtRisk => _cases.Where(c => c.IsAtRisk && !c.IsSaved).Sum(c => c.CurrentPremium);
     private decimal SavedPremium => _cases.Where(c => c.IsSaved || string.Equals(c.Stage, "Saved", StringComparison.OrdinalIgnoreCase)).Sum(c => c.ProposedPremium ?? c.CurrentPremium);
     private int CriticalCount => _cases.Count(c => string.Equals(c.Priority, "Critical", StringComparison.OrdinalIgnoreCase) || c.IsEscalated);
     private int Due30Count => _cases.Count(c => c.DaysToExpiration is >= 0 and <= 30 && !c.IsSaved);
@@ -512,7 +512,7 @@
         new("Save Rate", SaveRate, "bi-graph-up-arrow", "saved", "Saved", null, "Show saved cases"),
         new("30-Day Expiry", Due30Count.ToString("N0"), "bi-alarm", "warning", "30 Days", null, "Show renewals expiring within 30 days"),
         new("Open Offers", OpenOfferCount.ToString("N0"), "bi-gift", "offer", "Offers", "Offers", "Show open save offers"),
-        new("Projected Saved", _cases.Where(c => c.IsSaved || c.RetentionProbability >= 75).Sum(c => c.ProposedPremium ?? c.CurrentPremium).ToString("C0"), "bi-piggy-bank", "projected", "High Probability", null, "Show high-probability saves")
+        new("Saved Case Premium", SavedPremium.ToString("C0"), "bi-piggy-bank", "projected", "Saved", null, "Show premium on saved cases")
     ];
     private IReadOnlyList<PriorityInsight> PriorityInsights => BuildPriorityInsights();
 
@@ -625,14 +625,14 @@
     private void OpenActivityDialog(RenewalRetentionCaseDto item)
     {
         _selected = item;
-        _activityForm = new ActivityForm { CreatedByName = _userContext?.TenantName ?? "Tenant user", Subject = $"Retention outreach - {item.AccountName}" };
+        _activityForm = new ActivityForm { ActivityType = DefaultValue("ActivityType"), Outcome = DefaultValue("ActivityOutcome"), CreatedByName = _userContext?.UserId.ToString() ?? string.Empty, Subject = $"Retention outreach - {item.AccountName}" };
         _showActivityDialog = true;
     }
 
     private void OpenOfferDialog(RenewalRetentionCaseDto item)
     {
         _selected = item;
-        _offerForm = new OfferForm { OfferName = "Save strategy", OfferType = "Coverage Strategy", Status = "Draft", RetentionLift = 5 };
+        _offerForm = new OfferForm { OfferType = DefaultValue("OfferType"), Status = DefaultValue("OfferStatus"), RetentionLift = 0 };
         _showOfferDialog = true;
     }
 
@@ -724,7 +724,6 @@
         if (CriticalCount > 0) items.Add(new("Critical escalation", $"{CriticalCount:N0} case(s) require immediate retention leadership review", "bi-exclamation-octagon", "rrc-priority-danger", "Critical", "Board"));
         if (Due30Count > 0) items.Add(new("30-day renewals", $"{Due30Count:N0} case(s) expire inside 30 days", "bi-alarm", "rrc-priority-warning", "30 Days", "Board"));
         if (OpenOfferCount > 0) items.Add(new("Open save offers", $"{OpenOfferCount:N0} offer(s) await client or internal decision", "bi-gift", "rrc-priority-info", "Offers", "Offers"));
-        if (_cases.Any(c => c.RetentionProbability >= 75 && !c.IsSaved)) items.Add(new("High-probability saves", "Focus bind actions on cases most likely to retain", "bi-piggy-bank", "rrc-priority-success", "High Probability", "Worklist"));
         if (items.Count == 0) items.Add(new("Retention center is stable", "No critical, urgent, or open-offer exceptions detected", "bi-check-circle", "rrc-priority-success", "All", "Board"));
         return items.Take(4).ToList();
     }
@@ -734,7 +733,7 @@
     private static string TabIcon(string tab) => tab switch { "Board" => "bi-kanban", "Worklist" => "bi-list-task", "Offers" => "bi-gift", "Activity" => "bi-lightning", "Analytics" => "bi-bar-chart", _ => "bi-circle" };
     private string KpiClass(KpiTile kpi) => $"rrc-kpi-card rrc-kpi-{kpi.Tone} {(_activeFilter == kpi.Filter ? "rrc-kpi-card--active" : string.Empty)}";
     private string CaseCardClass(RenewalRetentionCaseDto item) => _selected?.RetentionCaseId == item.RetentionCaseId ? "rrc-case-card rrc-case-card--active" : "rrc-case-card";
-    private static string RowClass(RenewalRetentionCaseDto item) => item.IsEscalated ? "rrc-row-escalated" : item.IsAtRisk || item.RiskScore >= 70 ? "rrc-row-risk" : string.Empty;
+    private static string RowClass(RenewalRetentionCaseDto item) => item.IsEscalated ? "rrc-row-escalated" : item.IsAtRisk ? "rrc-row-risk" : string.Empty;
     private static string PriorityClass(string priority) => $"rrc-priority rrc-priority-{CssToken(priority)}";
     private static string StageClass(string stage) => $"rrc-stage-chip rrc-stage-{CssToken(stage)}";
     private static string OfferClass(string status) => $"rrc-offer-status rrc-offer-{CssToken(status)}";

@@ -497,7 +497,7 @@
     private LeadKpi _kpi = new();
 
     private static readonly List<ViewDef> _views = [new("table", "Table", "bi-table"), new("board", "Board", "bi-kanban"), new("funnel", "Funnel", "bi-funnel"), new("producer", "Producer", "bi-person-badge")];
-    private static readonly string[] _boardStages = ["New", "Contacted", "Qualified", "Proposal", "Negotiation", "Converted", "Lost"];
+    private string[] _boardStages => _stageOptions.Select(x => x.Value).Concat(_leads.Select(x => x.Stage)).Distinct().ToArray();
     private static readonly List<LabelValue> _campaignOptions = [new("c1", "Q3 Commercial BOP Drip"), new("c2", "Renewal Win-Back 2025"), new("c3", "Mid-Market Cyber Awareness"), new("c4", "New Business Referral Series")];
 
     private int TotalPages => Math.Max(1, (int)Math.Ceiling(_filtered.Count / (double)PageSize));
@@ -581,7 +581,7 @@
             if (_tenantId == Guid.Empty) await ResolveCurrentUserContextAsync();
             if (_tenantId == Guid.Empty) return;
 
-            var leadsTask = Api.SearchLeadsAsync(_tenantId, _search);
+            var leadsTask = Api.LoadLeadRegisterAsync(_tenantId, _search);
             var usersTask = Api.SearchUsersAsync(_tenantId);
             var leadTypesTask = Api.GetLeadTypesAsync(_tenantId);
             var sourcesTask = Api.SearchLeadSourcesAsync(_tenantId, pageSize: 250);
@@ -698,7 +698,7 @@
         {
             await Task.Delay(300, cancellationToken);
             _loading = true;
-            var result = await Api.SearchLeadsAsync(_tenantId, _search, cancellationToken: cancellationToken);
+            var result = await Api.LoadLeadRegisterAsync(_tenantId, _search, cancellationToken: cancellationToken);
             _leads = result?.Items?.Select(l => MapToLeadRow(l, _ownerLookup)).ToList() ?? [];
             RebuildDerived();
         }
@@ -1028,7 +1028,7 @@
     private static bool Contains(string value, string term) => value.Contains(term, StringComparison.OrdinalIgnoreCase);
     private static string NormalizeStage(string? stage, string? statusName) => !string.IsNullOrWhiteSpace(stage) ? stage.Trim() switch { "Closed" => "Lost", "Won" => "Converted", var s => s } : statusName ?? "Unknown";
     private static string ScoreToRating(int score, string? priority = null) => string.Equals(priority, "Hot", StringComparison.OrdinalIgnoreCase) || score >= 80 ? "Hot" : score >= 50 ? "Warm" : "Cold";
-    private static int StageOrder(string stage) => Array.IndexOf(_boardStages, stage) is var index && index >= 0 ? index : 99;
+    private int StageOrder(string stage) => _stageOptions.FindIndex(x => x.Value == stage) is var index && index >= 0 ? index : int.MaxValue;
     private string MetricCardClass(KpiModel metric) => $"ld-kpi-card {metric.Tone} {(_quickFilter == metric.Filter ? "ld-kpi-card-active" : string.Empty)}";
     private string ViewButtonClass(ViewDef view) => _view == view.Id ? "ld-view-btn ld-view-btn-active" : "ld-view-btn";
     private string LeadRowClass(LeadRow lead) => lead.LeadId == _detail?.LeadId ? "ld-row-selected" : string.Empty;

@@ -253,8 +253,8 @@ END;";
 SELECT CampaignId, TenantId, Name, Type, Status, Segment, Goal, Description, Subject, SenderName, ReplyToEmail,
        TemplateName, CtaLabel, SendMode, Timezone, FollowUpDays, SendFollowUp, SuppressRecentContacts,
        SuppressOptOut, AbTestSubject, EndDate, ScheduledDateUtc, LandingPageSlug, LandingPageUrl,
-       StartDate, Reached, OpenRate, Conversions, Revenue
-FROM Comms.Campaign
+       StartDate, (SELECT COUNT(*) FROM Core.Notification n WHERE n.TenantId=c.TenantId AND n.EntityName=N'Campaign' AND n.EntityId=c.CampaignId AND n.IsDeleted=0 AND n.StatusCode=N'Sent') AS Reached, OpenRate, Conversions, Revenue
+FROM Comms.Campaign c
 WHERE TenantId = @TenantId AND IsDeleted = 0
   AND (@SearchTerm IS NULL OR @SearchTerm = '' OR Name LIKE '%' + @SearchTerm + '%' OR Segment LIKE '%' + @SearchTerm + '%' OR Type LIKE '%' + @SearchTerm + '%')
   AND (@Status IS NULL OR @Status = '' OR Status = @Status)
@@ -282,8 +282,8 @@ ORDER BY StartDate DESC, Name;";
 SELECT CampaignId, TenantId, Name, Type, Status, Segment, Goal, Description, Subject, SenderName, ReplyToEmail,
        TemplateName, CtaLabel, SendMode, Timezone, FollowUpDays, SendFollowUp, SuppressRecentContacts,
        SuppressOptOut, AbTestSubject, EndDate, ScheduledDateUtc, LandingPageSlug, LandingPageUrl,
-       StartDate, Reached, OpenRate, Conversions, Revenue
-FROM Comms.Campaign
+       StartDate, (SELECT COUNT(*) FROM Core.Notification n WHERE n.TenantId=c.TenantId AND n.EntityName=N'Campaign' AND n.EntityId=c.CampaignId AND n.IsDeleted=0 AND n.StatusCode=N'Sent') AS Reached, OpenRate, Conversions, Revenue
+FROM Comms.Campaign c
 WHERE CampaignId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -305,16 +305,19 @@ WHERE CampaignId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
         if (campaign is null) return NotFound();
         const string sql = """
 SELECT CAST(CASE WHEN EXISTS (
-    SELECT 1 FROM Core.NotificationDeliveryProvider WHERE ChannelCode=N'Email'
-    AND IsActive=1 AND IsDeleted=0 AND (TenantId=@TenantId OR TenantId IS NULL)
-    AND EndpointReference LIKE N'smtp://%' AND NULLIF(LTRIM(RTRIM(SenderAddress)),N'') IS NOT NULL
+    SELECT 1 FROM (
+        SELECT TOP(1) EndpointReference, SenderAddress FROM Core.NotificationDeliveryProvider
+        WHERE ChannelCode=N'Email' AND IsActive=1 AND IsDeleted=0 AND (TenantId=@TenantId OR TenantId IS NULL)
+        ORDER BY CASE WHEN TenantId=@TenantId THEN 0 ELSE 1 END,ProviderCode
+    ) provider WHERE provider.EndpointReference LIKE N'smtp://%' AND NULLIF(LTRIM(RTRIM(provider.SenderAddress)),N'') IS NOT NULL
 ) THEN 1 ELSE 0 END AS bit) AS ProviderConfigured,
 CAST(CASE WHEN EXISTS (
     SELECT 1 FROM Marketing.Segment WHERE TenantId=@TenantId AND Name=@Segment AND IsDeleted=0
 ) THEN 1 ELSE 0 END AS bit) AS AudienceDefinitionFound;
-SELECT COALESCE(SUM(CASE WHEN StatusCode IN(N'Queued',N'Processing') THEN 1 ELSE 0 END),0) AS QueuedNotifications,
+SELECT COALESCE(SUM(CASE WHEN StatusCode IN(N'Queued',N'Processing') OR (StatusCode=N'Failed' AND NextAttemptDateUtc IS NOT NULL AND AttemptCount<MaxAttempts) THEN 1 ELSE 0 END),0) AS QueuedNotifications,
        COALESCE(SUM(CASE WHEN StatusCode=N'Sent' THEN 1 ELSE 0 END),0) AS SentNotifications,
-       COALESCE(SUM(CASE WHEN StatusCode=N'Failed' THEN 1 ELSE 0 END),0) AS FailedNotifications
+       COALESCE(SUM(CASE WHEN StatusCode=N'Failed' AND (NextAttemptDateUtc IS NULL OR AttemptCount>=MaxAttempts) THEN 1 ELSE 0 END),0) AS FailedNotifications,
+       COALESCE(SUM(CASE WHEN StatusCode=N'Cancelled' THEN 1 ELSE 0 END),0) AS CancelledNotifications
 FROM Core.Notification WHERE TenantId=@TenantId AND EntityName=N'Campaign' AND EntityId=@Id AND IsDeleted=0;
 """;
         using var results = await cn.QueryMultipleAsync(new CommandDefinition(sql,
@@ -325,11 +328,12 @@ FROM Core.Notification WHERE TenantId=@TenantId AND EntityName=N'Campaign' AND E
         readiness.QueuedNotifications = delivery.QueuedNotifications;
         readiness.SentNotifications = delivery.SentNotifications;
         readiness.FailedNotifications = delivery.FailedNotifications;
+        readiness.CancelledNotifications = delivery.CancelledNotifications;
         if (!readiness.ProviderConfigured) readiness.Blockers.Add("An active email provider with an SMTP endpoint and sender address is required. Credentials and connectivity are not tested by this check.");
         if (string.IsNullOrWhiteSpace(campaign.Subject) || string.IsNullOrWhiteSpace(campaign.Description)) readiness.Blockers.Add("Subject and message content are required.");
         if (!campaign.SuppressOptOut) readiness.Blockers.Add("Opt-out suppression must be enabled.");
-        var eligible = await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(*) FROM Comms.CampaignRecipientEligibility WHERE TenantId=@tenantId AND CampaignId=@id AND ConsentEligible=1 AND WithinContactHours=1 AND RecentlyContacted=0 AND NotificationId IS NULL", new { tenantId, id }, cancellationToken: cancellationToken));
-        if (eligible == 0) readiness.Blockers.Add("No new approved contacts currently meet consent, contact-hour and recent-contact requirements.");
+        var eligible = await cn.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COUNT(*) FROM Comms.CampaignRecipientEligibility e WHERE e.TenantId=@tenantId AND e.CampaignId=@id AND e.ConsentEligible=1 AND e.NotificationId IS NULL AND NOT EXISTS(SELECT 1 FROM Core.Notification n WHERE n.TenantId=e.TenantId AND n.EntityName=N'Campaign' AND n.EntityId=e.CampaignId AND n.IsDeleted=0 AND LOWER(LTRIM(RTRIM(n.RecipientAddress)))=LOWER(LTRIM(RTRIM(e.Email))))", new { tenantId, id }, cancellationToken: cancellationToken));
+        if (eligible == 0 && readiness.QueuedNotifications == 0) readiness.Blockers.Add("No new approved, opted-in contacts or outstanding deliveries were found.");
         if (campaign.Type != "Email" || campaign.SendFollowUp || campaign.AbTestSubject) readiness.Blockers.Add("Dispatch supports email without automatic follow-up or A/B testing.");
         return Ok(readiness);
     }
@@ -384,7 +388,25 @@ WHERE CampaignId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
         using var transaction = cn.BeginTransaction();
         var currentStatus = await cn.QuerySingleOrDefaultAsync<string>(new CommandDefinition("SELECT Status FROM Comms.Campaign WITH (UPDLOCK,HOLDLOCK) WHERE CampaignId=@Id AND TenantId=@TenantId AND IsDeleted=0;", new { Id = id, request.TenantId }, transaction, cancellationToken: cancellationToken));
         if (currentStatus is null) return NotFound();
-        if (request.Status != currentStatus && (request.Status is "Active" or "Completed")) return Conflict("Campaign dispatch and completion require verified delivery integration.");
+        if (currentStatus == "Completed") return Conflict("Completed campaigns are read-only. Duplicate this campaign to start a new run.");
+        if (request.Status == "Active" && currentStatus != "Active") return Conflict("Use campaign launch to activate delivery.");
+        if (request.Status == "Completed")
+        {
+            if (currentStatus is not ("Active" or "Paused")) return Conflict("Only a launched campaign can be completed.");
+            const string completeSql = """
+UPDATE Comms.Campaign SET Status=N'Completed',ModifiedDateUtc=SYSUTCDATETIME()
+WHERE TenantId=@TenantId AND CampaignId=@Id AND IsDeleted=0
+AND EXISTS(SELECT 1 FROM Core.Notification WHERE TenantId=@TenantId AND EntityName=N'Campaign' AND EntityId=@Id AND IsDeleted=0)
+AND NOT EXISTS(SELECT 1 FROM Core.Notification WHERE TenantId=@TenantId AND EntityName=N'Campaign' AND EntityId=@Id AND IsDeleted=0
+    AND (StatusCode NOT IN(N'Sent',N'Failed',N'Cancelled') OR (StatusCode=N'Failed' AND NextAttemptDateUtc IS NOT NULL AND AttemptCount<MaxAttempts)));
+""";
+            var completed = await cn.ExecuteAsync(new CommandDefinition(completeSql, new { Id = id, request.TenantId }, transaction, cancellationToken: cancellationToken));
+            if (completed == 0) return Conflict("Completion requires a delivery run with no queued, processing, or retrying messages. Resume a paused run to finish outstanding delivery.");
+            transaction.Commit();
+            return NoContent();
+        }
+        if ((currentStatus is "Active" or "Paused") && request.Status is not ("Active" or "Paused"))
+            return Conflict("A launched campaign cannot return to draft or scheduled. Duplicate it to prepare a new run.");
         var affected = await cn.ExecuteAsync(new CommandDefinition(sql, ToCampaignParams(id, request), transaction, cancellationToken: cancellationToken));
         if (affected == 0) return NotFound();
         await SyncCampaignManagementRecordsAsync(cn, id, request, cancellationToken, transaction);

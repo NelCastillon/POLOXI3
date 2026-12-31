@@ -12,6 +12,20 @@
 @inject NavigationManager Nav
 @inject IJSRuntime Js
 
+@if (_canManage && _nextStart is DateOnly next)
+{
+    <div class="um-modal-backdrop">
+        <div class="um-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="next-month-title">
+            <div class="um-modal-header"><i class="bi bi-calendar-plus"></i><span id="next-month-title">Open @next.ToString("MMMM yyyy")?</span></div>
+            <div class="um-modal-body">Allow postings from @next.ToString("d") through @next.AddMonths(1).AddDays(-1).ToString("d"). This does not close the current period.</div>
+            <div class="um-modal-footer">
+                <button type="button" class="um-btn um-btn-ghost" disabled="@_busy" @onclick="() => _nextStart = null">Cancel</button>
+                <button type="button" class="um-btn um-btn-primary" disabled="@_busy" @onclick="ConfirmNextMonthAsync">Confirm opening</button>
+            </div>
+        </div>
+    </div>
+}
+
 <PageTitle>Accounting Periods - AMS Enterprise</PageTitle>
 
 @if (_toastVisible)
@@ -89,7 +103,11 @@
             <button type="button" class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/finance/journalentries")'><i class="bi bi-journal-text" aria-hidden="true"></i> Journals</button>
             <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading"><i class="bi @(_loading ? "bi-arrow-repeat acp-spin" : "bi-arrow-clockwise")" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="um-btn um-btn-ghost" @onclick="ExportAsync" disabled="@(!_filtered.Any())"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
-            <button type="button" class="um-btn um-btn-primary" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> New Period</button>
+            @if (_canManage)
+            {
+                <button type="button" class="um-btn um-btn-primary" @onclick="OpenCreate"><i class="bi bi-plus-circle" aria-hidden="true"></i> New Period</button>
+                <button type="button" class="um-btn um-btn-ghost" disabled="@(_busy || _loading)" @onclick="PrepareNextMonth">Open next month</button>
+            }
         </div>
     </section>
 
@@ -161,6 +179,29 @@
     private Guid _tenantId;
     private Guid _tenantAdminUserId;
     private List<AccountingPeriodDto> _items = [];
+    private bool _canManage;
+    private DateOnly? _nextStart;
+    private void PrepareNextMonth()
+    {
+        if (!_canManage) return;
+        var now = DateTime.UtcNow;
+        _nextStart = new DateOnly(now.Year, now.Month, 1).AddMonths(1);
+    }
+
+    private async Task ConfirmNextMonthAsync()
+    {
+        if (!_canManage || _busy || _nextStart is not DateOnly start) return;
+        _busy = true;
+        try
+        {
+            await Api.OpenNextMonthAsync(_tenantId, start);
+            _nextStart = null;
+            await LoadAsync();
+            ShowToast($"{start:MMMM yyyy} is open. Prior periods were not changed.", "success");
+        }
+        catch (Exception ex) { ShowToast($"Opening period failed: {ex.Message}", "danger"); }
+        finally { _busy = false; }
+    }
     private List<AccountingPeriodDto> _filtered = [];
     private AccountingPeriodDto? _selected;
     private AccountingPeriodDto? _statusTarget;
@@ -266,12 +307,19 @@
     private void SetKpiFilter(string filter) { _kpiFilter = filter; ApplyFilters(resetPage: true); }
     private void ResetFilters() { _searchTerm = string.Empty; _yearFilter = string.Empty; _statusFilter = string.Empty; _kpiFilter = "all"; ApplyFilters(resetPage: true); ShowToast("Accounting period filters reset.", "info"); }
     private void SelectPeriod(AccountingPeriodDto item) => _selected = item;
-    private void OpenCreate() { _editingId = Guid.Empty; _formError = null; var start = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); _form = new PeriodForm { PeriodCode = start.ToString("yyyy-MM"), PeriodName = start.ToString("MMMM yyyy"), StartDate = start, EndDate = start.AddMonths(1).AddDays(-1) }; _showForm = true; }
-    private void OpenEdit(AccountingPeriodDto period) { _editingId = period.AccountingPeriodId; _formError = null; _form = new PeriodForm { PeriodCode = period.PeriodCode, PeriodName = period.PeriodName, StartDate = period.StartDate.ToDateTime(TimeOnly.MinValue), EndDate = period.EndDate.ToDateTime(TimeOnly.MinValue), StatusCode = period.StatusCode }; _showForm = true; }
+    private bool AllowWrite()
+    {
+        if (_canManage) return true;
+        ShowToast("Finance management access is required.", "warning");
+        return false;
+    }
+    private void OpenCreate() { if (!AllowWrite()) return; _editingId = Guid.Empty; _formError = null; var start = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); _form = new PeriodForm { PeriodCode = start.ToString("yyyy-MM"), PeriodName = start.ToString("MMMM yyyy"), StartDate = start, EndDate = start.AddMonths(1).AddDays(-1) }; _showForm = true; }
+    private void OpenEdit(AccountingPeriodDto period) { if (!AllowWrite()) return; _editingId = period.AccountingPeriodId; _formError = null; _form = new PeriodForm { PeriodCode = period.PeriodCode, PeriodName = period.PeriodName, StartDate = period.StartDate.ToDateTime(TimeOnly.MinValue), EndDate = period.EndDate.ToDateTime(TimeOnly.MinValue), StatusCode = period.StatusCode }; _showForm = true; }
     private void CloseForm() { if (_busy) return; _showForm = false; }
 
     private async Task SaveAsync()
     {
+        if (!_canManage) return;
         if (_form.EndDate < _form.StartDate) { _formError = "End Date must be on or after Start Date."; ShowToast(_formError, "warning"); return; }
         _busy = true;
         _formError = null;
@@ -302,10 +350,11 @@
         }
     }
 
-    private void ConfirmStatusUpdate(AccountingPeriodDto item, string status) { _statusTarget = item; _pendingStatus = status; _showStatusConfirm = true; }
+    private void ConfirmStatusUpdate(AccountingPeriodDto item, string status) { if (!AllowWrite()) return; _statusTarget = item; _pendingStatus = status; _showStatusConfirm = true; }
     private void CancelStatusUpdate() { if (_busy) return; _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; }
     private async Task ExecuteStatusUpdateAsync()
     {
+        if (!_canManage) return;
         if (_statusTarget is null || string.IsNullOrWhiteSpace(_pendingStatus)) return;
         _busy = true;
         try
@@ -351,7 +400,13 @@
     private static string StatusCss(string status) => $"acp-st-{status.ToLowerInvariant()}";
     private static string StatusIconTone(string status) => status == "Closed" ? "acp-di-slate" : "acp-di-green";
     private static string Csv(string value) { var quote = Convert.ToChar(34).ToString(); return string.Concat(quote, value.Replace(quote, quote + quote), quote); }
-    private async Task ResolveCurrentUserContextAsync() { var context = await CurrentUser.RequireAsync(); _tenantId = context.TenantId; _tenantAdminUserId = context.UserId; }
+    private async Task ResolveCurrentUserContextAsync()
+    {
+        var context = await CurrentUser.RequireAsync();
+        _tenantId = context.TenantId;
+        _tenantAdminUserId = context.UserId;
+        _canManage = context.PermissionCodes.Any(x => x is "FINANCE_MANAGE" or "NAV_ALL");
+    }
     private sealed record KpiModel(string Filter, string Label, string Value, string Caption, string Icon, string Tone) { public string Title => $"Filter periods by {Label}"; }
 
     private sealed class PeriodForm

@@ -5,6 +5,7 @@
 @using Ams.Application.Features.PolicyChecks
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthenticationStateProvider
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
 
@@ -515,7 +516,7 @@
 @code {
     Guid _tenantId;
     Guid? _userId;
-    string _userName = "System";
+    string _userName = string.Empty;
 
     readonly List<PolicyCheckDto> _rows = [];
     readonly List<PolicyCheckStatusDto> _statuses = [];
@@ -551,12 +552,12 @@
     AddPolicyCheckDiscrepancyRequest _discrepancyForm = new();
     ResolvePolicyCheckDiscrepancyRequest _resolveForm = new();
 
-    static readonly string[] OpenStatusCodes = ["Pending", "InProgress", "OnHold", "DiscrepancyFound"];
+    bool IsOpen(PolicyCheckDto row) => _statuses.Any(s => !s.IsTerminal && s.StatusCode == row.StatusCode);
 
-    int OpenCount => _rows.Count(r => OpenStatusCodes.Contains(r.StatusCode));
+    int OpenCount => _rows.Count(IsOpen);
     int OverdueCount => _rows.Count(r => r.IsOverdue);
     int DiscrepantCount => _rows.Count(r => r.ItemsDiscrepant > 0);
-    int UrgentCount => _rows.Count(r => r.IsUrgent && OpenStatusCodes.Contains(r.StatusCode));
+    int UrgentCount => _rows.Count(r => r.IsUrgent && IsOpen(r));
     int CompletedCount => _rows.Count(r => r.CompletedDateUtc is not null);
 
     IEnumerable<PolicyCheckDto> FilteredRows
@@ -566,10 +567,10 @@
             IEnumerable<PolicyCheckDto> rows = _rows;
             rows = _kpiFilter switch
             {
-                "__open" => rows.Where(r => OpenStatusCodes.Contains(r.StatusCode)),
+                "__open" => rows.Where(IsOpen),
                 "__overdue" => rows.Where(r => r.IsOverdue),
                 "__discrepant" => rows.Where(r => r.ItemsDiscrepant > 0),
-                "__urgent" => rows.Where(r => r.IsUrgent && OpenStatusCodes.Contains(r.StatusCode)),
+                "__urgent" => rows.Where(r => r.IsUrgent && IsOpen(r)),
                 "__completed" => rows.Where(r => r.CompletedDateUtc is not null),
                 _ => rows
             };
@@ -589,7 +590,8 @@
         var context = await CurrentUser.RequireAsync();
         _tenantId = context.TenantId;
         _userId = context.UserId;
-        _userName = "Current User";
+        var principal = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        _userName = principal.Identity?.Name ?? principal.FindFirst("user_name")?.Value ?? context.UserId.ToString();
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Policies", "/policies"), new("Policy Checking", "/policies/checking"));
         await LoadAsync();
     }

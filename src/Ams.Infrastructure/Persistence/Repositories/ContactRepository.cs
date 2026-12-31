@@ -15,8 +15,12 @@ public sealed class ContactRepository : IContactRepository
     public async Task<Guid> CreateAsync(CreateContactRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-IF NOT EXISTS(SELECT 1 FROM Client.Account WHERE AccountId=@AccountId AND TenantId=@TenantId AND IsDeleted=0)
+SET XACT_ABORT ON;
+BEGIN TRAN;
+IF NOT EXISTS(SELECT 1 FROM Client.Account WITH(HOLDLOCK) WHERE AccountId=@AccountId AND TenantId=@TenantId AND IsDeleted=0)
     THROW 51000,'The contact account is not accessible in this tenant.',1;
+IF @ParentContactId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Client.Contact WITH(HOLDLOCK) WHERE ContactId=@ParentContactId AND TenantId=@TenantId AND IsDeleted=0)
+    THROW 51000,'The parent contact is not accessible in this tenant.',1;
 INSERT INTO Client.Contact
 (
     ContactId, TenantId, AccountId, FirstName, LastName, Email, Phone, JobTitle,
@@ -28,7 +32,8 @@ VALUES
     @ContactId, @TenantId, @AccountId, @FirstName, @LastName, @Email, @Phone, @JobTitle,
     @ContactTypeCode, @IsBillingContact, @IsPortalUser, @IsKeyContact, @IsServiceContact,
     @PreferredContactMethod, @ParentContactId, @StatusCode, @StatusCodeId, SYSUTCDATETIME(), @CreatedByUserId, 0
-);";
+);
+COMMIT;";
 
         var id = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -66,7 +71,7 @@ SELECT c.ContactId, c.TenantId, c.AccountId, a.AccountName,
        c.IsKeyContact, c.IsServiceContact, c.ParentContactId, c.PreferredContactMethod,
        c.StatusCode, c.StatusCodeId, c.CreatedDateUtc
 FROM Client.Contact c
-LEFT JOIN Client.Account a ON a.AccountId = c.AccountId
+LEFT JOIN Client.Account a ON a.AccountId = c.AccountId AND a.TenantId=c.TenantId AND a.IsDeleted=0
 WHERE c.ContactId = @Id AND c.IsDeleted = 0;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -84,7 +89,7 @@ WHERE c.ContactId = @Id AND c.IsDeleted = 0;";
            c.IsKeyContact, c.IsServiceContact, c.ParentContactId, c.PreferredContactMethod,
             c.StatusCode, c.StatusCodeId, c.CreatedDateUtc
     FROM Client.Contact c
-    LEFT JOIN Client.Account a ON a.AccountId = c.AccountId
+    LEFT JOIN Client.Account a ON a.AccountId = c.AccountId AND a.TenantId=c.TenantId AND a.IsDeleted=0
     WHERE c.TenantId = @TenantId AND c.IsDeleted = 0
       AND (
            @SearchTerm IS NULL OR @SearchTerm = ''
@@ -95,15 +100,17 @@ WHERE c.ContactId = @Id AND c.IsDeleted = 0;";
           )
 )
 SELECT * FROM Paged
-ORDER BY CreatedDateUtc DESC
+ORDER BY CreatedDateUtc DESC, ContactId DESC
 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 SELECT COUNT(*) FROM Client.Contact c
+LEFT JOIN Client.Account a ON a.AccountId=c.AccountId AND a.TenantId=c.TenantId AND a.IsDeleted=0
 WHERE c.TenantId = @TenantId AND c.IsDeleted = 0
   AND (
        @SearchTerm IS NULL OR @SearchTerm = ''
        OR c.LastName LIKE '%' + @SearchTerm + '%'
        OR c.FirstName LIKE '%' + @SearchTerm + '%'
        OR c.Email LIKE '%' + @SearchTerm + '%'
+       OR a.AccountName LIKE '%' + @SearchTerm + '%'
       );";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -137,7 +144,7 @@ WHERE c.TenantId = @TenantId AND c.IsDeleted = 0
            c.IsKeyContact, c.IsServiceContact, c.ParentContactId, c.PreferredContactMethod,
             c.StatusCode, c.StatusCodeId, c.CreatedDateUtc
     FROM Client.Contact c
-    LEFT JOIN Client.Account a ON a.AccountId = c.AccountId
+    LEFT JOIN Client.Account a ON a.AccountId = c.AccountId AND a.TenantId=c.TenantId AND a.IsDeleted=0
     WHERE c.AccountId = @AccountId AND c.IsDeleted = 0
 )
 SELECT * FROM Paged
@@ -251,6 +258,8 @@ IF OBJECT_ID(N'Client.ContactWorkflowEvent', N'U') IS NOT NULL
         const string sql = @"
 SET XACT_ABORT ON;
 BEGIN TRAN;
+DECLARE @TenantId uniqueidentifier=(SELECT TenantId FROM Client.Contact WITH(UPDLOCK,HOLDLOCK) WHERE ContactId=@Id AND IsDeleted=0);
+IF @TenantId IS NULL THROW 53441,'Contact is no longer available.',1;
 
 UPDATE Client.Contact
 SET FirstName = @FirstName,
@@ -268,7 +277,7 @@ SET FirstName = @FirstName,
     StatusCodeId = @StatusCodeId,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE ContactId = @Id AND IsDeleted = 0;
+WHERE ContactId = @Id AND TenantId=@TenantId AND IsDeleted = 0;
 
 UPDATE recipient
 SET RecipientName = NULLIF(LTRIM(RTRIM(CONCAT(contact.FirstName, N' ', contact.LastName))), N''),
@@ -285,6 +294,7 @@ INNER JOIN Submissions.Proposal proposal
  AND proposal.TenantId = recipient.TenantId
  AND proposal.IsDeleted = 0
 WHERE recipient.ContactId = @Id
+  AND recipient.TenantId=@TenantId
   AND recipient.IsDeleted = 0
   AND proposal.GovernanceStatusCode IN (N'Draft', N'ChangesRequired', N'ReadyToDeliver', N'Approved', N'Delivered');
 
@@ -316,6 +326,11 @@ COMMIT;";
         const string sql = @"
 SET XACT_ABORT ON;
 BEGIN TRAN;
+DECLARE @TenantId uniqueidentifier=(SELECT TenantId FROM Client.Contact WITH(UPDLOCK,HOLDLOCK) WHERE ContactId=@Id AND IsDeleted=0);
+IF @TenantId IS NULL THROW 53441,'Contact is no longer available.',1;
+DECLARE @Targets TABLE(Id uniqueidentifier PRIMARY KEY);
+INSERT @Targets VALUES(@Id);
+" + CrmRelationshipGuards.Contact + @"
 
 UPDATE Client.Contact
 SET IsDeleted = 1,
@@ -323,20 +338,7 @@ SET IsDeleted = 1,
     StatusCodeId = 2,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @UserId
-WHERE ContactId = @Id AND IsDeleted = 0;
-
-UPDATE recipient
-SET IsDeleted = 1,
-    ModifiedDateUtc = SYSUTCDATETIME(),
-    ModifiedByUserId = @UserId
-FROM Submissions.ProposalRecipient recipient
-INNER JOIN Submissions.Proposal proposal
-  ON proposal.ProposalId = recipient.ProposalId
- AND proposal.TenantId = recipient.TenantId
- AND proposal.IsDeleted = 0
-WHERE recipient.ContactId = @Id
-  AND recipient.IsDeleted = 0
-  AND proposal.GovernanceStatusCode IN (N'Draft', N'ChangesRequired', N'ReadyToDeliver', N'Approved');
+WHERE ContactId = @Id AND TenantId=@TenantId AND IsDeleted = 0;
 
 COMMIT;";
 

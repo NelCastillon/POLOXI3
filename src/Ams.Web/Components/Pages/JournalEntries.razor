@@ -13,6 +13,10 @@
 @inject IJSRuntime Js
 
 <PageTitle>Journal Entries - AMS Enterprise</PageTitle>
+@if (_signInRequired)
+{
+    <a class="um-btn um-btn-primary" href="/login" data-enhance-nav="false">Sign in again</a>
+}
 
 @if (_toastVisible)
 {
@@ -159,6 +163,7 @@
     [SupplyParameterFromQuery(Name = "searchTerm")] public string? LinkedSearchTerm { get; set; }
     private const int PageSize = 12;
     private Guid _tenantId;
+    private bool _canRead, _canManage, _signInRequired;
     private Guid _tenantAdminUserId;
     private List<JournalEntryDto> _items = [];
     private List<JournalEntryDto> _filtered = [];
@@ -205,7 +210,20 @@
     private async Task LoadAsync()
     {
         _loading = true; _loadError = null;
+        _signInRequired = false;
+        _selected = null;
+        _items = []; _filtered = [];
+        if (!_canRead) { _loading = false; _loadError = "Your role does not allow journal access in this tenant."; return; }
         try { var result = await Api.SearchJournalEntriesAsync(_tenantId, LinkedSearchTerm); _items = result?.Items.OrderByDescending(x => x.EntryDate).ThenByDescending(x => x.CreatedDateUtc).ToList() ?? []; _selected = _items.FirstOrDefault(x => x.JournalEntryId == LinkedJournalId) ?? _selected; ApplyFilters(resetPage: true); EnsureSelectedStillVisible(); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            _signInRequired = true;
+            _loadError = "Your API session is unavailable or has expired. Sign in again to load journals.";
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+        {
+            _loadError = "Your role does not allow journal access in this tenant.";
+        }
         catch (Exception ex) { _loadError = $"Journal entries failed to load: {ex.Message}"; ShowToast(_loadError, "danger"); _items = []; _filtered = []; }
         finally { _loading = false; }
     }
@@ -221,11 +239,18 @@
     private void SetKpiFilter(string filter) { _kpiFilter = filter; ApplyFilters(resetPage: true); }
     private void ResetFilters() { _searchTerm = string.Empty; _statusFilter = string.Empty; _kpiFilter = "all"; ApplyFilters(resetPage: true); ShowToast("Journal entry filters reset.", "info"); }
     private void SelectEntry(JournalEntryDto item) => _selected = item;
-    private void OpenCreate() { _editingId = Guid.Empty; _formError = null; _form = new JournalEntryForm { EntryNumber = $"JE-{DateTime.UtcNow:yyyyMMddHHmm}" }; _showForm = true; }
-    private void OpenEdit(JournalEntryDto entry) { if (!entry.CanEdit) { ShowToast("Posted and source-generated entries are read-only; corrections require a reversal through the source workflow.", "warning"); return; } _editingId = entry.JournalEntryId; _formError = null; _form = new JournalEntryForm { EntryNumber = entry.EntryNumber, EntryDate = entry.EntryDate.ToDateTime(TimeOnly.MinValue), Description = entry.Description, TotalDebit = entry.TotalDebit, TotalCredit = entry.TotalCredit, StatusCode = entry.StatusCode }; _showForm = true; }
+    private bool AllowWrite()
+    {
+        if (_canManage && _loadError is null) return true;
+        ShowToast("An active session and finance management access are required.", "warning");
+        return false;
+    }
+    private void OpenCreate() { if (!AllowWrite()) return; _editingId = Guid.Empty; _formError = null; _form = new JournalEntryForm { EntryNumber = $"JE-{DateTime.UtcNow:yyyyMMddHHmm}" }; _showForm = true; }
+    private void OpenEdit(JournalEntryDto entry) { if (!AllowWrite()) return; if (!entry.CanEdit) { ShowToast("Posted and source-generated entries are read-only; corrections require a reversal through the source workflow.", "warning"); return; } _editingId = entry.JournalEntryId; _formError = null; _form = new JournalEntryForm { EntryNumber = entry.EntryNumber, EntryDate = entry.EntryDate.ToDateTime(TimeOnly.MinValue), Description = entry.Description, TotalDebit = entry.TotalDebit, TotalCredit = entry.TotalCredit, StatusCode = entry.StatusCode }; _showForm = true; }
     private void CloseForm() { if (_busy) return; _showForm = false; }
     private async Task SaveAsync()
     {
+        if (!_canManage || _loadError is not null) return;
         if (_form.TotalDebit != _form.TotalCredit) { _formError = "Total Debit must equal Total Credit."; ShowToast(_formError, "warning"); return; }
         _busy = true; _formError = null;
         try
@@ -237,18 +262,20 @@
         catch (Exception ex) { _formError = $"Save failed: {ex.Message}"; ShowToast(_formError, "danger"); }
         finally { _busy = false; }
     }
-    private void ConfirmStatusUpdate(JournalEntryDto item, string status) { if (!item.CanPost || status != "Posted") { ShowToast("Only a manual draft with valid, balanced persisted GL lines can be posted. Posted entries cannot be reopened.", "warning"); return; } _statusTarget = item; _pendingStatus = "Posted"; _showStatusConfirm = true; }
+    private void ConfirmStatusUpdate(JournalEntryDto item, string status) { if (!AllowWrite()) return; if (!item.CanPost || status != "Posted") { ShowToast("Only a manual draft with valid, balanced persisted GL lines can be posted. Posted entries cannot be reopened.", "warning"); return; } _statusTarget = item; _pendingStatus = "Posted"; _showStatusConfirm = true; }
     private void CancelStatusUpdate() { if (_busy) return; _showStatusConfirm = false; _statusTarget = null; _pendingStatus = null; }
     private DateTime _reversalDate = DateTime.UtcNow.Date;
     private string _reversalReason = string.Empty;
     private void ConfirmReversal(JournalEntryDto item)
     {
+        if (!AllowWrite()) return;
         if (!item.CanReverse) return;
         _statusTarget = item; _pendingStatus = "Reverse"; _reversalReason = string.Empty;
         _reversalDate = item.EntryDate.ToDateTime(TimeOnly.MinValue); _showStatusConfirm = true;
     }
     private async Task ExecuteStatusUpdateAsync()
     {
+        if (!_canManage || _loadError is not null) return;
         if (_statusTarget is null || string.IsNullOrWhiteSpace(_pendingStatus)) return;
         if (_pendingStatus == "Reverse")
         {
@@ -288,7 +315,14 @@
     private static string StatusCss(string status) => $"je-st-{status.ToLowerInvariant()}";
     private static string StatusIconTone(string status) => status == "Posted" ? "je-di-green" : "je-di-amber";
     private static string Csv(string value) { var quote = Convert.ToChar(34).ToString(); return string.Concat(quote, value.Replace(quote, quote + quote), quote); }
-    private async Task ResolveCurrentUserContextAsync() { var context = await CurrentUser.RequireAsync(); _tenantId = context.TenantId; _tenantAdminUserId = context.UserId; }
+    private async Task ResolveCurrentUserContextAsync()
+    {
+        var context = await CurrentUser.RequireAsync();
+        _tenantId = context.TenantId;
+        _tenantAdminUserId = context.UserId;
+        _canManage = context.PermissionCodes.Any(x => x is "FINANCE_MANAGE" or "NAV_ALL");
+        _canRead = _canManage || context.PermissionCodes.Contains("FINANCE_VIEW");
+    }
     private sealed record KpiModel(string Filter, string Label, string Value, string Caption, string Icon, string Tone) { public string Title => $"Filter journal entries by {Label}"; }
     private sealed class JournalEntryForm
     {

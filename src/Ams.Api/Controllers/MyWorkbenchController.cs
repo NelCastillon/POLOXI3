@@ -1,3 +1,4 @@
+using Ams.Api.Security;
 using Ams.Application.Abstractions.Services;
 using Ams.Application.Features.Workbench;
 using Microsoft.AspNetCore.Mvc;
@@ -26,10 +27,14 @@ public sealed class MyWorkbenchController : ControllerBase
         [FromQuery] DateOnly? workDate = null,
         CancellationToken cancellationToken = default)
     {
+        if (User.Identity?.IsAuthenticated != true || !AuthenticatedRequestContext.HasTenantAccess(User, tenantId)
+            || AuthenticatedRequestContext.GetUserId(User) is not Guid actor || actor == Guid.Empty)
+            return Forbid();
+        if (userId.HasValue && userId.Value != actor) return Forbid();
         var result = await _service.GetAsync(new MyWorkbenchRequest
         {
             TenantId = tenantId,
-            UserId = userId,
+            UserId = actor,
             SearchTerm = searchTerm,
             ViewCode = viewCode,
             PriorityCode = priorityCode,
@@ -43,6 +48,8 @@ public sealed class MyWorkbenchController : ControllerBase
     [HttpPatch("tasks/{taskItemId:guid}/status")]
     public async Task<IActionResult> SetTaskStatus(Guid taskItemId, [FromBody] MyWorkbenchTaskStatusRequest request, CancellationToken cancellationToken = default)
     {
+        if (!AuthenticatedRequestContext.CanManageTasks(User, request.TenantId)) return Forbid();
+        request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.SetTaskStatusAsync(taskItemId, request, cancellationToken);
         return NoContent();
     }

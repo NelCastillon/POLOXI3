@@ -1,6 +1,9 @@
 using System.ComponentModel.DataAnnotations;
+using Ams.Application.Features.Operations;
 
 namespace Ams.Application.Features.Documents;
+
+public sealed record AcordFormOptions(IReadOnlyList<OperationalOptionDto> Statuses, IReadOnlyList<string> LinesOfBusiness);
 
 public sealed record CreateAcordFormRequest(
     Guid TenantId,

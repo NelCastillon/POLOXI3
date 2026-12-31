@@ -67,6 +67,21 @@ VALUES
         return id;
     }
 
+    public async Task<bool> CanManageAssignmentAsync(Guid tenantId, Guid userRoleId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+SELECT CAST(CASE WHEN EXISTS (
+    SELECT 1 FROM IAM.UserRole ur
+    JOIN IAM.[User] u ON u.UserId=ur.UserId AND u.TenantId=ur.TenantId AND u.IsDeleted=0
+    JOIN IAM.Role r ON r.RoleId=ur.RoleId AND (r.TenantId=ur.TenantId OR r.TenantId IS NULL) AND r.IsDeleted=0
+    WHERE ur.TenantId=@tenantId AND ur.UserRoleId=@userRoleId AND ur.IsDeleted=0
+      AND UPPER(LTRIM(RTRIM(r.RoleCode))) NOT IN (N'SYSTEM_ADMIN', N'TENANT_ADMIN')
+) THEN 1 ELSE 0 END AS BIT);
+""";
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        return await cn.ExecuteScalarAsync<bool>(new CommandDefinition(sql, new { tenantId, userRoleId }, cancellationToken: cancellationToken));
+    }
+
     public async Task RevokeAsync(RevokeUserRoleRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = "UPDATE IAM.UserRole SET IsActive = 0, IsDeleted = 1, Reason = @Reason, ModifiedByUserId = @RevokedByUserId, ModifiedDateUtc = GETUTCDATE() WHERE UserRoleId = @UserRoleId;";
@@ -104,39 +119,29 @@ WHERE UserRoleId = @UserRoleId AND IsDeleted = 0;";
 
     public async Task<IEnumerable<EffectivePermissionDto>> GetEffectivePermissionsAsync(Guid userId, CancellationToken cancellationToken = default)
     {
-        const string sql = @"
--- Role-granted permissions (via active, non-expired user-role assignments)
-SELECT @UserId AS UserId, p.PermissionCode, p.PermissionName, p.ResourceCode, p.ActionCode,
-       'Role' AS GrantSource, r.RoleName,
-       ur.EffectiveEndDateUtc AS ExpiresDateUtc
-FROM IAM.UserRole ur
-JOIN IAM.RolePermission rp ON rp.RoleId = ur.RoleId AND rp.IsDeleted = 0
-JOIN IAM.Permission p ON p.PermissionId = rp.PermissionId AND p.IsActive = 1
-JOIN IAM.Role r ON r.RoleId = ur.RoleId
-WHERE ur.UserId = @UserId AND ur.IsActive = 1 AND ur.IsDeleted = 0
-  AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > GETUTCDATE())
-
-UNION
-
--- Direct user grants (IsGranted = 1, not expired)
-SELECT @UserId AS UserId, p.PermissionCode, p.PermissionName, p.ResourceCode, p.ActionCode,
-       'Direct' AS GrantSource, NULL AS RoleName,
-       up.ExpiresDateUtc
-FROM IAM.UserPermission up
-JOIN IAM.Permission p ON p.PermissionId = up.PermissionId AND p.IsActive = 1
-WHERE up.UserId = @UserId AND up.IsGranted = 1 AND up.IsDeleted = 0
-  AND (up.ExpiresDateUtc IS NULL OR up.ExpiresDateUtc > GETUTCDATE())
-
-EXCEPT
-
--- Explicit user denies
-SELECT @UserId AS UserId, p.PermissionCode, p.PermissionName, p.ResourceCode, p.ActionCode,
-       'Deny' AS GrantSource, NULL AS RoleName,
-       up.ExpiresDateUtc
-FROM IAM.UserPermission up
-JOIN IAM.Permission p ON p.PermissionId = up.PermissionId
-WHERE up.UserId = @UserId AND up.IsGranted = 0 AND up.IsDeleted = 0
-  AND (up.ExpiresDateUtc IS NULL OR up.ExpiresDateUtc > GETUTCDATE());";
+        const string sql = """
+DECLARE @Now DATETIME2=SYSUTCDATETIME();
+WITH Target AS (
+    SELECT UserId,TenantId FROM IAM.[User] WHERE UserId=@UserId AND IsDeleted=0
+), Direct AS (
+    SELECT p.PermissionCode,p.PermissionName,p.ResourceCode,p.ActionCode,up.IsGranted,up.ExpiresDateUtc
+    FROM Target u JOIN IAM.UserPermission up ON up.UserId=u.UserId AND up.TenantId=u.TenantId AND up.IsDeleted=0
+    JOIN IAM.Permission p ON p.PermissionId=up.PermissionId AND (p.TenantId=u.TenantId OR p.TenantId IS NULL) AND p.IsActive=1 AND p.IsDeleted=0
+    WHERE (up.EffectiveStartDateUtc IS NULL OR up.EffectiveStartDateUtc<=@Now) AND (up.ExpiresDateUtc IS NULL OR up.ExpiresDateUtc>@Now)
+), Grants AS (
+    SELECT p.PermissionCode,p.PermissionName,p.ResourceCode,p.ActionCode,N'Role' GrantSource,r.RoleName,ur.EffectiveEndDateUtc ExpiresDateUtc
+    FROM Target u JOIN IAM.UserRole ur ON ur.UserId=u.UserId AND ur.TenantId=u.TenantId AND ur.IsActive=1 AND ur.IsDeleted=0
+    JOIN IAM.Role r ON r.RoleId=ur.RoleId AND (r.TenantId=u.TenantId OR r.TenantId IS NULL) AND r.IsActive=1 AND r.IsDeleted=0
+    JOIN IAM.RolePermission rp ON rp.RoleId=r.RoleId AND (rp.TenantId=u.TenantId OR rp.TenantId IS NULL) AND rp.IsDeleted=0
+    JOIN IAM.Permission p ON p.PermissionId=rp.PermissionId AND (p.TenantId=u.TenantId OR p.TenantId IS NULL) AND p.IsActive=1 AND p.IsDeleted=0
+    WHERE ur.EffectiveStartDateUtc<=@Now AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc>@Now)
+    UNION
+    SELECT PermissionCode,PermissionName,ResourceCode,ActionCode,N'Direct',NULL,ExpiresDateUtc FROM Direct WHERE IsGranted=1
+)
+SELECT @UserId UserId,g.* FROM Grants g
+WHERE CHARINDEX(',', g.PermissionCode) = 0
+  AND NOT EXISTS (SELECT 1 FROM Direct d WHERE d.PermissionCode=g.PermissionCode AND d.IsGranted=0);
+""";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QueryAsync<EffectivePermissionDto>(new CommandDefinition(sql, new { UserId = userId }, cancellationToken: cancellationToken));
     }

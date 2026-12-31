@@ -14,27 +14,21 @@ public sealed class DocumentPacketService : IDocumentPacketService
     public Task<IReadOnlyList<DocumentPacketDto>> GetByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default)
         => _repository.GetByTenantAsync(tenantId, cancellationToken);
 
-    public Task<DocumentPacketDto?> GetByIdAsync(Guid documentPacketId, CancellationToken cancellationToken = default)
-        => _repository.GetByIdAsync(documentPacketId, cancellationToken);
+    public Task<DocumentPacketDto?> GetByIdAsync(Guid tenantId, Guid documentPacketId, CancellationToken cancellationToken = default)
+        => _repository.GetByIdAsync(tenantId, documentPacketId, cancellationToken);
 
     public Task<Guid> CreateAsync(CreateDocumentPacketRequest request, CancellationToken cancellationToken = default)
         => _repository.CreateAsync(request, cancellationToken);
 
-    public Task<Guid> AddDocumentAsync(AddDocumentPacketDocumentRequest request, CancellationToken cancellationToken = default)
-        => _repository.AddDocumentAsync(request, cancellationToken);
+    public Task<Guid?> AddDocumentAsync(Guid tenantId, AddDocumentPacketDocumentRequest request, CancellationToken cancellationToken = default)
+        => _repository.AddDocumentAsync(tenantId, request, cancellationToken);
 
-    public Task RemoveDocumentAsync(Guid packetDocumentId, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
-        => _repository.RemoveDocumentAsync(packetDocumentId, modifiedByUserId, cancellationToken);
+    public Task<bool> RemoveDocumentAsync(Guid tenantId, Guid packetDocumentId, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
+        => _repository.RemoveDocumentAsync(tenantId, packetDocumentId, modifiedByUserId, cancellationToken);
 
-    public Task ReorderDocumentsAsync(ReorderDocumentPacketDocumentsRequest request, CancellationToken cancellationToken = default)
-        => _repository.ReorderDocumentsAsync(request, cancellationToken);
+    public Task<bool> ReorderDocumentsAsync(Guid tenantId, ReorderDocumentPacketDocumentsRequest request, CancellationToken cancellationToken = default)
+        => _repository.ReorderDocumentsAsync(tenantId, request, cancellationToken);
 
-    public Task SendAsync(SendDocumentPacketRequest request, CancellationToken cancellationToken = default)
-        => _repository.SendAsync(request, cancellationToken);
-
-    public Task UpdateStatusAsync(UpdateDocumentPacketStatusRequest request, CancellationToken cancellationToken = default)
-        => _repository.UpdateStatusAsync(request, cancellationToken);
-
-    public Task DeleteAsync(Guid documentPacketId, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
-        => _repository.DeleteAsync(documentPacketId, modifiedByUserId, cancellationToken);
+    public Task<bool> DeleteAsync(Guid tenantId, Guid documentPacketId, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
+        => _repository.DeleteAsync(tenantId, documentPacketId, modifiedByUserId, cancellationToken);
 }

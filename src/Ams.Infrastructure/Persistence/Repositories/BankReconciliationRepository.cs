@@ -61,15 +61,7 @@ END
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'Finance.BankReconciliation') AND name = N'IX_BankRecon_Tenant_Date')
     CREATE INDEX IX_BankRecon_Tenant_Date ON Finance.BankReconciliation(TenantId, BankStatementDate DESC, IsDeleted);
 
-IF @TenantId IS NOT NULL
-   AND NOT EXISTS (SELECT 1 FROM Finance.BankReconciliation WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Finance.BankReconciliation (BankReconciliationId, TenantId, BankAccountNumber, BankName, BankStatementDate, BankBalance, BookBalance, OutstandingDeposits, OutstandingChecks, Discrepancy, StatusCode, CreatedDateUtc, IsDeleted)
-    VALUES
-        (NEWID(), @TenantId, N'OPER-1001', N'Operating Checking', DATEADD(day, -30, CONVERT(date, SYSUTCDATETIME())), 125240.50, 125240.50, 0.00, 0.00, 0.00, N'Reconciled', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, N'TRUST-2001', N'Premium Trust Account', DATEADD(day, -15, CONVERT(date, SYSUTCDATETIME())), 84210.25, 83960.25, 250.00, 0.00, 250.00, N'Pending', SYSUTCDATETIME(), 0),
-        (NEWID(), @TenantId, N'OPER-1001', N'Operating Checking', DATEADD(day, -5, CONVERT(date, SYSUTCDATETIME())), 132880.75, 132450.75, 0.00, 430.00, 430.00, N'Exception', SYSUTCDATETIME(), 0);
-END";
+";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
     }
@@ -122,12 +114,13 @@ SET BankAccountNumber = @BankAccountNumber,
     BankStatementDate = @BankStatementDate,
     BankBalance = @BankBalance,
     BookBalance = @BookBalance,
-    Discrepancy = @Discrepancy,
+    Discrepancy = @Discrepancy + OutstandingDeposits - OutstandingChecks,
     StatusCode = @StatusCode,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE BankReconciliationId = @Id AND IsDeleted = 0;";
+WHERE BankReconciliationId = @Id AND TenantId = @TenantId AND IsDeleted = 0;
+IF @@ROWCOUNT<>1 THROW 52740,'Bank reconciliation not found for tenant.',1;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.BankAccountNumber, request.BankName, request.BankStatementDate, request.BankBalance, request.BookBalance, Discrepancy = discrepancy, request.StatusCode, request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.BankAccountNumber, request.BankName, request.BankStatementDate, request.BankBalance, request.BookBalance, Discrepancy = discrepancy, request.StatusCode, request.ModifiedByUserId }, cancellationToken: cancellationToken));
     }
 }

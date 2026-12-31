@@ -1,4 +1,7 @@
 @page "/knowledge-base"
+@page "/knowledge-base/workflows"
+@page "/knowledge-base/directory"
+@page "/knowledge-base/help"
 @attribute [Authorize(Policy = Ams.Web.Security.KnowledgePolicies.ConceptsRead)]
 @using Ams.Knowledge.Application.Features.Knowledge
 @inject ApiClient Api
@@ -8,22 +11,28 @@
 <PageTitle>Knowledge Base</PageTitle>
 
 <div class="kb-page">
-    <AppPageHeader Title="Knowledge Base" Subtitle="Search the complete lead-to-renewal operating workflow, exact pages, actions, statuses, next moves, and controls" Icon="bi-search-heart">
+    <AppPageHeader Title="Knowledge Base" Subtitle="AgencyBinder operations • Workflows, records and troubleshooting" Icon="bi-journal-richtext">
         <Actions><button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise"></i> Refresh</button></Actions>
     </AppPageHeader>
 
-    <section class="kb-hero">
-        <div><span class="kb-eyebrow">Agency operations guide</span><h2>What should the user do next?</h2><p>Search by process, status, page, button, carrier response, blocker, endorsement, renewal, or outcome. Every result is loaded from the Knowledge database.</p></div>
-        <div class="kb-hero-stats"><div><strong>@_totalCount</strong><span>Workflow steps</span></div><div><strong>@ModuleCount</strong><span>Business areas</span></div><div><strong>@OptionalCount</strong><span>Alternate paths</span></div></div>
+    <section class="library">
+        <div class="library-head"><span><i class="bi bi-compass"></i> AGENCYBINDER / OPERATIONS</span><span>@_catalog.Count steps · @_modules.Count modules · @_entities.Count entities</span></div>
+        <h2>@(Mode switch { "help" => "Where are you stuck?", "directory" => "Explore modules and entities", "workflows" => "Follow the policy lifecycle", _ => "What would you like to do?" })</h2>
+        <div class="ask"><i class="bi bi-search"></i><input type="search" maxlength="240" @bind="_search" @bind:event="oninput" @bind:after="Apply" @onkeydown="HandleSearchKey" placeholder="Ask a question, e.g. Why can’t I post a journal?" aria-label="Search AgencyBinder guides" /><button type="button" @onclick="ShowBest">Search <i class="bi bi-arrow-right"></i></button></div>
+        <nav aria-label="Knowledge views">
+            <NavLink href="/knowledge-base" Match="NavLinkMatch.All">Search</NavLink>
+            <NavLink href="/knowledge-base/workflows">Workflow map</NavLink>
+            <NavLink href="/knowledge-base/directory">Modules &amp; entities</NavLink>
+            <NavLink href="/knowledge-base/help">Troubleshoot</NavLink>
+        </nav>
     </section>
 
-    <section class="kb-filter-panel" aria-label="Knowledge Base filters">
-        <div class="kb-search"><i class="bi bi-search"></i><input @bind="_search" @bind:event="oninput" @onkeydown="HandleSearchKey" placeholder="Search: create lead, Request Quote, Selected, binder, endorsement, renewal..." aria-label="Search workflow guidance" /></div>
-        <select @bind="_module" aria-label="Filter by business area"><option value="">All business areas</option>@foreach (var module in _modules) { <option value="@module.Code">@module.Name</option> }</select>
-        <select @bind="_stage" aria-label="Filter by workflow stage"><option value="">All stages</option>@foreach (var stage in _stages) { <option value="@stage">@stage</option> }</select>
-        <label class="kb-check"><input type="checkbox" @bind="_includeOptional" /> Include alternate paths</label>
-        <button type="button" class="um-btn um-btn-primary" @onclick="LoadAsync"><i class="bi bi-search"></i> Search</button>
-        <button type="button" class="um-btn um-btn-ghost" @onclick="ClearAsync"><i class="bi bi-x-circle"></i> Clear</button>
+    <section class="refine" aria-label="Knowledge Base filters">
+        <select class="form-select" @bind="_module" @bind:after="Apply" aria-label="Filter by business area"><option value="">All modules</option>@foreach (var module in _modules) { <option value="@module.Code">@module.Name</option> }</select>
+        <select class="form-select" @bind="_stage" @bind:after="Apply" aria-label="Filter by workflow stage"><option value="">All stages</option>@foreach (var stage in _stages) { <option value="@stage">@stage</option> }</select>
+        <select class="form-select" @bind="_entity" @bind:after="Apply" aria-label="Filter by entity"><option value="">All entities</option>@foreach (var entity in _entities) { <option>@entity</option> }</select>
+        <label><input type="checkbox" @bind="_includeOptional" @bind:after="Apply" /> Alternate paths</label>
+        <button type="button" class="um-btn um-btn-ghost" @onclick="Clear"><i class="bi bi-x-circle"></i> Reset</button>
     </section>
 
     @if (_loadError is not null)
@@ -40,9 +49,48 @@
     }
     else
     {
-        <section class="kb-results-head"><div><span>Lead-to-renewal workflow</span><strong>@_items.Count of @_totalCount matching step(s)</strong></div><span>Ordered by the user journey</span></section>
+        @if (Mode == "directory")
+        {
+            <div class="directory">
+                @foreach (var group in _items.GroupBy(s => s.ModuleCode))
+                {
+                    <section><button @onclick="() => PickModule(group.Key)"><i class="bi @StageIcon(group.Key)"></i> @group.First().ModuleDisplayName <small>@group.Count() steps</small></button>
+                    @foreach (var entity in group.SelectMany(Entities).Distinct()) { <button class="chip" @onclick="() => PickEntity(entity)">@entity</button> }
+                    </section>
+                }
+            </div>
+        }
+        <section class="kb-results-head"><div aria-live="polite"><span>@(_search.Length > 0 ? "Ranked guide matches" : "Operating sequence")</span><strong>@_items.Count matching steps</strong></div><span>Guidance only · No record changes</span></section>
+        @if (_answer is { } answer)
+        {
+            var checks = Requirements(answer);
+            var remaining = checks.Where(c => !_checked.Contains(c)).ToList();
+            <section class="answer" aria-label="Guided answer">
+                <div><span class="kb-eyebrow">@answer.ModuleDisplayName / @answer.StageName</span>
+                    <h3>@answer.StepTitle</h3><p>@answer.StepDescription</p>
+                    <strong><i class="bi bi-signpost-split"></i> If you’re stuck</strong>
+                    <p>@(answer.AlternatePath ?? answer.ValidationRequirements ?? answer.ExpectedResult)</p>
+                    <strong>Next action</strong><p>@answer.NextUserMove</p>
+                    <button class="um-btn um-btn-primary" @onclick="() => OpenStep(answer)">Open @answer.PageName <i class="bi bi-arrow-up-right"></i></button>
+                </div>
+                <aside><strong>Before you continue · @remaining.Count unchecked</strong><small>Self-check only. This does not verify a live record.</small>
+                    @foreach (var check in checks)
+                    {
+                        <label><input type="checkbox" checked="@_checked.Contains(check)" @onchange="e => Check(check, e.Value is true)" /> @check</label>
+                    }
+                    <p>@(remaining.Count > 0 ? $"Confirm next: {remaining[0]}" : $"Expected result: {answer.ExpectedResult}")</p>
+                    <div class="d-flex gap-2"><button class="um-btn um-btn-ghost" disabled="@(_items.IndexOf(answer) == 0)" @onclick="() => Move(-1)">Previous</button><button class="um-btn um-btn-ghost" disabled="@(_items.IndexOf(answer) == _items.Count - 1)" @onclick="() => Move(1)">Next guide</button></div>
+                </aside>
+            </section>
+        }
+        <div class="index" aria-label="Select a guide">
+            @foreach (var step in _items)
+            {
+                <button class="@(_answer == step ? "chosen" : null)" @onclick="() => Select(step)"><small>@step.ModuleDisplayName</small>@step.StepTitle @if (step.IsOptional) { <span>Alternate</span> }</button>
+            }
+        </div>
         <div class="kb-timeline">
-            @foreach (var group in _items.GroupBy(x => x.StageName))
+            @foreach (var group in _items.Where(x => x == _answer).GroupBy(x => x.StageName))
             {
                 <section class="kb-stage">
                     <header><span class="kb-stage-icon"><i class="bi @StageIcon(group.First().ModuleCode)"></i></span><div><span>@group.First().ModuleDisplayName</span><h2>@group.Key</h2></div><strong>@group.Count() step(s)</strong></header>
@@ -50,14 +98,14 @@
                         @foreach (var step in group)
                         {
                             <article class="kb-step @(step.IsOptional ? "kb-step--optional" : null)">
-                                <div class="kb-step-number">@(step.SequenceNumber / 10)</div>
+                                <div class="kb-step-number">@(_items.IndexOf(step) + 1)</div>
                                 <div class="kb-step-content">
                                     <div class="kb-step-title"><div><span>@step.StepCode.Replace('_', ' ')</span><h3>@step.StepTitle</h3></div>@if (step.IsOptional) { <span class="kb-optional">Alternate path</span> }</div>
-                                    <p>@step.StepDescription</p>
+                                    @foreach (var entity in Entities(step)) { <button class="chip" @onclick="() => PickEntity(entity)">@entity</button> }
                                     <div class="kb-action-grid">
                                         <div><span>Page</span><strong><i class="bi bi-window"></i> @step.PageName</strong><code>@step.PageRoute</code></div>
-                                        <div><span>Click or submit</span><strong><i class="bi bi-cursor"></i> @step.ActionLabel</strong><small>@step.ActionTypeCode</small></div>
-                                        <div><span>Status flow</span><strong class="kb-status-flow">@Status(step.FromStatusCode) <i class="bi bi-arrow-right"></i> @Status(step.ToStatusCode)</strong></div>
+                                        <div><span>Action</span><strong><i class="bi bi-cursor"></i> @step.ActionLabel</strong><small>@step.ActionTypeCode</small></div>
+                                        @if (step.FromStatusCode is not null || step.ToStatusCode is not null) { <div><span>Status flow</span><strong class="kb-status-flow">@Status(step.FromStatusCode) <i class="bi bi-arrow-right"></i> @(step.ToStatusCode ?? "Review outcome")</strong></div> }
                                     </div>
                                     <div class="kb-guidance">
                                         <div class="kb-guidance--result"><i class="bi bi-check2-circle"></i><span><strong>Expected result</strong>@step.ExpectedResult</span></div>
@@ -86,9 +134,18 @@
     private bool _includeOptional = true;
     private bool _loading;
     private string? _loadError;
-    private int _totalCount;
-    private int ModuleCount => _items.Select(x => x.ModuleCode).Distinct().Count();
-    private int OptionalCount => _items.Count(x => x.IsOptional);
+    private List<WorkflowGuideStepDto> _catalog = [];
+    private List<string> _entities = [];
+    private string _entity = "";
+    private readonly HashSet<string> _checked = [];
+    private WorkflowGuideStepDto? _answer;
+    private string Mode => new Uri(Nav.Uri).AbsolutePath.TrimEnd('/').Split('/').Last().ToLowerInvariant();
+    private string? _lastMode;
+
+    protected override void OnParametersSet()
+    {
+        if (_lastMode != Mode) { _lastMode = Mode; Clear(); }
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -102,20 +159,24 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchWorkflowGuideStepsAsync(_search, _module, _stage, _includeOptional, pageSize: 250);
-            _items = (result?.Items ?? []).OrderBy(x => x.ModuleSequenceNumber).ThenBy(x => x.SequenceNumber).ToList();
-            _totalCount = result?.TotalCount ?? 0;
-            if (_modules.Count == 0 || _stages.Count == 0)
+            var all = new List<WorkflowGuideStepDto>();
+            var seen = new HashSet<Guid>();
+            int? total = null;
+            for (var page = 1; ; page++)
             {
-                var catalog = await Api.SearchWorkflowGuideStepsAsync(pageSize: 250);
-                var all = catalog?.Items ?? [];
-                _modules = all.GroupBy(x => x.ModuleCode)
-                    .Select(group => new ModuleOption(group.Key, group.OrderBy(x => x.ModuleSequenceNumber).First().ModuleDisplayName, group.Min(x => x.ModuleSequenceNumber)))
-                    .OrderBy(x => x.SequenceNumber)
-                    .ThenBy(x => x.Name)
-                    .ToList();
-                _stages = all.Select(x => x.StageName).Distinct().OrderBy(x => all.Where(y => y.StageName == x).Min(y => y.SequenceNumber)).ToList();
+                var result = await Api.SearchWorkflowGuideStepsAsync(pageNumber: page, pageSize: 100)
+                    ?? throw new InvalidOperationException("No guide response.");
+                total ??= result.TotalCount;
+                if (result.TotalCount != total || result.Items.Any(s => !seen.Add(s.WorkflowGuideStepId)) || seen.Count > total || (!result.Items.Any() && seen.Count < total))
+                    throw new InvalidOperationException("Guide catalog changed. Refresh and try again.");
+                all.AddRange(result.Items);
+                if (all.Count == total) break;
             }
+            _catalog = all.OrderBy(x => x.ModuleSequenceNumber).ThenBy(x => x.SequenceNumber).ToList();
+            _modules = _catalog.DistinctBy(s => s.ModuleCode).Select(s => new ModuleOption(s.ModuleCode, s.ModuleDisplayName, s.ModuleSequenceNumber)).ToList();
+            _stages = _catalog.Select(s => s.StageName).Distinct().ToList();
+            _entities = _catalog.SelectMany(Entities).Distinct().Order().ToList();
+            Apply();
         }
         catch (Exception ex)
         {
@@ -124,10 +185,33 @@
         finally { _loading = false; }
     }
 
-    private async Task ClearAsync() { _search = _module = _stage = string.Empty; _includeOptional = true; await LoadAsync(); }
-    private async Task HandleSearchKey(KeyboardEventArgs args) { if (args.Key == "Enter") await LoadAsync(); }
+    private static string[] Entities(WorkflowGuideStepDto s) => (s.EntityNames ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+    private static string[] Requirements(WorkflowGuideStepDto s) => (s.ValidationRequirements ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct().ToArray();
+    private void Clear() { _search = _module = _stage = _entity = ""; _includeOptional = true; Apply(); }
+    private void PickModule(string code) { _search = _stage = _entity = ""; _module = code; Apply(); }
+    private void PickEntity(string entity) { _search = _stage = _module = ""; _entity = entity; Apply(); }
+    private void ShowBest() => Select(_items.FirstOrDefault());
+    private void HandleSearchKey(KeyboardEventArgs args) { if (args.Key == "Enter") ShowBest(); }
+    private void Move(int delta) { if (_answer is not null) Select(_items.ElementAtOrDefault(_items.IndexOf(_answer) + delta)); }
+    private void Select(WorkflowGuideStepDto? step) { if (_answer != step) _checked.Clear(); _answer = step; }
+    private void Check(string item, bool value) { if (value) _checked.Add(item); else _checked.Remove(item); }
+    private void Apply()
+    {
+        var terms = GuideSearch.Terms(_search);
+        var matches = _catalog.Where(s => (_module.Length == 0 || s.ModuleCode == _module) && (_stage.Length == 0 || s.StageName == _stage)
+            && (_entity.Length == 0 || Entities(s).Contains(_entity)) && (_includeOptional || !s.IsOptional)
+            && (Mode != "help" || !string.IsNullOrWhiteSpace(s.AlternatePath) || !string.IsNullOrWhiteSpace(s.ValidationRequirements)));
+        _items = terms.Length == 0 ? matches.ToList() : matches.Select(s => (Step: s, Score: GuideSearch.Score(s, terms)))
+            .Where(x => x.Score > 0).OrderByDescending(x => x.Score).Select(x => x.Step).ToList();
+        ShowBest();
+    }
     private void OpenStep(WorkflowGuideStepDto step)
     {
+        if (!step.NavigationRoute.StartsWith('/') || step.NavigationRoute.StartsWith("//", StringComparison.Ordinal) || step.NavigationRoute.Contains('\\') || step.NavigationRoute.Contains('{') || step.NavigationRoute.Any(char.IsControl))
+        {
+            _loadError = "This guide needs a valid application page. Contact your knowledge administrator.";
+            return;
+        }
         Nav.NavigateTo(step.NavigationRoute);
     }
 

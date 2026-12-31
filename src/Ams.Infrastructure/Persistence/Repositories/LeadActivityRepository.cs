@@ -9,6 +9,22 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 public sealed class LeadActivityRepository : ILeadActivityRepository
 {
     private readonly ISqlConnectionFactory _connectionFactory;
+    internal const string RefreshLastActivity = @"
+UPDATE l SET LastActivityDateUtc=latest.ActivityDate
+FROM CRM.Lead l
+CROSS APPLY (SELECT CONVERT(datetime2(3),MAX(a.ActivityDate)) ActivityDate
+             FROM CRM.LeadActivity a WITH(HOLDLOCK)
+             WHERE a.TenantId=l.TenantId AND a.LeadId=l.LeadId AND a.IsDeleted=0
+               AND a.IsCompleted=1 AND a.ActivityDate<=SYSUTCDATETIME()) latest
+WHERE l.TenantId=@TenantId AND l.LeadId IN (@LeadId,@PreviousLeadId) AND l.IsDeleted=0
+  AND l.LastActivityDateUtc IS DISTINCT FROM latest.ActivityDate;
+";
+    private const string ValidateParents = @"
+IF @LeadId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM CRM.Lead WITH(UPDLOCK,HOLDLOCK) WHERE LeadId=@LeadId AND TenantId=@TenantId AND IsDeleted=0)
+ THROW 53424,'Select an available lead in this tenant.',1;
+IF @OpportunityId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM CRM.Opportunity WHERE OpportunityId=@OpportunityId AND TenantId=@TenantId AND IsDeleted=0 AND (@LeadId IS NULL OR LeadId=@LeadId))
+ THROW 53425,'Select a matching opportunity in this tenant.',1;
+";
 
     public LeadActivityRepository(ISqlConnectionFactory connectionFactory)
     {
@@ -33,6 +49,10 @@ public sealed class LeadActivityRepository : ILeadActivityRepository
         }
 
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @PreviousLeadId uniqueidentifier;
+" + ValidateParents + @"
 INSERT INTO CRM.LeadActivity
 (
     ActivityId, TenantId, LeadId, OpportunityId, ActivityTypeCode,
@@ -43,8 +63,8 @@ VALUES
 (
     @ActivityId, @TenantId, @LeadId, @OpportunityId, @ActivityTypeCode,
     @Subject, @Notes, @ActivityDate, @DurationMinutes, @OutcomeCode,
-    0, @CreatedByUserId, SYSUTCDATETIME(), 0
-);";
+    @IsCompleted, @CreatedByUserId, SYSUTCDATETIME(), 0
+);" + RefreshLastActivity + "COMMIT;";
 
         var id = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -60,6 +80,7 @@ VALUES
             request.ActivityDate,
             request.DurationMinutes,
             request.OutcomeCode,
+            request.IsCompleted,
             request.CreatedByUserId
         }, cancellationToken: cancellationToken));
 
@@ -84,6 +105,12 @@ VALUES
         }
 
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @TenantId uniqueidentifier, @PreviousLeadId uniqueidentifier;
+SELECT @TenantId=TenantId,@PreviousLeadId=LeadId FROM CRM.LeadActivity WITH(UPDLOCK,HOLDLOCK) WHERE ActivityId=@ActivityId AND IsDeleted=0;
+IF @TenantId IS NULL THROW 53426,'Activity no longer available.',1;
+" + ValidateParents + @"
 UPDATE CRM.LeadActivity
 SET LeadId = @LeadId,
     OpportunityId = @OpportunityId,
@@ -96,7 +123,8 @@ SET LeadId = @LeadId,
     IsCompleted = @IsCompleted,
     ModifiedByUserId = @ModifiedByUserId,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE ActivityId = @ActivityId AND IsDeleted = 0;";
+WHERE ActivityId = @ActivityId AND TenantId=@TenantId AND IsDeleted = 0;
+IF @@ROWCOUNT<>1 THROW 53426,'Activity no longer available.',1;" + RefreshLastActivity + "COMMIT;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new
@@ -118,11 +146,16 @@ WHERE ActivityId = @ActivityId AND IsDeleted = 0;";
     public async Task DeleteAsync(Guid id, Guid? modifiedByUserId = null, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @TenantId uniqueidentifier,@PreviousLeadId uniqueidentifier,@LeadId uniqueidentifier;
+SELECT @TenantId=TenantId,@PreviousLeadId=LeadId FROM CRM.LeadActivity WITH(UPDLOCK,HOLDLOCK) WHERE ActivityId=@Id AND IsDeleted=0;
 UPDATE CRM.LeadActivity
 SET IsDeleted = 1,
     ModifiedByUserId = @ModifiedByUserId,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE ActivityId = @Id AND IsDeleted = 0;";
+WHERE ActivityId = @Id AND TenantId=@TenantId AND IsDeleted = 0;
+IF @@ROWCOUNT<>1 THROW 53426,'Activity no longer available.',1;" + RefreshLastActivity + "COMMIT;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
@@ -139,9 +172,9 @@ SELECT a.ActivityId, a.TenantId, a.LeadId,
        a.ActivityTypeCode, a.Subject, a.Notes, a.ActivityDate,
        a.DurationMinutes, a.OutcomeCode, a.IsCompleted, a.CreatedDateUtc
 FROM CRM.LeadActivity a
-LEFT JOIN CRM.Lead l ON l.LeadId = a.LeadId
-LEFT JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId
-LEFT JOIN CRM.Opportunity o ON o.OpportunityId = a.OpportunityId
+LEFT JOIN CRM.Lead l ON l.LeadId = a.LeadId AND l.TenantId=a.TenantId
+LEFT JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId AND u.TenantId=a.TenantId
+LEFT JOIN CRM.Opportunity o ON o.OpportunityId = a.OpportunityId AND o.TenantId=a.TenantId
 WHERE a.LeadId = @LeadId AND a.IsDeleted = 0
 ORDER BY a.ActivityDate DESC, a.CreatedDateUtc DESC;";
 
@@ -161,9 +194,9 @@ SELECT a.ActivityId, a.TenantId, a.LeadId,
        a.ActivityTypeCode, a.Subject, a.Notes, a.ActivityDate,
        a.DurationMinutes, a.OutcomeCode, a.IsCompleted, a.CreatedDateUtc
 FROM CRM.LeadActivity a
-LEFT JOIN CRM.Lead l ON l.LeadId = a.LeadId
-LEFT JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId
-LEFT JOIN CRM.Opportunity o ON o.OpportunityId = a.OpportunityId
+LEFT JOIN CRM.Lead l ON l.LeadId = a.LeadId AND l.TenantId=a.TenantId
+LEFT JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId AND u.TenantId=a.TenantId
+LEFT JOIN CRM.Opportunity o ON o.OpportunityId = a.OpportunityId AND o.TenantId=a.TenantId
 WHERE a.ActivityId = @Id AND a.IsDeleted = 0;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -194,7 +227,6 @@ ORDER BY ActivityTypeCode, SortOrder, OutcomeName;";
     public async Task<PagedResult<LeadActivityDto>> SearchAsync(Guid tenantId, string? searchTerm, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-;WITH Paged AS (
     SELECT a.ActivityId, a.TenantId, a.LeadId,
            ISNULL(l.FirstName + ' ' + l.LastName, '') AS LeadName,
            l.AssignedToUserId AS ProducerUserId,
@@ -202,10 +234,11 @@ ORDER BY ActivityTypeCode, SortOrder, OutcomeName;";
            a.OpportunityId, o.OpportunityName,
            a.ActivityTypeCode, a.Subject, a.Notes, a.ActivityDate,
            a.DurationMinutes, a.OutcomeCode, a.IsCompleted, a.CreatedDateUtc
+    INTO #LeadActivityResults
     FROM CRM.LeadActivity a
-    LEFT JOIN CRM.Lead l ON l.LeadId = a.LeadId
-    LEFT JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId
-    LEFT JOIN CRM.Opportunity o ON o.OpportunityId = a.OpportunityId
+    LEFT JOIN CRM.Lead l ON l.LeadId = a.LeadId AND l.TenantId=a.TenantId
+    LEFT JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId AND u.TenantId=a.TenantId
+    LEFT JOIN CRM.Opportunity o ON o.OpportunityId = a.OpportunityId AND o.TenantId=a.TenantId
     WHERE a.TenantId = @TenantId AND a.IsDeleted = 0
       AND (
            @SearchTerm IS NULL OR @SearchTerm = ''
@@ -213,11 +246,10 @@ ORDER BY ActivityTypeCode, SortOrder, OutcomeName;";
            OR a.ActivityTypeCode LIKE '%' + @SearchTerm + '%'
            OR l.FirstName LIKE '%' + @SearchTerm + '%'
            OR l.LastName LIKE '%' + @SearchTerm + '%'
-      )
-)
-SELECT * FROM Paged ORDER BY CreatedDateUtc DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-SELECT COUNT(*) FROM CRM.LeadActivity WHERE TenantId = @TenantId AND IsDeleted = 0
-  AND (@SearchTerm IS NULL OR @SearchTerm = '' OR Subject LIKE '%' + @SearchTerm + '%');";
+      );
+SELECT * FROM #LeadActivityResults ORDER BY CreatedDateUtc DESC, ActivityId DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT COUNT(*) FROM #LeadActivityResults;
+DROP TABLE #LeadActivityResults;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(

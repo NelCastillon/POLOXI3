@@ -5,10 +5,12 @@
 @using Microsoft.AspNetCore.Components.Rendering
 @using Ams.Application.Common.Dtos
 @using Ams.Application.Features.Documents
+@using Ams.Application.Features.Operations
 @inject NavigationManager Nav
 @inject CurrentUserContext CurrentUser
 @inject BreadcrumbService Breadcrumbs
 @inject ApiClient Api
+@inject IJSRuntime Js
 
 <PageTitle>E-Signature Queue - AMS Enterprise</PageTitle>
 
@@ -23,8 +25,8 @@
 
 @if (_showRequest)
 {
-    <div class="eq-modal-backdrop" role="presentation" @onclick="CloseRequest">
-        <div class="eq-modal eq-action-modal" role="dialog" aria-modal="true" aria-labelledby="eq-request-title" @onclick:stopPropagation="true">
+    <div class="eq-modal-backdrop" role="presentation">
+        <div class="eq-modal eq-action-modal" role="dialog" aria-modal="true" aria-labelledby="eq-request-title">
             <EditForm Model="_requestForm" OnValidSubmit="SendRequestAsync" OnInvalidSubmit="NotifyValidationAsync">
                 <DataAnnotationsValidator />
                 <div class="um-modal-header">
@@ -55,6 +57,7 @@
                         <div class="um-field">
                             <label>Signer Email <span class="text-danger">*</span></label>
                             <InputText class="form-control" @bind-Value="_requestForm.SignerEmail" />
+                            <ValidationMessage For="() => _requestForm.SignerEmail" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>Due Date <span class="text-danger">*</span></label>
@@ -63,15 +66,17 @@
                         <div class="um-field">
                             <label>Priority <span class="text-danger">*</span></label>
                             <InputSelect class="form-select" @bind-Value="_requestForm.Priority">
-                                @foreach (var priority in Priorities)
+                                <option value="">Select priority...</option>
+                                @foreach (var priority in _priorities)
                                 {
-                                    <option value="@priority">@priority</option>
+                                    <option value="@priority.OptionCode">@priority.DisplayName</option>
                                 }
                             </InputSelect>
                         </div>
                         <div class="um-field um-field--full">
                             <label>Message to Signer</label>
                             <InputTextArea class="form-control" rows="4" @bind-Value="_requestForm.Message" />
+                            <ValidationMessage For="() => _requestForm.Message" class="text-danger" />
                         </div>
                     </div>
                 </div>
@@ -79,7 +84,7 @@
                     <button type="button" class="um-btn um-btn-ghost" @onclick="CloseRequest" disabled="@_actionBusy">Cancel</button>
                     <button type="submit" class="um-btn um-btn-primary" disabled="@_actionBusy">
                         @if (_actionBusy) { <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span> }
-                        Send Request
+                        Submit Request
                     </button>
                 </div>
             </EditForm>
@@ -89,8 +94,8 @@
 
 @if (_confirmAction is not null)
 {
-    <div class="eq-modal-backdrop" role="presentation" @onclick="CloseConfirm">
-        <div class="eq-modal eq-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="eq-confirm-title" @onclick:stopPropagation="true">
+    <div class="eq-modal-backdrop" role="presentation">
+        <div class="eq-modal eq-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="eq-confirm-title">
             <div class="um-confirm-dialog">
                 <div class="um-confirm-icon @ConfirmIconClass"><i class="bi @ConfirmIcon" aria-hidden="true"></i></div>
                 <div class="um-confirm-message">
@@ -158,9 +163,8 @@
                 </div>
             </section>
             <div class="eq-drawer-actions">
-                <button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenDrawerRemindConfirm" disabled="@(!CanRemind(_drawerRow))"><i class="bi bi-bell" aria-hidden="true"></i> Send Reminder</button>
-                <button type="button" class="um-btn um-btn-danger um-btn-sm" @onclick="OpenDrawerVoidConfirm" disabled="@(!CanRemind(_drawerRow))"><i class="bi bi-x-circle" aria-hidden="true"></i> Void</button>
-                <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="DownloadDrawerSigned" disabled="@(_drawerRow.Status != "Signed")"><i class="bi bi-download" aria-hidden="true"></i> Download</button>
+                <button type="button" class="um-btn um-btn-danger um-btn-sm" @onclick="OpenDrawerVoidConfirm" disabled="@(!_drawerRow.CanCancelBeforeDispatch)" title="Only requests that have not started dispatch can be canceled here"><i class="bi bi-x-circle" aria-hidden="true"></i> Cancel Request</button>
+                <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="() => OpenDocument(_drawerRow)"><i class="bi bi-file-earmark" aria-hidden="true"></i> Open Source Document</button>
                 <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NavigateToDocuments"><i class="bi bi-folder2-open" aria-hidden="true"></i> Documents</button>
             </div>
         </div>
@@ -192,7 +196,6 @@
             <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo("/documents")'><i class="bi bi-arrow-left" aria-hidden="true"></i> Documents</button>
             <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise @_loadingIconClass" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ExportAsync"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
-            <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenRemindAllConfirm" disabled="@(PendingCount == 0)"><i class="bi bi-bell" aria-hidden="true"></i> Remind All</button>
             <button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenRequest"><i class="bi bi-plus-circle" aria-hidden="true"></i> Request Signature</button>
         </div>
     </div>
@@ -233,7 +236,7 @@
             <button class="@ViewTabClass(tab.Key)" type="button" role="tab" aria-selected="@(_activeFilter == tab.Key)" @onclick="() => SetFilter(tab.Key)">
                 <i class="bi @tab.Icon" aria-hidden="true"></i>
                 <span>@tab.Label</span>
-                <span class="eq-tab-count">@FilterCount(tab.Key)</span>
+                <span class="eq-tab-count">@DisplayCount(FilterCount(tab.Key))</span>
             </button>
         }
     </div>
@@ -241,10 +244,11 @@
     <div class="eq-workflow-strip" aria-label="E-signature workflow summary">
         @foreach (var lane in _workflowLanes)
         {
-            var count = _items.Count(x => WorkflowStage(x) == lane.Key);
-            <button type="button" class="@WorkflowCardClass(lane.FilterKey)" @onclick="() => SetFilter(lane.FilterKey)">
+            var count = Items.Count(x => MatchesWorkflowLane(x, lane.Key));
+            var filter = $"lane:{lane.Key}";
+            <button type="button" class="@WorkflowCardClass(filter)" aria-pressed="@(_activeFilter == filter)" @onclick="() => SetFilter(filter)">
                 <i class="bi @lane.Icon" aria-hidden="true"></i>
-                <strong>@count</strong>
+                <strong>@DisplayCount(count)</strong>
                 <span>@lane.Label</span>
                 <small>@lane.Description</small>
             </button>
@@ -256,11 +260,11 @@
         {
             <div class="eq-loading"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span><span>Loading e-signature requests...</span></div>
         }
-        else if (!PagedItems.Any())
+        else if (_loadError is null && !PagedItems.Any())
         {
             <div class="eq-empty-state"><i class="bi bi-inbox" aria-hidden="true"></i><strong>No e-sign requests found</strong><span>Create a signature request or adjust the current filters.</span></div>
         }
-        else
+        else if (_loadError is null)
         {
             <div class="eq-grid-toolbar">
                 <div><strong>@FilteredItems.Count()</strong> requests @if (HasFilters) { <span class="eq-filter-note">Filtered</span> }</div>
@@ -319,9 +323,8 @@
 {
     <div class="eq-context-menu" style="left:@_menuXpx; top:@_menuYpx" @onclick:stopPropagation="true">
         <button type="button" @onclick='() => ExecuteMenuActionAsync("View")'><i class="bi bi-eye" aria-hidden="true"></i><span>View details</span></button>
-        <button type="button" @onclick='() => ExecuteMenuActionAsync("Remind")' disabled="@(!CanRemind(_selected))"><i class="bi bi-bell" aria-hidden="true"></i><span>Send reminder</span></button>
-        <button type="button" @onclick='() => ExecuteMenuActionAsync("Void")' disabled="@(!CanRemind(_selected))"><i class="bi bi-x-circle" aria-hidden="true"></i><span>Void request</span></button>
-        <button type="button" @onclick='() => ExecuteMenuActionAsync("Download")' disabled="@(_selected?.Status != "Signed")"><i class="bi bi-download" aria-hidden="true"></i><span>Download signed</span></button>
+        <button type="button" @onclick='() => ExecuteMenuActionAsync("Void")' disabled="@(_selected?.CanCancelBeforeDispatch != true)"><i class="bi bi-x-circle" aria-hidden="true"></i><span>Cancel request</span></button>
+        <button type="button" @onclick='() => ExecuteMenuActionAsync("Document")'><i class="bi bi-file-earmark" aria-hidden="true"></i><span>Open source document</span></button>
         <button type="button" @onclick='() => ExecuteMenuActionAsync("Documents")'><i class="bi bi-folder2-open" aria-hidden="true"></i><span>Open Documents</span></button>
     </div>
 }
@@ -353,7 +356,7 @@
     private ESignRow? _confirmTarget;
     private RequestFormModel _requestForm = new();
 
-    private static readonly string[] Priorities = ["Normal", "High", "Urgent"];
+    private IReadOnlyList<OperationalOptionDto> _priorities = [];
     private static readonly TabDef[] _tabs =
     [
         new("all", "All", "bi-list-task"),
@@ -366,17 +369,17 @@
 
     private static readonly WorkflowLane[] _workflowLanes =
     [
-        new("Prepare", "Prepare", "Document selected and routed", "bi-file-earmark-check", "all"),
-        new("Sent", "Sent", "Waiting for signer delivery", "bi-send", "pending"),
-        new("Review", "Review", "Signer viewed or pending", "bi-eye", "viewed"),
-        new("Complete", "Complete", "Signed and ready to archive", "bi-check2-circle", "signed"),
-        new("Exception", "Exception", "Overdue, declined, expired, or voided", "bi-exclamation-triangle", "overdue")
+        new("Prepare", "Prepare", "Requests awaiting dispatch", "bi-file-earmark-check"),
+        new("Sent", "Sent", "Requests sent to signers", "bi-send"),
+        new("Review", "Review", "Requests opened by signers", "bi-eye"),
+        new("Complete", "Complete", "Signed requests", "bi-check2-circle"),
+        new("Exception", "Exception", "Overdue or delivery and workflow exceptions", "bi-exclamation-triangle")
     ];
 
     protected override async Task OnInitializedAsync()
     {
         await ResolveCurrentUserContextAsync();
-        Breadcrumbs.SetCrumbs(new("Home", "/"), new("Documents", "/documents"), new("E-Sign Queue", "/documents/esign"));
+        Breadcrumbs.SetCrumbs(new("Home", "/"), new("Documents", "/documents"), new("E-Sign Queue", "/documents/esign/Queue"));
         await LoadAsync();
     }
 
@@ -394,7 +397,7 @@
         try
         {
             var requestsTask = Api.GetESignRequestsAsync(_tenantId);
-            var documentsTask = Api.SearchDocumentsAsync(_tenantId);
+            var documentsTask = Api.LoadDocumentRegisterAsync(_tenantId);
             await Task.WhenAll(requestsTask, documentsTask);
 
             var dtos = await requestsTask;
@@ -403,7 +406,7 @@
 
             var documents = await documentsTask;
             _documents.Clear();
-            _documents.AddRange((documents?.Items ?? []).Where(d => d.StatusCode != "Archived").OrderByDescending(d => d.CreatedDateUtc).Take(250));
+            _documents.AddRange(documents.Where(d => !string.Equals(d.StatusCode, "Archived", StringComparison.OrdinalIgnoreCase)));
             _page = 1;
         }
         catch (Exception ex)
@@ -435,18 +438,12 @@
     private string PageSummary => $"Page {_page} of {TotalPages} - {FilteredItems.Count()} records";
     private string ToastIconClass => _toastKind == "danger" ? "bi-exclamation-triangle-fill" : _toastKind == "warning" ? "bi-exclamation-circle-fill" : "bi-check-circle-fill";
     private string _loadingIconClass => _loading ? "eq-spin" : string.Empty;
-    private string ConfirmIconClass => _confirmAction == "Void" ? "um-confirm-icon--danger" : string.Empty;
-    private string ConfirmButtonClass => _confirmAction == "Void" ? "um-btn-danger" : "um-btn-primary";
-    private string ConfirmIcon => _confirmAction == "Void" ? "bi-x-circle" : _confirmAction == "RemindAll" ? "bi-bell-fill" : "bi-bell";
-    private string ConfirmTitle => _confirmAction switch { "Void" => "Void signature request?", "RemindAll" => "Send reminders to all pending signers?", _ => "Send reminder?" };
-    private string ConfirmButtonText => _confirmAction switch { "Void" => "Void Request", "RemindAll" => "Send Reminders", _ => "Send Reminder" };
-    private string ConfirmMessage => _confirmAction switch
-    {
-        "Void" when _confirmTarget is not null => $"Void the request for '{_confirmTarget.Document}' sent to {_confirmTarget.SignerName}? The signer will no longer be able to complete this request.",
-        "RemindAll" => $"Send reminders to {PendingCount} pending signer(s).",
-        _ when _confirmTarget is not null => $"Send a reminder to {_confirmTarget.SignerName} for '{_confirmTarget.Document}'.",
-        _ => "Confirm this e-signature action."
-    };
+    private const string ConfirmIconClass = "um-confirm-icon--danger";
+    private const string ConfirmButtonClass = "um-btn-danger";
+    private const string ConfirmIcon = "bi-x-circle";
+    private const string ConfirmTitle = "Cancel signature request?";
+    private const string ConfirmButtonText = "Cancel Request";
+    private string ConfirmMessage => $"Cancel the request for '{_confirmTarget?.Document}' before it is sent to {_confirmTarget?.SignerName}?";
 
     private bool MatchesFilter(ESignRow row) => _activeFilter switch
     {
@@ -455,8 +452,12 @@
         "signed" => row.Status == "Signed",
         "overdue" => row.IsOverdue,
         "voided" => row.Status == "Voided",
+        _ when _activeFilter.StartsWith("lane:", StringComparison.Ordinal) => MatchesWorkflowLane(row, _activeFilter[5..]),
         _ => true
     };
+
+    private static bool MatchesWorkflowLane(ESignRow row, string lane) => WorkflowStage(row) == lane;
+    private string DisplayCount(int count) => _loading || _loadError is not null ? "—" : count.ToString();
 
     private bool MatchesSearch(ESignRow row)
     {
@@ -491,28 +492,55 @@
         _ => _items.Count
     };
 
-    private void OpenRequest()
+    private async Task OpenRequest()
     {
-        _requestForm = new RequestFormModel { DueDate = DateTime.Today.AddDays(5), Priority = "Normal" };
-        _showRequest = true;
+        if (_actionBusy) return;
+        _actionBusy = true;
+        try
+        {
+            _priorities = await Api.GetOperationalOptionsAsync(_tenantId, "WorkPriority") ?? [];
+            if (_priorities.Count == 0)
+            {
+                ShowToast("No work priorities are configured for signature requests.", "danger");
+                return;
+            }
+            _requestForm = new RequestFormModel { Priority = _priorities.FirstOrDefault(x => x.IsDefault)?.OptionCode ?? string.Empty };
+            _showRequest = true;
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Could not load signature request options: {ex.Message}", "danger");
+        }
+        finally
+        {
+            _actionBusy = false;
+        }
     }
 
     private void CloseRequest() => _showRequest = false;
 
     private async Task SendRequestAsync()
     {
+        if (_actionBusy) return;
         if (_requestForm.DocumentId == Guid.Empty)
         {
             ShowToast("Select a document before sending the signature request.", "danger");
             return;
         }
 
+        if (_requestForm.DueDate is not DateTime dueDate || dueDate.Date < Temporal.LocalValue(DateTime.UtcNow).Date)
+        {
+            ShowToast("Select today or a future signature due date.", "danger");
+            return;
+        }
+
         _actionBusy = true;
         try
         {
-            await Api.SendESignRequestAsync(new SendESignRequest(_tenantId, _requestForm.DocumentId, null, _requestForm.SignerName, _requestForm.SignerEmail, _requestForm.DueDate, _requestForm.Priority, _requestForm.Message, Guid.NewGuid().ToString("N")));
+            var dueDateUtc = Temporal.DayBounds(dueDate).EndUtc.AddMilliseconds(-1);
+            await Api.SendESignRequestAsync(new SendESignRequest(_tenantId, _requestForm.DocumentId, null, _requestForm.SignerName, _requestForm.SignerEmail, dueDateUtc, _requestForm.Priority, _requestForm.Message, _requestForm.IdempotencyKey));
             _showRequest = false;
-            ShowToast("Signature request sent.");
+            ShowToast("Signature request recorded. Check its status in the queue for delivery updates.");
             await LoadAsync();
         }
         catch (Exception ex)
@@ -535,17 +563,14 @@
 
     private void OpenConfirm(ESignRow? row, string action)
     {
-        if (row is null && action != "RemindAll") return;
+        if (row?.CanCancelBeforeDispatch != true) return;
         _confirmTarget = row;
         _confirmAction = action;
         _voidReason = null;
     }
 
-    private void OpenDrawerRemindConfirm() => OpenConfirm(_drawerRow, "Remind");
     private void OpenDrawerVoidConfirm() => OpenConfirm(_drawerRow, "Void");
-    private void DownloadDrawerSigned() { if (_drawerRow is not null) DownloadSigned(_drawerRow); }
     private void NavigateToDocuments() => Nav.NavigateTo("/documents");
-    private void OpenRemindAllConfirm() => OpenConfirm(null, "RemindAll");
 
     private void CloseConfirm()
     {
@@ -556,29 +581,17 @@
 
     private async Task ExecuteConfirmAsync()
     {
+        if (_actionBusy || _confirmTarget is null) return;
+        if (_voidReason?.Length > 1000)
+        {
+            ShowToast("The cancellation reason cannot exceed 1,000 characters.", "danger");
+            return;
+        }
         _actionBusy = true;
         try
         {
-            if (_confirmAction == "Void" && _confirmTarget is not null)
-            {
-                await Api.VoidESignRequestAsync(_tenantId, _confirmTarget.ESignRequestId, _voidReason);
-                ShowToast("Signature request voided.", "warning");
-            }
-            else if (_confirmAction == "Remind" && _confirmTarget is not null)
-            {
-                await Api.RemindESignRequestAsync(_tenantId, _confirmTarget.ESignRequestId);
-                ShowToast($"Reminder sent to {_confirmTarget.SignerName}.");
-            }
-            else if (_confirmAction == "RemindAll")
-            {
-                var pending = Items.Where(CanRemind).ToList();
-                foreach (var row in pending)
-                {
-                    await Api.RemindESignRequestAsync(_tenantId, row.ESignRequestId);
-                }
-                ShowToast($"Reminders sent to {pending.Count} pending signer(s).");
-            }
-
+            await Api.VoidESignRequestAsync(_tenantId, _confirmTarget.ESignRequestId, _voidReason);
+            ShowToast("Signature request canceled before delivery.", "warning");
             CloseConfirm();
             await LoadAsync();
         }
@@ -610,20 +623,16 @@
         switch (action)
         {
             case "View": OpenDetail(row); break;
-            case "Remind": OpenConfirm(row, "Remind"); break;
             case "Void": OpenConfirm(row, "Void"); break;
-            case "Download": DownloadSigned(row); break;
+            case "Document": OpenDocument(row); break;
             case "Documents": Nav.NavigateTo("/documents"); break;
         }
         await Task.CompletedTask;
     }
 
-    private void DownloadSigned(ESignRow row)
-    {
-        ShowToast($"Signed document download queued for {row.Document}.");
-    }
+    private void OpenDocument(ESignRow row) => Nav.NavigateTo($"/documents/{row.DocumentId}");
 
-    private Task ExportAsync()
+    private async Task ExportAsync()
     {
         var csv = new StringBuilder();
         csv.AppendLine("Document,Policy,Signer,Email,Priority,Status,Sent,Due,Completed,Message,Void Reason");
@@ -631,15 +640,20 @@
         {
             csv.AppendLine(string.Join(',', Csv(row.Document), Csv(row.PolicyNumber), Csv(row.SignerName), Csv(row.SignerEmail), Csv(row.Priority), Csv(row.Status), Csv(Temporal.Format(row.SentDate, "MM/dd/yyyy")), Csv(Temporal.Format(row.DueDate, "MM/dd/yyyy")), Csv(row.CompletedDate.HasValue ? Temporal.Format(row.CompletedDate.Value, "MM/dd/yyyy") : null), Csv(row.Message), Csv(row.VoidReason)));
         }
-        Nav.NavigateTo("data:text/csv;charset=utf-8," + Uri.EscapeDataString(csv.ToString()), forceLoad: true);
-        ShowToast("E-signature export generated.");
-        return Task.CompletedTask;
+        try
+        {
+            await Js.InvokeVoidAsync("amsDownloadFile", Convert.ToBase64String(Encoding.UTF8.GetBytes(csv.ToString())), "esign-queue.csv", "text/csv;charset=utf-8");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Export failed: {ex.Message}", "danger");
+        }
     }
 
     private RenderFragment KpiCard(string filter, string icon, string label, string value, string color) =>
-        @<button type="button" class="eq-kpi-card @color @(_activeFilter == filter ? "eq-kpi-active" : string.Empty)" title="Filter by @label" @onclick="() => SetFilter(filter)">
+        @<button type="button" class="eq-kpi-card @color @(_activeFilter == filter ? "eq-kpi-active" : string.Empty)" title="Filter by @label" aria-pressed="@(_activeFilter == filter)" @onclick="() => SetFilter(filter)">
             <span class="eq-kpi-icon"><i class="bi @icon" aria-hidden="true"></i></span>
-            <span><span class="eq-kpi-label">@label</span><strong class="eq-kpi-value">@value</strong></span>
+            <span><span class="eq-kpi-label">@label</span><strong class="eq-kpi-value">@(_loading || _loadError is not null ? "—" : value)</strong></span>
         </button>;
 
     private RenderFragment CtxBtn(ESignRow row) => builder =>
@@ -696,15 +710,13 @@
         builder.CloseElement();
     }
 
-    private static bool CanRemind(ESignRow? row) => row?.Status is "Sent" or "Viewed";
     private static string WorkflowStage(ESignRow row) => row.Status switch
     {
+        _ when row.IsOverdue => "Exception",
         "Sent" => "Sent",
         "Viewed" => "Review",
         "Signed" => "Complete",
-        "Declined" or "Voided" => "Exception",
-        "Expired" => "Exception",
-        _ when row.IsOverdue => "Exception",
+        "Declined" or "Voided" or "Expired" or "Failed" or "ConfigurationRequired" => "Exception",
         _ => "Prepare"
     };
 
@@ -737,6 +749,9 @@
     private static string Csv(string? value)
     {
         var text = value ?? string.Empty;
+        var trimmed = text.TrimStart();
+        if ((trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@') || (text.Length > 0 && text[0] is '\t' or '\r' or '\n'))
+            text = "'" + text;
         return string.Concat("\"", text.Replace("\"", "\"\""), "\"");
     }
 
@@ -745,21 +760,22 @@
     private Task NotifyValidationAsync() { ShowToast("Review required fields before continuing.", "danger"); return Task.CompletedTask; }
 
     private sealed record TabDef(string Key, string Label, string Icon);
-    private sealed record WorkflowLane(string Key, string Label, string Description, string Icon, string FilterKey);
+    private sealed record WorkflowLane(string Key, string Label, string Description, string Icon);
 
-    private sealed record ESignRow(Guid ESignRequestId, Guid DocumentId, string Document, string? PolicyNumber, string SignerName, string SignerEmail, string Priority, string Status, bool IsOverdue, DateTime SentDate, DateTime DueDate, DateTime? CompletedDate, string? Message, string? VoidReason)
+    private sealed record ESignRow(Guid ESignRequestId, Guid DocumentId, string Document, string? PolicyNumber, string SignerName, string SignerEmail, string Priority, string Status, bool IsOverdue, DateTime SentDate, DateTime DueDate, DateTime? CompletedDate, string? Message, string? VoidReason, bool CanCancelBeforeDispatch)
     {
-        public static ESignRow FromDto(ESignRequestDto dto) => new(dto.ESignRequestId, dto.DocumentId, dto.Document, dto.PolicyNumber, dto.SignerName, dto.SignerEmail, dto.Priority, dto.Status, dto.IsOverdue, dto.SentDate, dto.DueDate, dto.CompletedDate, dto.Message, dto.VoidReason);
+        public static ESignRow FromDto(ESignRequestDto dto) => new(dto.ESignRequestId, dto.DocumentId, dto.Document, dto.PolicyNumber, dto.SignerName, dto.SignerEmail, dto.Priority, dto.Status, dto.IsOverdue, dto.SentDate, dto.DueDate, dto.CompletedDate, dto.Message, dto.VoidReason, dto.CanCancelBeforeDispatch);
     }
 
     private sealed class RequestFormModel
     {
         [RequiredNotEmptyGuid] public Guid DocumentId { get; set; }
         [Required, StringLength(200)] public string SignerName { get; set; } = string.Empty;
-        [Required, EmailAddress, StringLength(320)] public string SignerEmail { get; set; } = string.Empty;
-        [Required] public DateTime DueDate { get; set; } = DateTime.Today.AddDays(5);
-        [Required, StringLength(50)] public string Priority { get; set; } = "Normal";
+        [Required, EmailAddress, StringLength(254)] public string SignerEmail { get; set; } = string.Empty;
+        [Required] public DateTime? DueDate { get; set; }
+        [Required, StringLength(50)] public string Priority { get; set; } = string.Empty;
         [StringLength(2000)] public string? Message { get; set; }
+        public string IdempotencyKey { get; } = Guid.NewGuid().ToString("N");
     }
 
     private sealed class RequiredNotEmptyGuidAttribute : ValidationAttribute

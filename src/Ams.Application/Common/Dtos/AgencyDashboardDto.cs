@@ -60,7 +60,7 @@ public sealed class BranchPerformanceDto
     public decimal RetentionRate      { get; set; }
     public int     OpenLeads          { get; set; }
     public int     OpenClaims         { get; set; }
-    public decimal OutstandingAr      { get; set; }
+    public decimal? OutstandingAr     { get; set; }
 }
 
 // ── Producer Performance ─────────────────────────────────────────────────────

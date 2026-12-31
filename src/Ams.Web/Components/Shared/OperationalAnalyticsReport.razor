@@ -1,0 +1,169 @@
+@namespace Ams.Web.Components.Shared
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+@inject IJSRuntime Js
+
+<AppPageHeader Title="@Title" Subtitle="@Subtitle" Icon="@Icon">
+    <Actions>
+        <button type="button" class="um-btn um-btn-ghost" disabled="@(_loading || _exporting)" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
+        <a class="um-btn um-btn-ghost" href="/analytics/reports"><i class="bi bi-collection" aria-hidden="true"></i> Reports Library</a>
+        <button type="button" class="um-btn um-btn-primary" disabled="@(_loading || _exporting || _definition?.CanExport != true || _report is null)" @onclick="ExportAsync"><i class="bi bi-download" aria-hidden="true"></i> Export Full Report</button>
+    </Actions>
+</AppPageHeader>
+
+@if (_report is not null)
+{
+    <section class="oar-summary" aria-label="Report overview">
+        <div class="oar-intro">
+            <span class="oar-icon"><i class="bi @Icon" aria-hidden="true"></i></span>
+            <div><span class="oar-eyebrow">Operational report</span><h2>@_report.ReportName</h2><p>@Subtitle</p></div>
+        </div>
+        <div class="oar-stats">
+            <button type="button" class="oar-stat" @onclick="ClearFilters" aria-pressed="@(!HasFilters)"><span>All records</span><strong>@_report.RowCount.ToString("N0")</strong></button>
+            <div class="oar-stat"><span>Matching records</span><strong>@VisibleRows.Count().ToString("N0")</strong></div>
+            <div class="oar-stat"><span>Generated (UTC)</span><strong>@_report.GeneratedDateUtc.ToString("MMM d, HH:mm")</strong></div>
+        </div>
+    </section>
+    <div class="oar-toolbar">
+        <div class="oar-search"><label for="analytics-report-search">Search records</label><input id="analytics-report-search" class="um-input" type="search" placeholder="Search any column" @bind="_search" @bind:event="oninput" /></div>
+        @if (GroupOptions.Any())
+        {
+            <div><label for="analytics-report-group">@GroupLabel</label><select id="analytics-report-group" class="um-input" @bind="_group">
+                <option value="">All</option>
+                @foreach (var option in GroupOptions) { <option value="@option">@option</option> }
+            </select></div>
+        }
+        <button type="button" class="um-btn um-btn-ghost" disabled="@(!HasFilters)" @onclick="ClearFilters">Clear filters</button>
+    </div>
+}
+@if (_loadError is not null)
+{
+    <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+}
+@if (_loading)
+{
+    <p role="status">Loading report…</p>
+}
+else if (_unavailable is not null)
+{
+    <div class="alert alert-info" role="status">@_unavailable</div>
+}
+else if (_report is not null)
+{
+    @if (_report.RowCount == 0)
+    {
+        <div class="oar-empty" role="status"><i class="bi bi-inbox" aria-hidden="true"></i> No records were found for this report.</div>
+    }
+    else if (!VisibleRows.Any())
+    {
+        <div class="oar-empty" role="status"><i class="bi bi-search" aria-hidden="true"></i> No rows match the current filters.</div>
+    }
+    else
+    {
+        <div class="table-responsive oar-table">
+            <table class="table table-hover align-middle mb-0">
+                <caption class="visually-hidden">@_report.ReportName</caption>
+                <thead><tr>
+                    @foreach (var column in _report.Columns)
+                    {
+                        <th scope="col" class="@ColumnClass(column)">@ColumnLabel(column.Header)</th>
+                    }
+                </tr></thead>
+                <tbody>
+                    @foreach (var row in VisibleRows)
+                    {
+                        <tr>
+                            @foreach (var column in _report.Columns)
+                            {
+                                var value = row.GetValueOrDefault(column.Field);
+                                <td class="@ColumnClass(column)">
+                                    @if (column.Field == GroupField && !string.IsNullOrWhiteSpace(value)) { <span class="oar-pill">@value</span> }
+                                    else { @(string.IsNullOrWhiteSpace(value) ? "—" : value) }
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Subtitle { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Icon { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string ReportCode { get; set; } = string.Empty;
+
+    private Guid _tenantId;
+    private ReportDefinitionDto? _definition;
+    private ReportPreviewDto? _report;
+    private string _search = string.Empty;
+    private string _group = string.Empty;
+    private string? _loadError;
+    private string? _unavailable;
+    private bool _loading;
+    private bool _exporting;
+
+    private string GroupField => ReportCode switch
+    {
+        "SALES-PIPELINE" => "ForecastCategory",
+        "POLICY-TERM-REGISTER" => "TermStatus",
+        "COMMISSION-CARRIER-STATEMENTS" => "ReconciliationStatus",
+        _ => "Stage"
+    };
+    private string GroupLabel => ColumnLabel(GroupField);
+    private bool HasFilters => !string.IsNullOrWhiteSpace(_search) || _group.Length > 0;
+    private IEnumerable<string> GroupOptions => _report?.Rows.Select(row => row.GetValueOrDefault(GroupField, string.Empty))
+        .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct().Order() ?? Enumerable.Empty<string>();
+    private IEnumerable<Dictionary<string, string>> VisibleRows => _report?.Rows.Where(row =>
+        (_group.Length == 0 || row.GetValueOrDefault(GroupField) == _group) &&
+        (string.IsNullOrWhiteSpace(_search) || row.Values.Any(value => value.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)))) ?? [];
+
+    private void ClearFilters() { _search = string.Empty; _group = string.Empty; }
+    private static string ColumnLabel(string field) => System.Text.RegularExpressions.Regex.Replace(field, "(?<=[a-z])(?=[A-Z])", " ");
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        _unavailable = null;
+        _report = null;
+        _definition = null;
+        ClearFilters();
+        try
+        {
+            _tenantId = (await CurrentUser.RequireAsync()).TenantId;
+            var definitions = await Api.SearchReportDefinitionsAsync(ReportCode);
+            _definition = definitions?.Items.FirstOrDefault(report => report.ReportCode == ReportCode);
+            if (_definition?.CanPreview != true)
+            {
+                _unavailable = "This report is not available for your access level or is not configured.";
+                return;
+            }
+
+            _report = await Api.GetReportPreviewAsync(_definition.ReportDefinitionId, _tenantId)
+                ?? throw new InvalidOperationException("The reporting API did not return a preview.");
+        }
+        catch (Exception ex) { _loadError = $"Unable to load the report: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_definition is not { CanExport: true } definition || _report is null) return;
+        _exporting = true;
+        _loadError = null;
+        try
+        {
+            var file = await Api.DownloadReportExcelAsync(definition.ReportDefinitionId, _tenantId);
+            await Js.InvokeVoidAsync("amsDownloadFile", Convert.ToBase64String(file.Content), file.FileName, "application/vnd.ms-excel");
+        }
+        catch (Exception ex) { _loadError = $"Unable to export the report: {ex.Message}"; }
+        finally { _exporting = false; }
+    }
+
+    private static string ColumnClass(ReportPreviewColumnDto column) => column.DataType is "Currency" or "Number" ? "text-end" : string.Empty;
+}

@@ -1,0 +1,29 @@
+IF OBJECT_ID(N'Search.SettingKind', N'U') IS NULL
+BEGIN
+	CREATE TABLE Search.SettingKind
+	(
+		SettingKindId UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID() PRIMARY KEY,
+		TenantId UNIQUEIDENTIFIER NULL,
+		GroupCode NVARCHAR(32) NOT NULL,
+		KindCode NVARCHAR(40) NOT NULL,
+		SortOrder INT NOT NULL,
+		CreatedDateUtc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+		CreatedByUserId UNIQUEIDENTIFIER NULL,
+		ModifiedDateUtc DATETIME2 NULL,
+		ModifiedByUserId UNIQUEIDENTIFIER NULL,
+		IsDeleted BIT NOT NULL DEFAULT 0,
+		CONSTRAINT UQ_Search_SettingKind UNIQUE (TenantId, GroupCode, KindCode)
+	);
+END;
+
+INSERT Search.SettingKind (GroupCode, KindCode, SortOrder)
+SELECT seed.GroupCode, seed.KindCode, seed.SortOrder
+FROM (VALUES
+	(N'ALGORITHM', N'EXACT', 10), (N'ALGORITHM', N'NORMALIZED', 20),
+	(N'ALGORITHM', N'PHONETIC', 30), (N'ALGORITHM', N'EDIT_DISTANCE', 40),
+	(N'ALGORITHM', N'FUZZY', 50), (N'ALGORITHM', N'SEMANTIC', 60),
+	(N'NORMALIZATION', N'SYNONYM', 10), (N'NORMALIZATION', N'REPLACEMENT', 20),
+	(N'NORMALIZATION', N'ABBREVIATION', 30), (N'NORMALIZATION', N'STOP_WORD', 40)
+) seed(GroupCode, KindCode, SortOrder)
+WHERE NOT EXISTS (SELECT 1 FROM Search.SettingKind existing WHERE existing.TenantId IS NULL
+	AND existing.GroupCode = seed.GroupCode AND existing.KindCode = seed.KindCode);

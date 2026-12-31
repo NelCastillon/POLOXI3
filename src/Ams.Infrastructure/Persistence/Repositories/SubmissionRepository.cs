@@ -37,7 +37,7 @@ SET Status = CASE
         WHEN Status IN (N'Lost', N'Cancelled', N'Closed') THEN Status
         ELSE @DerivedSubmissionStatus END,
     QuoteCount = (SELECT COUNT(1) FROM Submissions.Quote WHERE SubmissionId = @SubmissionId AND IsDeleted = 0),
-    MarketCount = (SELECT COUNT(1) FROM Submissions.SubmissionMarket WHERE SubmissionId = @SubmissionId AND IsDeleted = 0),
+    MarketCount = (SELECT COUNT(1) FROM Submissions.SubmissionMarket WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0),
     ModifiedDateUtc = SYSUTCDATETIME()
 WHERE SubmissionId = @SubmissionId
   AND TenantId = @TenantId
@@ -1529,12 +1529,12 @@ OR EXISTS
            s.EffectiveDate,
            s.ExpirationDate,
            s.TargetPremium,
-           (SELECT COUNT(1) FROM Submissions.SubmissionMarket sm WHERE sm.SubmissionId = s.SubmissionId AND sm.IsDeleted = 0) AS MarketCount,
+           (SELECT COUNT(1) FROM Submissions.SubmissionMarket sm WHERE sm.SubmissionId = s.SubmissionId AND sm.TenantId = s.TenantId AND sm.IsDeleted = 0) AS MarketCount,
            (SELECT COUNT(1) FROM Submissions.Quote q WHERE q.SubmissionId = s.SubmissionId AND q.IsDeleted = 0) AS QuoteCount,
            s.CreatedDateUtc,
            s.ModifiedDateUtc
     FROM   Submissions.Submission s
-    JOIN   Client.Account a ON a.AccountId = s.AccountId
+    JOIN   Client.Account a ON a.AccountId = s.AccountId AND a.TenantId = s.TenantId AND a.IsDeleted = 0
 OUTER APPLY
 (
     SELECT TOP 1 contact.ContactId,
@@ -1551,8 +1551,8 @@ OUTER APPLY
              COALESCE(contact.ModifiedDateUtc, contact.CreatedDateUtc) DESC,
              contact.ContactId
 ) primaryContact
-    LEFT JOIN CRM.Opportunity o ON o.OpportunityId = s.OpportunityId
-    LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
+    LEFT JOIN CRM.Opportunity o ON o.OpportunityId = s.OpportunityId AND o.TenantId = s.TenantId AND o.AccountId = s.AccountId AND o.IsDeleted = 0
+    LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId AND u.TenantId = s.TenantId AND u.IsDeleted = 0
     WHERE  s.TenantId = @TenantId
       AND  s.IsDeleted = 0
       AND  (@SearchTerm IS NULL OR @SearchTerm = '' OR {searchPredicate})
@@ -1565,16 +1565,16 @@ Filtered AS
       AND (@LineOfBusiness IS NULL OR @LineOfBusiness = '' OR LineOfBusiness = @LineOfBusiness)
 )
 SELECT * FROM Filtered
-ORDER BY CreatedDateUtc DESC
+ORDER BY CreatedDateUtc DESC, SubmissionId DESC
 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 
 ;WITH Cte AS
 (
     SELECT s.LineOfBusiness, s.Status
     FROM   Submissions.Submission s
-    JOIN   Client.Account a ON a.AccountId = s.AccountId
-    LEFT JOIN CRM.Opportunity o ON o.OpportunityId = s.OpportunityId
-    LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
+    JOIN   Client.Account a ON a.AccountId = s.AccountId AND a.TenantId = s.TenantId AND a.IsDeleted = 0
+    LEFT JOIN CRM.Opportunity o ON o.OpportunityId = s.OpportunityId AND o.TenantId = s.TenantId AND o.AccountId = s.AccountId AND o.IsDeleted = 0
+    LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId AND u.TenantId = s.TenantId AND u.IsDeleted = 0
     WHERE  s.TenantId = @TenantId
       AND  s.IsDeleted = 0
       AND  (@SearchTerm IS NULL OR @SearchTerm = '' OR {searchPredicate})
@@ -1624,12 +1624,12 @@ SELECT s.SubmissionId,
        s.EffectiveDate,
        s.ExpirationDate,
        s.TargetPremium,
-       (SELECT COUNT(1) FROM Submissions.SubmissionMarket sm WHERE sm.SubmissionId = s.SubmissionId AND sm.IsDeleted = 0) AS MarketCount,
+       (SELECT COUNT(1) FROM Submissions.SubmissionMarket sm WHERE sm.SubmissionId = s.SubmissionId AND sm.TenantId = s.TenantId AND sm.IsDeleted = 0) AS MarketCount,
        (SELECT COUNT(1) FROM Submissions.Quote q WHERE q.SubmissionId = s.SubmissionId AND q.IsDeleted = 0) AS QuoteCount,
        s.CreatedDateUtc,
        s.ModifiedDateUtc
 FROM   Submissions.Submission s
-JOIN   Client.Account a ON a.AccountId = s.AccountId
+JOIN   Client.Account a ON a.AccountId = s.AccountId AND a.TenantId = s.TenantId AND a.IsDeleted = 0
 OUTER APPLY
 (
     SELECT TOP 1 contact.ContactId,
@@ -1646,8 +1646,8 @@ OUTER APPLY
              COALESCE(contact.ModifiedDateUtc, contact.CreatedDateUtc) DESC,
              contact.ContactId
 ) primaryContact
-LEFT JOIN CRM.Opportunity o ON o.OpportunityId = s.OpportunityId
-LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
+LEFT JOIN CRM.Opportunity o ON o.OpportunityId = s.OpportunityId AND o.TenantId = s.TenantId AND o.AccountId = s.AccountId AND o.IsDeleted = 0
+LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId AND u.TenantId = s.TenantId AND u.IsDeleted = 0
 WHERE  s.SubmissionId = @Id AND s.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleOrDefaultAsync<SubmissionDto>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
@@ -2884,10 +2884,10 @@ SELECT q.QuoteId,
        latest.Notes AS BindNotes,
        latest.CreatedDateUtc AS BindCreatedDateUtc
 FROM Submissions.Submission s
-INNER JOIN Client.Account a ON a.AccountId = s.AccountId
+INNER JOIN Client.Account a ON a.AccountId = s.AccountId AND a.TenantId = s.TenantId AND a.IsDeleted = 0
 INNER JOIN Submissions.Quote q ON q.SubmissionId = s.SubmissionId AND q.IsDeleted = 0
-INNER JOIN Core.Carrier c ON c.CarrierId = q.CarrierId
-LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
+LEFT JOIN Core.Carrier c ON c.CarrierId = q.CarrierId AND c.TenantId = s.TenantId AND c.IsDeleted = 0
+LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId AND u.TenantId = s.TenantId AND u.IsDeleted = 0
 OUTER APPLY
 (
     SELECT TOP 1 pbt.PolicyBindTransactionId,
@@ -2904,7 +2904,7 @@ OUTER APPLY
       AND pbt.IsDeleted = 0
     ORDER BY pbt.CreatedDateUtc DESC, pbt.PolicyBindTransactionId DESC
 ) latest
-LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId = latest.PolicyId AND bp.IsDeleted = 0
+LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId = latest.PolicyId AND bp.TenantId = s.TenantId AND bp.SubmissionId = s.SubmissionId AND bp.QuoteId = q.QuoteId AND bp.IsDeleted = 0
 LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = s.TenantId AND pbs.StatusCode = latest.BindStatusCode AND pbs.IsDeleted = 0
 WHERE s.TenantId = @TenantId
   AND s.IsDeleted = 0
@@ -3016,11 +3016,11 @@ SELECT pbt.PolicyBindTransactionId,
        pbt.BoundDateUtc,
        pbt.CreatedDateUtc
 FROM Submissions.PolicyBindTransaction pbt
-INNER JOIN Submissions.Submission s ON s.SubmissionId = pbt.SubmissionId
-LEFT JOIN Submissions.Quote q ON q.QuoteId = pbt.QuoteId AND q.IsDeleted = 0
-LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId = pbt.PolicyId AND bp.IsDeleted = 0
-LEFT JOIN Client.Account a ON a.AccountId = pbt.AccountId
-LEFT JOIN Core.Carrier c ON c.CarrierId = pbt.CarrierId
+INNER JOIN Submissions.Submission s ON s.SubmissionId = pbt.SubmissionId AND s.TenantId = pbt.TenantId AND s.AccountId = pbt.AccountId AND s.IsDeleted = 0
+LEFT JOIN Submissions.Quote q ON q.QuoteId = pbt.QuoteId AND q.SubmissionId = s.SubmissionId AND q.CarrierId = pbt.CarrierId AND q.IsDeleted = 0
+LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId = pbt.PolicyId AND bp.TenantId = pbt.TenantId AND bp.AccountId = pbt.AccountId AND bp.IsDeleted = 0
+LEFT JOIN Client.Account a ON a.AccountId = pbt.AccountId AND a.TenantId = pbt.TenantId AND a.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = pbt.CarrierId AND c.TenantId = pbt.TenantId AND c.IsDeleted = 0
 LEFT JOIN Submissions.PolicyCreationSource pcs ON pcs.TenantId = pbt.TenantId AND pcs.SourceCode = pbt.PolicySourceCode AND pcs.IsDeleted = 0
 LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = pbt.TenantId AND pbs.StatusCode = pbt.BindStatusCode AND pbs.IsDeleted = 0
 LEFT JOIN Submissions.SubmissionReferenceOption cso ON cso.TenantId = pbt.TenantId AND cso.OptionGroup = N'BindConfirmationSource' AND cso.OptionCode = pbt.ConfirmationSourceCode AND cso.IsDeleted = 0
@@ -3102,11 +3102,11 @@ SELECT TOP 1 pbt.PolicyBindTransactionId,
        pbt.BoundDateUtc,
        pbt.CreatedDateUtc
 FROM Submissions.PolicyBindTransaction pbt
-INNER JOIN Submissions.Submission s ON s.SubmissionId = pbt.SubmissionId
-LEFT JOIN Submissions.Quote q ON q.QuoteId = pbt.QuoteId AND q.IsDeleted = 0
-LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId = pbt.PolicyId AND bp.IsDeleted = 0
-LEFT JOIN Client.Account a ON a.AccountId = pbt.AccountId
-LEFT JOIN Core.Carrier c ON c.CarrierId = pbt.CarrierId
+INNER JOIN Submissions.Submission s ON s.SubmissionId = pbt.SubmissionId AND s.TenantId = pbt.TenantId AND s.AccountId = pbt.AccountId AND s.IsDeleted = 0
+LEFT JOIN Submissions.Quote q ON q.QuoteId = pbt.QuoteId AND q.SubmissionId = s.SubmissionId AND q.CarrierId = pbt.CarrierId AND q.IsDeleted = 0
+LEFT JOIN Submissions.BoundPolicy bp ON bp.PolicyId = pbt.PolicyId AND bp.TenantId = pbt.TenantId AND bp.AccountId = pbt.AccountId AND bp.IsDeleted = 0
+LEFT JOIN Client.Account a ON a.AccountId = pbt.AccountId AND a.TenantId = pbt.TenantId AND a.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = pbt.CarrierId AND c.TenantId = pbt.TenantId AND c.IsDeleted = 0
 LEFT JOIN Submissions.PolicyCreationSource pcs ON pcs.TenantId = pbt.TenantId AND pcs.SourceCode = pbt.PolicySourceCode AND pcs.IsDeleted = 0
 LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = pbt.TenantId AND pbs.StatusCode = pbt.BindStatusCode AND pbs.IsDeleted = 0
 LEFT JOIN Submissions.SubmissionReferenceOption cso ON cso.TenantId = pbt.TenantId AND cso.OptionGroup = N'BindConfirmationSource' AND cso.OptionCode = pbt.ConfirmationSourceCode AND cso.IsDeleted = 0
@@ -3133,10 +3133,10 @@ SELECT pbt.*, s.SubmissionNumber, q.QuoteNumber, a.AccountName, c.CarrierName,
        bmo.OptionName AS BindingMethodName,
        bao.OptionName AS BindingAuthorityName
 FROM Submissions.PolicyBindTransaction pbt
-INNER JOIN Submissions.Submission s ON s.SubmissionId = pbt.SubmissionId AND s.TenantId = pbt.TenantId
-LEFT JOIN Submissions.Quote q ON q.QuoteId = pbt.QuoteId AND q.IsDeleted = 0
-LEFT JOIN Client.Account a ON a.AccountId = pbt.AccountId
-LEFT JOIN Core.Carrier c ON c.CarrierId = pbt.CarrierId
+INNER JOIN Submissions.Submission s ON s.SubmissionId = pbt.SubmissionId AND s.TenantId = pbt.TenantId AND s.AccountId = pbt.AccountId AND s.IsDeleted = 0
+LEFT JOIN Submissions.Quote q ON q.QuoteId = pbt.QuoteId AND q.SubmissionId = s.SubmissionId AND q.CarrierId = pbt.CarrierId AND q.IsDeleted = 0
+LEFT JOIN Client.Account a ON a.AccountId = pbt.AccountId AND a.TenantId = pbt.TenantId AND a.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = pbt.CarrierId AND c.TenantId = pbt.TenantId AND c.IsDeleted = 0
 LEFT JOIN Submissions.PolicyCreationSource pcs ON pcs.TenantId = pbt.TenantId AND pcs.SourceCode = pbt.PolicySourceCode AND pcs.IsDeleted = 0
 LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = pbt.TenantId AND pbs.StatusCode = pbt.BindStatusCode AND pbs.IsDeleted = 0
 LEFT JOIN Submissions.SubmissionReferenceOption cso ON cso.TenantId = pbt.TenantId AND cso.OptionGroup = N'BindConfirmationSource' AND cso.OptionCode = pbt.ConfirmationSourceCode AND cso.IsDeleted = 0
@@ -4406,7 +4406,8 @@ SELECT sm.SubmissionMarketId, sm.SubmissionId, sm.CarrierId, c.CarrierName,
        inbound.ResponseTypeCode AS LatestInboundResponseTypeCode,
        inbound.ReceivedDateUtc AS LatestInboundResponseReceivedDateUtc
 FROM   Submissions.SubmissionMarket sm
-JOIN   Core.Carrier                 c  ON c.CarrierId = sm.CarrierId
+JOIN Submissions.Submission parent ON parent.SubmissionId = sm.SubmissionId AND parent.TenantId = sm.TenantId AND parent.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = sm.CarrierId AND c.TenantId = sm.TenantId AND c.IsDeleted = 0
 OUTER APPLY
 (
     SELECT TOP 1 h.QuoteRequestId, h.QuoteRequestActionCode, h.QuoteRequestReasonCode, h.QuoteRequestMethodCode, h.StatusCode, h.RequestVersion, h.RequestedDateUtc,
@@ -4415,6 +4416,7 @@ OUTER APPLY
            AttachmentCount = CASE WHEN OBJECT_ID(N'DMS.Document', N'U') IS NULL THEN 0 ELSE (SELECT COUNT(1) FROM DMS.Document d WHERE d.TenantId = h.TenantId AND d.EntityName = N'QuoteRequest' AND d.EntityId = h.QuoteRequestId AND d.IsDeleted = 0) END
     FROM Submissions.QuoteRequest h
     WHERE h.SubmissionMarketId = sm.SubmissionMarketId
+      AND h.TenantId = sm.TenantId AND h.SubmissionId = sm.SubmissionId AND h.CarrierId = sm.CarrierId
       AND h.IsDeleted = 0
     ORDER BY h.RequestVersion DESC, h.RequestedDateUtc DESC
 ) history
@@ -4423,6 +4425,7 @@ OUTER APPLY
     SELECT TOP 1 QuoteId, QuoteNumber, Status, QuoteReceivedDateUtc, QuotedDateUtc
     FROM Submissions.Quote q
     WHERE q.SubmissionMarketId = sm.SubmissionMarketId
+      AND q.SubmissionId = sm.SubmissionId AND q.CarrierId = sm.CarrierId
       AND q.IsDeleted = 0
     ORDER BY q.ResponseVersion DESC, q.QuoteReceivedDateUtc DESC, q.QuotedDateUtc DESC, q.CreatedDateUtc DESC
 ) q
@@ -4474,7 +4477,8 @@ SELECT qr.QuoteRequestId, qr.TenantId, qr.SubmissionId, qr.SubmissionMarketId, q
        QuoteCount = (SELECT COUNT(1) FROM Submissions.Quote q WHERE q.QuoteRequestId = qr.QuoteRequestId AND q.IsDeleted = 0),
        qr.CreatedDateUtc
 FROM Submissions.QuoteRequest qr
-JOIN Core.Carrier c ON c.CarrierId = qr.CarrierId
+JOIN Submissions.SubmissionMarket sm ON sm.SubmissionMarketId = qr.SubmissionMarketId AND sm.SubmissionId = qr.SubmissionId AND sm.TenantId = qr.TenantId AND sm.CarrierId = qr.CarrierId AND sm.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = qr.CarrierId AND c.TenantId = qr.TenantId AND c.IsDeleted = 0
 WHERE qr.SubmissionId = @SubmissionId
   AND qr.IsDeleted = 0
 ORDER BY qr.SubmissionMarketId, qr.RequestVersion DESC, qr.RequestedDateUtc DESC;";
@@ -4790,13 +4794,13 @@ JOIN Client.Account account
   ON account.AccountId = submission.AccountId
  AND account.TenantId = @TenantId
  AND account.IsDeleted = 0
-JOIN Core.Carrier carrier
+LEFT JOIN Core.Carrier carrier
   ON carrier.CarrierId = q.CarrierId
  AND carrier.TenantId = @TenantId
  AND carrier.IsDeleted = 0
-LEFT JOIN IAM.[User] assignedUser ON assignedUser.UserId = submission.AssignedToUserId
+LEFT JOIN IAM.[User] assignedUser ON assignedUser.UserId = submission.AssignedToUserId AND assignedUser.TenantId = submission.TenantId AND assignedUser.IsDeleted = 0
 WHERE q.IsDeleted = 0
-ORDER BY submission.CreatedDateUtc DESC, q.QuotedDateUtc DESC;
+ORDER BY submission.CreatedDateUtc DESC, q.QuotedDateUtc DESC, q.QuoteId;
 
 SELECT ql.QuoteLineId, ql.TenantId, ql.QuoteId, ql.SubmissionId, ql.SubmissionLineId, ql.OpportunityLineId,
        ql.LineOfBusiness, ql.Status, ql.QuotedPremium, ql.Deductible, ql.[Limit], ql.CommissionPercent,
@@ -4806,6 +4810,7 @@ SELECT ql.QuoteLineId, ql.TenantId, ql.QuoteId, ql.SubmissionId, ql.SubmissionLi
 FROM Submissions.QuoteLine ql
 JOIN Submissions.Quote q
   ON q.QuoteId = ql.QuoteId
+ AND q.SubmissionId = ql.SubmissionId
  AND q.IsDeleted = 0
 JOIN Submissions.Submission submission
   ON submission.SubmissionId = q.SubmissionId
@@ -4891,8 +4896,8 @@ SELECT q.QuoteId, q.SubmissionId, q.SubmissionMarketId, q.CarrierId, c.CarrierNa
        q.CoverageNotes, q.QuotedDateUtc, q.ExpiresDateUtc
 FROM   Submissions.Quote q
 JOIN   Submissions.Submission s ON s.SubmissionId = q.SubmissionId AND s.TenantId = @TenantId AND s.IsDeleted = 0
-JOIN   Core.Carrier      c ON c.CarrierId = q.CarrierId
-LEFT JOIN DMS.Document d ON d.DocumentId = q.QuoteDocumentId AND d.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = q.CarrierId AND c.TenantId = s.TenantId AND c.IsDeleted = 0
+LEFT JOIN DMS.Document d ON d.DocumentId = q.QuoteDocumentId AND d.TenantId = s.TenantId AND d.IsDeleted = 0
 WHERE  q.SubmissionId = @SubmissionId AND q.IsDeleted = 0
 ORDER BY q.IsSelected DESC, q.RecommendationScore DESC, q.AnnualPremium ASC;
 """;
@@ -4977,8 +4982,8 @@ SELECT q.QuoteId, q.SubmissionId, q.SubmissionMarketId, q.CarrierId, c.CarrierNa
        q.CoverageNotes, q.QuotedDateUtc, q.ExpiresDateUtc
  FROM   Submissions.Quote q
  JOIN   Submissions.Submission s ON s.SubmissionId = q.SubmissionId AND s.TenantId = @TenantId AND s.IsDeleted = 0
-JOIN   Core.Carrier      c ON c.CarrierId = q.CarrierId
-LEFT JOIN DMS.Document d ON d.DocumentId = q.QuoteDocumentId AND d.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = q.CarrierId AND c.TenantId = s.TenantId AND c.IsDeleted = 0
+LEFT JOIN DMS.Document d ON d.DocumentId = q.QuoteDocumentId AND d.TenantId = s.TenantId AND d.IsDeleted = 0
 WHERE  q.QuoteId = @QuoteId AND q.IsDeleted = 0;
 """;
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -7257,99 +7262,83 @@ ORDER BY ar.AppetiteScore DESC;";
 
     // ── Bind & Issue ──────────────────────────────────────────────────
 
-    public async Task<PagedResult<PolicyRegisterDto>> SearchPoliciesAsync(Guid tenantId, string? searchTerm, string? status, string? lineOfBusiness, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
-    {
-        const string sql = @"
-;WITH Cte AS
-(
+    private const string PolicyRegisterProjection = @"
     SELECT p.PolicyId,
            p.SubmissionId,
            p.QuoteId,
+           s.SubmissionNumber, q.QuoteNumber, p.PolicyType, p.PolicyForm,
+           term.PolicyTermId, financial.BillingPlanCode,
+           assignment.ProducerName, assignment.CsrName, assignment.Branch, assignment.AccountManagerName,
            p.TenantId,
            p.AccountId,
-           COALESCE(a.AccountName, s.SubmissionNumber, p.PolicyNumber) AS AccountName,
-           N'Commercial' AS AccountType,
+           COALESCE(a.AccountName, N'') AS AccountName,
+           COALESCE(a.AccountTypeCode, N'') AS AccountType,
            p.CarrierId,
-           COALESCE(c.CarrierName, N'Bound Carrier') AS CarrierName,
+           COALESCE(NULLIF(ac.CarrierName,N''), c.CarrierName, N'') AS CarrierName,
            p.PolicyNumber,
-            COALESCE(NULLIF(p.IssueStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'PendingIssue' ELSE p.Status END) AS Status,
-            COALESCE(NULLIF(p.IssueStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'PendingIssue' ELSE p.Status END) AS IssueStatus,
-            COALESCE(NULLIF(p.CoverageStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'Bound' ELSE p.Status END) AS CoverageStatus,
-           COALESCE(NULLIF(s.LineOfBusiness, N''), N'General Liability') AS LineOfBusiness,
-           COALESCE(NULLIF(s.Priority, N''), N'Normal') AS Priority,
+           COALESCE(NULLIF(p.IssueStatus, N''), p.Status) AS Status,
+           p.IssueStatus, p.CoverageStatus,
+           p.LineOfBusiness,
+           s.Priority,
            p.AnnualPremium,
-           p.AnnualPremium AS WrittenPremium,
+           term.WrittenPremium,
            p.EffectiveDate,
            p.ExpirationDate,
            p.BoundDateUtc,
               p.IssuedDateUtc,
-             COALESCE(NULLIF(p.PolicySourceCode, N''), N'ManualEntry') AS PolicySourceCode,
-             COALESCE(pcs.SourceName, p.PolicySourceCode, N'Manual Entry') AS PolicySourceName,
+             p.PolicySourceCode,
+             COALESCE(pcs.SourceName, p.PolicySourceCode) AS PolicySourceName,
              p.PolicySourceReason,
              p.PolicySourceNotes,
              p.PolicyBindTransactionId,
-             COALESCE(pbt.BindStatusCode, N'Bound') AS BindStatusCode,
-             COALESCE(pbs.StatusName, pbt.BindStatusCode, N'Bound') AS BindStatusName,
+             pbt.BindStatusCode,
+             COALESCE(pbs.StatusName, pbt.BindStatusCode) AS BindStatusName,
            s.AssignedToUserId,
-           COALESCE(u.FullName, u.DisplayName, u.UserName, N'Tenant Admin') AS AssignedToUserName,
-           COALESCE(u.FullName, u.DisplayName, u.UserName, N'Tenant Admin') AS ProducerName,
-           COALESCE(u.FullName, u.DisplayName, u.UserName, N'Tenant Admin') AS CsrName,
-           N'HQ' AS Branch,
-           (SELECT COUNT(1) FROM Compliance.PolicyDocument d WHERE d.TenantId = p.TenantId AND d.IsDeleted = 0 AND d.PolicyCode = p.PolicyNumber) AS DocumentCount,
-           (SELECT COUNT(1) FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0) AS ActivityCount,
-           (SELECT COUNT(1) FROM Policy.PolicyEndorsement e WHERE e.TenantId = p.TenantId AND e.PolicyNumber = p.PolicyNumber AND e.IsDeleted = 0) AS EndorsementCount,
-            COALESCE(NULLIF(lastRenewal.Notes, N''), CASE
-                WHEN DATEDIFF(day, SYSUTCDATETIME(), p.ExpirationDate) BETWEEN 0 AND 90 THEN N'Pre-Renewal'
-                WHEN p.ExpirationDate < SYSUTCDATETIME() THEN N'Expired'
-                ELSE N'Not Started'
-            END) AS RenewalStage,
-            COALESCE(lastAction.Notes, pbt.Notes, CONCAT(N'Policy bound ', CONVERT(nvarchar(10), p.BoundDateUtc, 101), CASE WHEN s.SubmissionNumber IS NULL THEN N' from account policy intake' ELSE CONCAT(N' from submission ', s.SubmissionNumber) END)) AS LastAction
+           COALESCE(u.FullName, u.DisplayName, u.UserName) AS AssignedToUserName,
+           (SELECT COUNT(1) FROM Compliance.PolicyDocument d WHERE d.TenantId = p.TenantId AND d.IsDeleted = 0 AND d.PolicyId = p.PolicyId) AS DocumentCount,
+           (SELECT COUNT(1) FROM OPS.OperationalActivityLog al WHERE al.TenantId = p.TenantId AND al.PolicyId = p.PolicyId AND al.IsDeleted = 0) AS ActivityCount,
+           (SELECT COUNT(1) FROM Policy.PolicyEndorsement e WHERE e.TenantId = p.TenantId AND e.PolicyId = p.PolicyId AND e.IsDeleted = 0) AS EndorsementCount,
+           renewal.RetentionCaseId, renewal.Stage AS RenewalStage, lastAction.ActionCode AS LastAction
     FROM   Submissions.BoundPolicy p
-    LEFT JOIN Submissions.Submission s ON s.SubmissionId = p.SubmissionId AND s.IsDeleted = 0
-    LEFT JOIN Client.Account a ON a.AccountId = p.AccountId
-    LEFT JOIN Core.Carrier c ON c.CarrierId = p.CarrierId
-    LEFT JOIN Submissions.PolicyBindTransaction pbt ON pbt.PolicyBindTransactionId = p.PolicyBindTransactionId AND pbt.IsDeleted = 0
+    LEFT JOIN Submissions.Submission s ON s.SubmissionId = p.SubmissionId AND s.TenantId = p.TenantId AND s.IsDeleted = 0
+    LEFT JOIN Client.Account a ON a.AccountId = p.AccountId AND a.TenantId = p.TenantId AND a.IsDeleted = 0
+    LEFT JOIN Agency.Carrier ac ON ac.CarrierId=p.CarrierId AND ac.TenantId=p.TenantId AND ac.IsDeleted=0
+    LEFT JOIN Core.Carrier c ON c.CarrierId=p.CarrierId AND c.TenantId=p.TenantId AND c.IsDeleted=0
+    LEFT JOIN Submissions.Quote q ON q.QuoteId=p.QuoteId AND q.SubmissionId=s.SubmissionId AND q.IsDeleted=0
+    LEFT JOIN Submissions.PolicyBindTransaction pbt ON pbt.PolicyBindTransactionId=p.PolicyBindTransactionId AND pbt.TenantId=p.TenantId AND pbt.IsDeleted=0
     LEFT JOIN Submissions.PolicyCreationSource pcs ON pcs.TenantId = p.TenantId AND pcs.SourceCode = p.PolicySourceCode AND pcs.IsDeleted = 0
     LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = p.TenantId AND pbs.StatusCode = pbt.BindStatusCode AND pbs.IsDeleted = 0
-    LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
-    OUTER APPLY (SELECT TOP 1 al.Notes FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0 ORDER BY al.CreatedDateUtc DESC) lastAction
-    OUTER APPLY (SELECT TOP 1 al.Notes FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0 AND al.ActionCode = N'RenewalStage' ORDER BY al.CreatedDateUtc DESC) lastRenewal
-    WHERE  p.TenantId = @TenantId
-      AND  p.IsDeleted = 0
-      AND  (@SearchTerm IS NULL OR @SearchTerm = N'' OR p.PolicyNumber LIKE N'%' + @SearchTerm + N'%' OR a.AccountName LIKE N'%' + @SearchTerm + N'%' OR c.CarrierName LIKE N'%' + @SearchTerm + N'%' OR s.LineOfBusiness LIKE N'%' + @SearchTerm + N'%')
-),
-Filtered AS
-(
-    SELECT *
-    FROM Cte
-    WHERE (@Status IS NULL OR @Status = N'' OR Status = @Status)
-      AND (@LineOfBusiness IS NULL OR @LineOfBusiness = N'' OR LineOfBusiness = @LineOfBusiness)
-)
-SELECT * FROM Filtered
-ORDER BY BoundDateUtc DESC, ExpirationDate ASC
+    LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId AND u.TenantId = p.TenantId AND u.IsDeleted = 0
+    OUTER APPLY (SELECT TOP (1) t.PolicyTermId,t.WrittenPremium FROM Policy.PolicyTerm t
+        WHERE t.TenantId=p.TenantId AND t.PolicyId=p.PolicyId AND t.IsDeleted=0 AND t.EffectiveDate=p.EffectiveDate AND t.ExpirationDate=p.ExpirationDate
+        ORDER BY t.TermNumber DESC,t.PolicyTermId) term
+    OUTER APPLY (SELECT TOP (1) pa.ProducerName,pa.CsrName,pa.Branch,pa.AccountManagerName FROM Policy.PolicyAssignment pa
+        WHERE pa.TenantId=p.TenantId AND pa.PolicyId=p.PolicyId AND pa.IsDeleted=0 ORDER BY pa.CreatedDateUtc DESC,pa.PolicyAssignmentId) assignment
+    OUTER APPLY (SELECT TOP (1) f.BillingPlanCode FROM Policy.PolicyFinancialTerms f
+        WHERE f.TenantId=p.TenantId AND f.PolicyId=p.PolicyId AND f.IsDeleted=0 AND (f.PolicyVersionId=p.CurrentPolicyVersionId OR f.PolicyVersionId IS NULL)
+        ORDER BY CASE WHEN f.PolicyVersionId IS NULL THEN 1 ELSE 0 END,f.CreatedDateUtc DESC,f.PolicyFinancialTermsId) financial
+    OUTER APPLY (SELECT TOP (1) rc.RetentionCaseId,rc.Stage FROM Renewal.RetentionCase rc
+        WHERE rc.TenantId=p.TenantId AND rc.PolicyId=p.PolicyId AND rc.AccountId=p.AccountId AND rc.IsDeleted=0
+          AND (rc.SourcePolicyTermId=term.PolicyTermId OR (rc.SourcePolicyTermId IS NULL AND rc.ExpirationDate=p.ExpirationDate))
+        ORDER BY CASE WHEN rc.SourcePolicyTermId IS NULL THEN 1 ELSE 0 END,rc.CreatedDateUtc DESC,rc.RetentionCaseId) renewal
+    OUTER APPLY (SELECT TOP (1) ev.ActionCode FROM Policy.PolicyAuditEvent ev
+        WHERE ev.TenantId=p.TenantId AND ev.PolicyId=p.PolicyId AND ev.IsDeleted=0 ORDER BY ev.CreatedDateUtc DESC,ev.PolicyAuditEventId) lastAction
+    WHERE p.TenantId=@TenantId AND p.IsDeleted=0";
+
+    private const string PolicyRegisterFilters = @"
+      AND (@SearchTerm IS NULL OR @SearchTerm=N'' OR p.PolicyNumber LIKE N'%' + @SearchTerm + N'%' OR a.AccountName LIKE N'%' + @SearchTerm + N'%' OR COALESCE(NULLIF(ac.CarrierName,N''),c.CarrierName) LIKE N'%' + @SearchTerm + N'%' OR p.LineOfBusiness LIKE N'%' + @SearchTerm + N'%')
+      AND (@Status IS NULL OR @Status=N'' OR COALESCE(NULLIF(p.IssueStatus,N''),p.Status)=@Status)
+      AND (@LineOfBusiness IS NULL OR @LineOfBusiness=N'' OR p.LineOfBusiness=@LineOfBusiness)";
+
+    public async Task<PagedResult<PolicyRegisterDto>> SearchPoliciesAsync(Guid tenantId, string? searchTerm, string? status, string? lineOfBusiness, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
+    {
+        const string sql = PolicyRegisterProjection + PolicyRegisterFilters + @"
+ORDER BY BoundDateUtc DESC, ExpirationDate ASC, PolicyId
 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT COUNT(1) FROM (" + PolicyRegisterProjection + PolicyRegisterFilters + ") AS filtered;";
 
-;WITH Cte AS
-(
-    SELECT COALESCE(NULLIF(p.IssueStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'PendingIssue' ELSE p.Status END) AS Status,
-           COALESCE(NULLIF(s.LineOfBusiness, N''), N'General Liability') AS LineOfBusiness
-    FROM   Submissions.BoundPolicy p
-    LEFT JOIN Submissions.Submission s ON s.SubmissionId = p.SubmissionId AND s.IsDeleted = 0
-    LEFT JOIN Client.Account a ON a.AccountId = p.AccountId
-    LEFT JOIN Core.Carrier c ON c.CarrierId = p.CarrierId
-    WHERE  p.TenantId = @TenantId
-      AND  p.IsDeleted = 0
-      AND  (@SearchTerm IS NULL OR @SearchTerm = N'' OR p.PolicyNumber LIKE N'%' + @SearchTerm + N'%' OR a.AccountName LIKE N'%' + @SearchTerm + N'%' OR c.CarrierName LIKE N'%' + @SearchTerm + N'%' OR s.LineOfBusiness LIKE N'%' + @SearchTerm + N'%')
-),
-Filtered AS
-(
-    SELECT *
-    FROM Cte
-    WHERE (@Status IS NULL OR @Status = N'' OR Status = @Status)
-      AND (@LineOfBusiness IS NULL OR @LineOfBusiness = N'' OR LineOfBusiness = @LineOfBusiness)
-)
-SELECT COUNT(1) FROM Filtered;";
-
+        var safePageNumber = Math.Max(pageNumber, 1);
+        var safePageSize = Math.Clamp(pageSize, 1, 500);
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new
         {
@@ -7357,74 +7346,33 @@ SELECT COUNT(1) FROM Filtered;";
             SearchTerm     = searchTerm,
             Status         = status,
             LineOfBusiness = lineOfBusiness,
-            Offset         = (Math.Max(pageNumber, 1) - 1) * pageSize,
-            PageSize       = pageSize,
+            Offset         = ((long)safePageNumber - 1) * safePageSize,
+            PageSize       = safePageSize,
         }, cancellationToken: cancellationToken));
 
         var items = (await multi.ReadAsync<PolicyRegisterDto>()).AsList();
         var total = await multi.ReadSingleAsync<int>();
-        return new PagedResult<PolicyRegisterDto> { Items = items, TotalCount = total, PageNumber = pageNumber, PageSize = pageSize };
+        return new PagedResult<PolicyRegisterDto> { Items = items, TotalCount = total, PageNumber = safePageNumber, PageSize = safePageSize };
     }
 
     public async Task<PolicyRegisterDto?> GetPolicyByIdAsync(Guid tenantId, Guid policyId, CancellationToken cancellationToken = default)
     {
-        const string sql = @"
-SELECT TOP 1 p.PolicyId,
-       p.SubmissionId,
-       p.QuoteId,
-       p.TenantId,
-       p.AccountId,
-       COALESCE(a.AccountName, s.SubmissionNumber, p.PolicyNumber) AS AccountName,
-       N'Commercial' AS AccountType,
-       p.CarrierId,
-       COALESCE(c.CarrierName, N'Bound Carrier') AS CarrierName,
-       p.PolicyNumber,
-       COALESCE(NULLIF(p.IssueStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'PendingIssue' ELSE p.Status END) AS Status,
-       COALESCE(NULLIF(p.IssueStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'PendingIssue' ELSE p.Status END) AS IssueStatus,
-       COALESCE(NULLIF(p.CoverageStatus, N''), CASE WHEN p.Status = N'Bound' THEN N'Bound' ELSE p.Status END) AS CoverageStatus,
-       COALESCE(NULLIF(s.LineOfBusiness, N''), N'General Liability') AS LineOfBusiness,
-       COALESCE(NULLIF(s.Priority, N''), N'Normal') AS Priority,
-       p.AnnualPremium,
-       p.AnnualPremium AS WrittenPremium,
-       p.EffectiveDate,
-       p.ExpirationDate,
-       p.BoundDateUtc,
-        p.IssuedDateUtc,
-        COALESCE(NULLIF(p.PolicySourceCode, N''), N'ManualEntry') AS PolicySourceCode,
-        COALESCE(pcs.SourceName, p.PolicySourceCode, N'Manual Entry') AS PolicySourceName,
-        p.PolicySourceReason,
-        p.PolicySourceNotes,
-        p.PolicyBindTransactionId,
-        COALESCE(pbt.BindStatusCode, N'Bound') AS BindStatusCode,
-        COALESCE(pbs.StatusName, pbt.BindStatusCode, N'Bound') AS BindStatusName,
-       s.AssignedToUserId,
-       COALESCE(u.FullName, u.DisplayName, u.UserName, N'Tenant Admin') AS AssignedToUserName,
-       COALESCE(u.FullName, u.DisplayName, u.UserName, N'Tenant Admin') AS ProducerName,
-       COALESCE(u.FullName, u.DisplayName, u.UserName, N'Tenant Admin') AS CsrName,
-       N'HQ' AS Branch,
-       (SELECT COUNT(1) FROM Compliance.PolicyDocument d WHERE d.TenantId = p.TenantId AND d.IsDeleted = 0 AND d.PolicyCode = p.PolicyNumber) AS DocumentCount,
-       (SELECT COUNT(1) FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0) AS ActivityCount,
-       (SELECT COUNT(1) FROM Policy.PolicyEndorsement e WHERE e.TenantId = p.TenantId AND e.PolicyNumber = p.PolicyNumber AND e.IsDeleted = 0) AS EndorsementCount,
-       COALESCE(NULLIF(lastRenewal.Notes, N''), CASE
-           WHEN DATEDIFF(day, SYSUTCDATETIME(), p.ExpirationDate) BETWEEN 0 AND 90 THEN N'Pre-Renewal'
-           WHEN p.ExpirationDate < SYSUTCDATETIME() THEN N'Expired'
-           ELSE N'Not Started'
-       END) AS RenewalStage,
-       COALESCE(lastAction.Notes, pbt.Notes, CONCAT(N'Policy bound ', CONVERT(nvarchar(10), p.BoundDateUtc, 101), CASE WHEN s.SubmissionNumber IS NULL THEN N' from account policy intake' ELSE CONCAT(N' from submission ', s.SubmissionNumber) END)) AS LastAction
-FROM Submissions.BoundPolicy p
-LEFT JOIN Submissions.Submission s ON s.SubmissionId = p.SubmissionId AND s.IsDeleted = 0
-LEFT JOIN Client.Account a ON a.AccountId = p.AccountId
-LEFT JOIN Core.Carrier c ON c.CarrierId = p.CarrierId
-LEFT JOIN Submissions.PolicyBindTransaction pbt ON pbt.PolicyBindTransactionId = p.PolicyBindTransactionId AND pbt.IsDeleted = 0
-LEFT JOIN Submissions.PolicyCreationSource pcs ON pcs.TenantId = p.TenantId AND pcs.SourceCode = p.PolicySourceCode AND pcs.IsDeleted = 0
-LEFT JOIN Submissions.PolicyBindStatus pbs ON pbs.TenantId = p.TenantId AND pbs.StatusCode = pbt.BindStatusCode AND pbs.IsDeleted = 0
-LEFT JOIN IAM.[User] u ON u.UserId = s.AssignedToUserId
-OUTER APPLY (SELECT TOP 1 al.Notes FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0 ORDER BY al.CreatedDateUtc DESC) lastAction
-OUTER APPLY (SELECT TOP 1 al.Notes FROM Submissions.SubmissionActionLog al WHERE al.TenantId = p.TenantId AND al.SubmissionId = p.SubmissionId AND al.IsDeleted = 0 AND al.ActionCode = N'RenewalStage' ORDER BY al.CreatedDateUtc DESC) lastRenewal
-WHERE p.TenantId = @TenantId AND p.PolicyId = @PolicyId AND p.IsDeleted = 0;";
+        const string sql = PolicyRegisterProjection + " AND p.PolicyId=@PolicyId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleOrDefaultAsync<PolicyRegisterDto>(new CommandDefinition(sql, new { TenantId = tenantId, PolicyId = policyId }, cancellationToken: cancellationToken));
     }
+
+    private const string ResolvePolicyCarrierSql = @"
+DECLARE @CarrierId UNIQUEIDENTIFIER;
+SELECT @CarrierId=CarrierId FROM (
+    SELECT CarrierId FROM Agency.Carrier WHERE TenantId=@TenantId AND IsDeleted=0 AND IsActive=1
+        AND ((@RequestedCarrierId IS NOT NULL AND CarrierId=@RequestedCarrierId) OR (@RequestedCarrierId IS NULL AND CarrierName=@CarrierName))
+    UNION
+    SELECT CarrierId FROM Core.Carrier WHERE TenantId=@TenantId AND IsDeleted=0 AND IsActive=1
+        AND ((@RequestedCarrierId IS NOT NULL AND CarrierId=@RequestedCarrierId) OR (@RequestedCarrierId IS NULL AND CarrierName=@CarrierName))
+) candidates;
+IF @@ROWCOUNT<>1 THROW 51000, 'Select one existing active carrier in this tenant.', 1;
+";
 
     public async Task<Guid> CreatePolicyRegisterAsync(UpsertPolicyRegisterRequest request, CancellationToken cancellationToken = default)
     {
@@ -7471,20 +7419,12 @@ WHERE p.TenantId = @TenantId AND p.PolicyId = @PolicyId AND p.IsDeleted = 0;";
             throw new InvalidOperationException("Policy annual premium must be greater than zero.");
         }
 
-        const string carrierSql = @"
-DECLARE @CarrierId UNIQUEIDENTIFIER = (SELECT TOP 1 CarrierId FROM Core.Carrier WHERE TenantId = @TenantId AND CarrierName = @CarrierName AND IsDeleted = 0 ORDER BY CreatedDateUtc);
-IF @CarrierId IS NULL
-BEGIN
-    SET @CarrierId = NEWID();
-    INSERT INTO Core.Carrier (CarrierId, TenantId, CarrierCode, CarrierName, IsActive, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (@CarrierId, @TenantId, LEFT(REPLACE(UPPER(@CarrierName), N' ', N''), 50), @CarrierName, 1, SYSUTCDATETIME(), @ModifiedByUserId, 0);
-END;
-SELECT @CarrierId;";
-        var carrierId = request.CarrierId ?? await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(carrierSql, new
+        const string carrierSql = ResolvePolicyCarrierSql + "SELECT @CarrierId;";
+        var carrierId = await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(carrierSql, new
         {
             request.TenantId,
             request.CarrierName,
-            request.ModifiedByUserId,
+            RequestedCarrierId = request.CarrierId,
         }, cancellationToken: cancellationToken));
 
         var id = await BindPolicyAsync(new BindPolicyRequest(
@@ -7516,19 +7456,23 @@ SELECT @CarrierId;";
 
     public async Task UpdatePolicyRegisterAsync(Guid policyId, UpsertPolicyRegisterRequest request, CancellationToken cancellationToken = default)
     {
-        const string sql = @"
+        const string sql = ResolvePolicyCarrierSql + @"
+IF NOT EXISTS (SELECT 1 FROM Client.Account WHERE TenantId = @TenantId AND AccountId = @AccountId AND IsDeleted = 0)
+    THROW 51000, 'Select an existing account in this tenant.', 1;
+IF @ExpirationDate <= @EffectiveDate
+    THROW 51000, 'Policy expiration date must be after the effective date.', 1;
 DECLARE @SubmissionId UNIQUEIDENTIFIER;
-DECLARE @CarrierId UNIQUEIDENTIFIER = (SELECT TOP 1 CarrierId FROM Core.Carrier WHERE TenantId = @TenantId AND CarrierName = @CarrierName AND IsDeleted = 0 ORDER BY CreatedDateUtc);
-IF @CarrierId IS NULL
-BEGIN
-    SET @CarrierId = NEWID();
-    INSERT INTO Core.Carrier (CarrierId, TenantId, CarrierCode, CarrierName, IsActive, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (@CarrierId, @TenantId, LEFT(REPLACE(UPPER(@CarrierName), N' ', N''), 50), @CarrierName, 1, SYSUTCDATETIME(), @ModifiedByUserId, 0);
-END;
+IF EXISTS (SELECT 1 FROM Submissions.BoundPolicy p JOIN Policy.PolicyTerm t ON t.PolicyId=p.PolicyId AND t.TenantId=p.TenantId AND t.IsDeleted=0
+    WHERE p.PolicyId=@PolicyId AND p.TenantId=@TenantId AND p.IsDeleted=0
+      AND (p.EffectiveDate<>@EffectiveDate OR p.ExpirationDate<>@ExpirationDate OR p.AnnualPremium<>@AnnualPremium))
+    THROW 51000, 'Use a policy transaction to change the dates or premium of a recorded policy term.', 1;
 
 UPDATE Submissions.BoundPolicy
 SET PolicyNumber = @PolicyNumber,
+    NormalizedPolicyNumber = UPPER(REPLACE(REPLACE(REPLACE(REPLACE(@PolicyNumber, N'-', N''), N' ', N''), N'.', N''), N'/', N'')),
+    AccountId = @AccountId,
     CarrierId = @CarrierId,
+    LineOfBusiness = @LineOfBusiness,
     Status = CASE WHEN @Status = N'Active' THEN N'Bound' ELSE @Status END,
     IssueStatus = CASE WHEN @Status IN (N'Issued', N'Active') THEN N'Issued' WHEN @Status = N'PendingIssue' THEN N'PendingIssue' ELSE @Status END,
     CoverageStatus = CASE WHEN @Status IN (N'Issued', N'Active') THEN N'Active' WHEN @Status = N'PendingIssue' THEN N'Bound' ELSE @Status END,
@@ -7538,21 +7482,13 @@ SET PolicyNumber = @PolicyNumber,
     ExpirationDate = @ExpirationDate,
     @SubmissionId = SubmissionId
 WHERE PolicyId = @PolicyId AND TenantId = @TenantId AND IsDeleted = 0;
-
-UPDATE Submissions.Submission
-SET AccountId = @AccountId,
-    LineOfBusiness = @LineOfBusiness,
-    Status = CASE WHEN @Status = N'Active' THEN N'Bound' ELSE @Status END,
-    EffectiveDate = @EffectiveDate,
-    ExpirationDate = @ExpirationDate,
-    TargetPremium = NULLIF(@AnnualPremium, 0),
-    ModifiedDateUtc = SYSUTCDATETIME(),
-    ModifiedByUserId = @ModifiedByUserId
-WHERE SubmissionId = @SubmissionId AND TenantId = @TenantId AND IsDeleted = 0;
+IF @@ROWCOUNT = 0 THROW 51000, 'Policy was not found.', 1;
 
 INSERT INTO Submissions.SubmissionActionLog (ActionLogId, SubmissionId, TenantId, ActionCode, Notes, CreatedDateUtc, IsDeleted)
-VALUES (NEWID(), @SubmissionId, @TenantId, N'PolicyUpdated', CONCAT(N'Policy edited from register. ', COALESCE(@Notes, N'')), SYSUTCDATETIME(), 0);";
+SELECT NEWID(), @SubmissionId, @TenantId, N'PolicyUpdated', CONCAT(N'Policy edited from register. ', COALESCE(@Notes, N'')), SYSUTCDATETIME(), 0
+WHERE EXISTS (SELECT 1 FROM Submissions.Submission WHERE SubmissionId=@SubmissionId AND TenantId=@TenantId AND IsDeleted=0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        using var transaction = cn.BeginTransaction();
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
             PolicyId = policyId,
@@ -7560,6 +7496,7 @@ VALUES (NEWID(), @SubmissionId, @TenantId, N'PolicyUpdated', CONCAT(N'Policy edi
             request.AccountId,
             request.PolicyNumber,
             request.CarrierName,
+            RequestedCarrierId = request.CarrierId,
             request.LineOfBusiness,
             request.Status,
             request.EffectiveDate,
@@ -7567,7 +7504,8 @@ VALUES (NEWID(), @SubmissionId, @TenantId, N'PolicyUpdated', CONCAT(N'Policy edi
             request.AnnualPremium,
             request.Notes,
             request.ModifiedByUserId,
-        }, cancellationToken: cancellationToken));
+        }, transaction: transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 
     public async Task<SubmissionActionResult> ExecutePolicyRegisterActionAsync(Guid policyId, PolicyRegisterActionRequest request, CancellationToken cancellationToken = default)
@@ -7593,15 +7531,15 @@ SELECT @SubmissionId = p.SubmissionId,
        @CarrierId = p.CarrierId,
        @PolicyNumber = p.PolicyNumber,
        @AccountName = COALESCE(a.AccountName, p.PolicyNumber),
-       @LineOfBusiness = COALESCE(NULLIF(s.LineOfBusiness, N''), N'General Liability'),
+       @LineOfBusiness = p.LineOfBusiness,
        @CarrierName = COALESCE(c.CarrierName, N'Carrier'),
        @AnnualPremium = p.AnnualPremium,
        @EffectiveDate = p.EffectiveDate,
        @ExpirationDate = p.ExpirationDate
 FROM Submissions.BoundPolicy p
-LEFT JOIN Submissions.Submission s ON s.SubmissionId = p.SubmissionId AND s.IsDeleted = 0
-LEFT JOIN Client.Account a ON a.AccountId = p.AccountId
-LEFT JOIN Core.Carrier c ON c.CarrierId = p.CarrierId
+LEFT JOIN Submissions.Submission s ON s.SubmissionId = p.SubmissionId AND s.TenantId = p.TenantId AND s.AccountId = p.AccountId AND s.IsDeleted = 0
+LEFT JOIN Client.Account a ON a.AccountId = p.AccountId AND a.TenantId = p.TenantId AND a.IsDeleted = 0
+LEFT JOIN Core.Carrier c ON c.CarrierId = p.CarrierId AND c.TenantId = p.TenantId AND c.IsDeleted = 0
 WHERE p.PolicyId = @PolicyId AND p.TenantId = @TenantId AND p.IsDeleted = 0;
 
 IF @PolicyNumber IS NULL THROW 51000, 'Policy was not found.', 1;
@@ -7716,9 +7654,11 @@ BEGIN
 END
 ELSE IF @Action = N'Add Document'
 BEGIN
-    INSERT INTO Compliance.PolicyDocument (PolicyDocumentId, TenantId, PolicyCode, PolicyTitle, PolicyTypeCode, Version, EffectiveDateUtc, IsActive, StatusCode, Description, CreatedDateUtc, CreatedByUserId, IsDeleted)
-    VALUES (NEWID(), @TenantId, @PolicyNumber, COALESCE(NULLIF(@DocumentTitle, N''), CONCAT(N'Policy Document - ', @PolicyNumber)), N'Policy', N'1.0', COALESCE(@ActionDate, SYSUTCDATETIME()), 1, N'Published', @Notes, SYSUTCDATETIME(), @ModifiedByUserId, 0);
+    INSERT INTO Compliance.PolicyDocument (PolicyDocumentId, TenantId, PolicyId, PolicyCode, PolicyTitle, PolicyTypeCode, Version, EffectiveDateUtc, IsActive, StatusCode, Description, CreatedDateUtc, CreatedByUserId, IsDeleted)
+    VALUES (NEWID(), @TenantId, @PolicyId, @PolicyNumber, COALESCE(NULLIF(@DocumentTitle, N''), CONCAT(N'Policy Document - ', @PolicyNumber)), N'Policy', N'1.0', COALESCE(@ActionDate, SYSUTCDATETIME()), 1, N'Published', @Notes, SYSUTCDATETIME(), @ModifiedByUserId, 0);
 END
+ELSE
+    THROW 51000, 'This action is not supported by the policy register.', 1;
 
 INSERT INTO Submissions.SubmissionActionLog (ActionLogId, SubmissionId, TenantId, ActionCode, Notes, CreatedDateUtc, IsDeleted)
 SELECT NEWID(), @SubmissionId, @TenantId, @ActionCode, COALESCE(NULLIF(@Notes, N''), @Message), SYSUTCDATETIME(), 0

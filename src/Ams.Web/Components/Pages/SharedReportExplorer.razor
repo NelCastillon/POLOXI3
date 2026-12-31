@@ -7,6 +7,41 @@
 
 <EnterpriseToast @ref="_toast" ShowCloseButton="true" Timeout="4000" NewestOnTop="true" />
 
+@if (ExportWorkspace)
+{
+    <section class="rx-workspace" aria-label="Export Center workspace">
+        <header class="rx-masthead">
+            <div class="rx-identity">
+                <span class="rx-emblem"><i class="bi bi-box-arrow-down" aria-hidden="true"></i></span>
+                <div><p class="rx-kicker">Reports &amp; Analytics</p><h1>@Title</h1><p class="rx-subtitle">@Subtitle</p></div>
+            </div>
+            <div class="rx-actions">
+                <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
+                <button type="button" class="um-btn um-btn-ghost" @onclick="() => _showSchedule = true" disabled="@(_loading || _reports.Count == 0)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule</button>
+                @if (_showExportCatalog)
+                {
+                    <button type="button" class="um-btn um-btn-primary" @onclick="ExportVisibleAsync" disabled="@(_loading || _exporting || _filtered.Count == 0)"><i class="bi bi-file-earmark-excel" aria-hidden="true"></i> @(_exporting ? "Preparing workbook…" : "Download filtered reports")</button>
+                }
+            </div>
+        </header>
+        <nav class="rx-switcher" aria-label="Export views">
+            <button type="button" aria-pressed="@(!_showExportCatalog ? "true" : "false")" @onclick="() => _showExportCatalog = false"><i class="bi bi-clock-history" aria-hidden="true"></i> Export history</button>
+            <button type="button" aria-pressed="@(_showExportCatalog ? "true" : "false")" @onclick="() => _showExportCatalog = true"><i class="bi bi-collection" aria-hidden="true"></i> Report catalog</button>
+        </nav>
+        @if (!_showExportCatalog)
+        {
+            <div class="rx-metrics" aria-label="Filter recent executions">
+                @ExportMetric(null, "Recent executions", "All loaded runs", "bi-stack")
+                @foreach (var status in _executions.GroupBy(e => e.StatusCode, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key))
+                {
+                    @ExportMetric(status.Key, status.Key, "Runs with this status", "bi-activity")
+                }
+            </div>
+        }
+    </section>
+}
+else
+{
 <AppPageHeader Title="@Title" Subtitle="@Subtitle" Icon="@Icon">
     <Actions>
         <button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading">
@@ -20,12 +55,15 @@
         </button>
     </Actions>
 </AppPageHeader>
+}
 
+@if (!ExportWorkspace || _showExportCatalog)
+{
 <div class="rl-kpi-strip pc-kpi-strip">
     @KpiCard(null, "bi-file-earmark-bar-graph", "Reports", _reports.Count.ToString(), "rl-ki-blue")
     @KpiCard("Scheduled", "bi-calendar-check", "Scheduled", _reports.Count(r => IsScheduled(r.ReportDefinitionId)).ToString(), "rl-ki-green")
     @KpiCard("Active", "bi-check-circle", "Active", _reports.Count(r => r.IsActive).ToString(), "rl-ki-green")
-    @KpiCard("Recent", "bi-play-circle", "Run 30d", _executions.Count.ToString(), "rl-ki-amber")
+    @KpiCard("Recent", "bi-play-circle", ExportWorkspace ? "With recent runs" : "Run 30d", (ExportWorkspace ? _reports.Count(r => HasRecentRun(r.ReportDefinitionId)) : _executions.Count).ToString(), "rl-ki-amber")
     @KpiCard("Exportable", "bi-download", "Exportable", _reports.Count(r => r.OutputFormats.Contains("Excel") || r.OutputFormats.Contains("CSV")).ToString(), "rl-ki-blue")
 </div>
 
@@ -43,15 +81,17 @@
     </select>
     <select class="rl-sel" @bind="_formatFilter" @bind:after="ApplyFilter">
         <option value="">All Formats</option>
-        <option value="PDF">PDF</option>
-        <option value="Excel">Excel</option>
-        <option value="CSV">CSV</option>
+        @foreach (var format in (ExportWorkspace ? _reports.SelectMany(r => r.OutputFormats.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)).Distinct(StringComparer.OrdinalIgnoreCase).Order() : _fmtOpts.AsEnumerable()))
+        {
+            <option value="@format">@format</option>
+        }
     </select>
     <button class="um-btn um-btn-ghost um-btn-xs" @onclick="ResetFilters">
         <i class="bi bi-x" aria-hidden="true"></i>
     </button>
     <span class="ms-auto rl-result-count"><strong>@_filtered.Count</strong> report(s)</span>
 </div>
+}
 
 @if (!string.IsNullOrWhiteSpace(_loadError))
 {
@@ -89,32 +129,48 @@
         </AppGrid>
     </div>
 }
-else if (IsExportCenter)
+else if (ExportWorkspace && !_showExportCatalog)
 {
-    <div class="rl-list-wrap position-relative app-datagrid">
+    <section class="rx-history" aria-label="Recent export executions">
+        <header class="rx-history-header">
+            <div><h2>Recent activity</h2><p>Review the latest report runs, their output formats, and results.</p></div>
+            @if (!_loading && _loadError is null)
+            {
+                <span class="rx-count">@VisibleExecutions.Count matched</span>
+            }
+        </header>
         @if (_loading)
         {
-            <div class="um-loading-overlay"><div class="um-spinner" aria-hidden="true"></div><span>Loading exports...</span></div>
+            <div class="rx-empty" role="status"><div class="um-spinner" aria-hidden="true"></div><strong>Loading recent activity</strong></div>
         }
-        <AppGrid TValue="ReportExecutionDto" DataSource="_executions" AllowSorting="true" AllowPaging="true" EnableHover="true" RowHeight="52">
+        else if (_loadError is null && !VisibleExecutions.Any())
+        {
+            <div class="rx-empty"><i class="bi bi-inbox" aria-hidden="true"></i><strong>No executions to display</strong><span>Open the report catalog to preview a report or download a workbook.</span><button type="button" class="um-btn um-btn-ghost" @onclick="() => _showExportCatalog = true">Browse reports</button></div>
+        }
+        else if (_loadError is null)
+        {
+        <div class="app-datagrid">
+        <AppGrid TValue="ReportExecutionDto" DataSource="VisibleExecutions" AllowSorting="true" AllowPaging="true" EnableHover="true" RowHeight="56">
+            <GridEvents TValue="ReportExecutionDto" RowSelected="OnExecutionSelected" />
             
             <GridColumns>
                 <GridColumn Field="@nameof(ReportExecutionDto.ReportName)" HeaderText="Report" MinWidth="260" />
-                <GridColumn Field="@nameof(ReportExecutionDto.StatusCode)" HeaderText="Status" Width="120" TextAlign=@("Center") />
-                <GridColumn Field="@nameof(ReportExecutionDto.OutputFormat)" HeaderText="Format" Width="100" TextAlign=@("Center") />
+                <GridColumn Field="@nameof(ReportExecutionDto.StatusCode)" HeaderText="Status" Width="120" TextAlign=@("Center")><Template>@{ var e = (ReportExecutionDto)context; }<span class="rx-tag"><i class="bi bi-circle-fill" aria-hidden="true"></i>@e.StatusCode</span></Template></GridColumn>
+                <GridColumn Field="@nameof(ReportExecutionDto.OutputFormat)" HeaderText="Format" Width="100" TextAlign=@("Center")><Template>@{ var e = (ReportExecutionDto)context; }<span class="rx-tag">@e.OutputFormat</span></Template></GridColumn>
                 <GridColumn Field="@nameof(ReportExecutionDto.RowCount)" HeaderText="Rows" Width="100" TextAlign=@("Right") />
                 <GridColumn Field="@nameof(ReportExecutionDto.FileSizeBytes)" HeaderText="Size" Width="120" TextAlign=@("Right")><Template>@{ var e = (ReportExecutionDto)context; }@FormatBytes(e.FileSizeBytes)</Template></GridColumn>
                 <GridColumn Field="@nameof(ReportExecutionDto.CompletedDateUtc)" HeaderText="Completed" Width="150"  Format="MMM d, yyyy" TextAlign=@("Center") />
-                <GridColumn Field="@nameof(ReportExecutionDto.StoragePath)" HeaderText="Storage Path" MinWidth="260" />
                 <GridColumn HeaderText="Actions" Width="100" TextAlign=@("Right") AllowSorting="false">
                     <Template>
                         @{ var e = (ReportExecutionDto)context; }
-                        <button class="um-btn um-btn-ghost um-btn-xs" @onclick:stopPropagation="true" @onclick="() => OpenPreviewAsync(e.ReportDefinitionId)" title="View actual report"><i class="bi bi-eye" aria-hidden="true"></i></button>
+                        <button type="button" class="um-btn um-btn-ghost um-btn-xs" @onclick:stopPropagation="true" @onclick="() => OpenPreviewAsync(e.ReportDefinitionId)" title="Preview report definition"><i class="bi bi-eye" aria-hidden="true"></i> Preview</button>
                     </Template>
                 </GridColumn>
             </GridColumns>
         </AppGrid>
-    </div>
+        </div>
+        }
+    </section>
 }
 else
 {
@@ -293,6 +349,7 @@ else
     [Parameter] public string Subtitle { get; set; } = "Run, schedule, and export reports";
     [Parameter] public string Icon { get; set; } = "bi-collection-fill";
     [Parameter] public string? Module { get; set; }
+    [Parameter] public bool ExportWorkspace { get; set; }
 
     private Guid _tenantId;
     private EnterpriseToast? _toast;
@@ -300,6 +357,9 @@ else
     private bool _showSchedule;
     private bool _showPreview;
     private bool _previewLoading;
+    private bool _showExportCatalog;
+    private bool _exporting;
+    private string? _executionStatus;
     private string? _loadError, _formError;
     private string? _previewError;
     private string _search = string.Empty;
@@ -319,7 +379,17 @@ else
     private ReportPreviewDto? _preview;
 
     private bool IsScheduledPage => Title.Contains("Scheduled", StringComparison.OrdinalIgnoreCase);
-    private bool IsExportCenter => Title.Contains("Export Center", StringComparison.OrdinalIgnoreCase);
+    private IReadOnlyList<ReportExecutionDto> VisibleExecutions => _executionStatus is null
+        ? _executions
+        : _executions.Where(e => string.Equals(e.StatusCode, _executionStatus, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private Task OnExecutionSelected(RowSelectEventArgs<ReportExecutionDto> args) => OpenPreviewAsync(args.Data.ReportDefinitionId);
+    private bool HasRecentRun(Guid id) => _executions.Any(e => e.ReportDefinitionId == id);
+
+    private RenderFragment ExportMetric(string? status, string label, string caption, string icon) => @<button type="button" class="rx-metric" disabled="@(_loading || _loadError is not null)" aria-pressed="@(_executionStatus == status ? "true" : "false")" @onclick="() => _executionStatus = status">
+        <span class="rx-metric-icon"><i class="bi @icon" aria-hidden="true"></i></span>
+        <span class="rx-metric-copy"><span>@label</span><strong>@(_loading || _loadError is not null ? "—" : (status is null ? _executions.Count : _executions.Count(e => string.Equals(e.StatusCode, status, StringComparison.OrdinalIgnoreCase))).ToString())</strong><small>@caption</small></span>
+    </button>;
 
     public SharedReportExplorer()
     {
@@ -343,6 +413,7 @@ else
             var schedules = await Api.SearchReportSchedulesAsync(_tenantId, null);
             _reports = defs?.Items.Where(r => string.IsNullOrEmpty(Module) || r.ModuleCode.Equals(Module, StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
             _executions = execs?.Items.Where(e => _reports.Any(r => r.ReportDefinitionId == e.ReportDefinitionId)).ToList() ?? [];
+            if (_executionStatus is not null && !VisibleExecutions.Any()) _executionStatus = null;
             _schedules = schedules?.Items.Where(s => _reports.Any(r => r.ReportDefinitionId == s.ReportDefinitionId)).ToList() ?? [];
             _scheduleForm.ReportDefinitionId = _reports.FirstOrDefault()?.ReportDefinitionId ?? Guid.Empty;
             ApplyFilter();
@@ -476,32 +547,33 @@ else
 
     private async Task ExportVisibleAsync()
     {
+        if (_exporting || _filtered.Count == 0) return;
+        _exporting = true;
+        var reportIds = _filtered.Select(r => r.ReportDefinitionId).ToList();
         try
         {
             var file = await Api.DownloadReportsExcelAsync(new DownloadReportsRequest
             {
                 TenantId = _tenantId,
-                ReportDefinitionIds = _filtered.Select(r => r.ReportDefinitionId).ToList(),
+                ReportDefinitionIds = reportIds,
                 SearchTerm = _search,
                 ModuleCode = _moduleFilter,
                 Format = _formatFilter
             });
             await DownloadFileAsync(file);
             await LoadAsync();
-            if (_toast is not null) await _toast.ShowAsync(new ToastModel { Content = $"Excel downloaded for {_filtered.Count} report(s).", CssClass = "enterprise-toast-success" });
+            if (_toast is not null) await _toast.ShowAsync(new ToastModel { Content = $"Excel downloaded for {reportIds.Count} report(s).", CssClass = "enterprise-toast-success" });
         }
         catch (Exception ex)
         {
             if (_toast is not null) await _toast.ShowAsync(new ToastModel { Content = $"Export view failed: {ex.Message}", CssClass = "enterprise-toast-danger" });
         }
+        finally { _exporting = false; }
     }
 
     private async Task DownloadFileAsync(ReportDownloadFile file)
     {
-        var fileName = file.FileName.Replace("'", string.Empty);
-        var base64 = Convert.ToBase64String(file.Content);
-        var script = $"(() => {{ const a = document.createElement(\"a\"); a.href = \"data:application/vnd.ms-excel;base64,{base64}\"; a.download = \"{fileName}\"; document.body.appendChild(a); a.click(); a.remove(); }})()";
-        await Js.InvokeVoidAsync("eval", script);
+        await Js.InvokeVoidAsync("amsDownloadFile", Convert.ToBase64String(file.Content), file.FileName, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     }
 
     private async Task ScheduleAsync()

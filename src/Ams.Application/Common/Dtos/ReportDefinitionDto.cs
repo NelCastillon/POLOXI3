@@ -12,6 +12,8 @@ public sealed class ReportDefinitionDto
     public string OutputFormats { get; set; } = string.Empty;
     public bool IsSystemReport { get; set; }
     public bool IsActive { get; set; }
+    public bool CanPreview { get; set; }
+    public bool CanExport { get; set; }
     public DateTime CreatedDateUtc { get; set; }
     public DateTime? ModifiedDateUtc { get; set; }
 }

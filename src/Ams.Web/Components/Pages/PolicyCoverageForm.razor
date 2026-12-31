@@ -206,7 +206,18 @@ else
                                                     <div class="um-field"><label>Group <span class="text-danger">*</span></label><InputText class="form-control" @bind-Value="coverageField.FieldGroupCode" /><ValidationMessage For="() => coverageField.FieldGroupCode" class="text-danger" /></div>
                                                     <div class="um-field"><label>Code <span class="text-danger">*</span></label><InputText class="form-control" @bind-Value="coverageField.FieldCode" /><ValidationMessage For="() => coverageField.FieldCode" class="text-danger" /></div>
                                                     <div class="um-field"><label>Label <span class="text-danger">*</span></label><InputText class="form-control" @bind-Value="coverageField.FieldLabel" /><ValidationMessage For="() => coverageField.FieldLabel" class="text-danger" /></div>
-                                                    <div class="um-field"><label>Value Type <span class="text-danger">*</span></label><InputSelect class="form-select" @bind-Value="coverageField.FieldValueTypeCode">@foreach (var type in FieldValueTypeOptions) { <option value="@type">@type</option> }</InputSelect><ValidationMessage For="() => coverageField.FieldValueTypeCode" class="text-danger" /></div>
+                                                    <div class="um-field">
+                                                        <label>Value Type <span class="text-danger">*</span></label>
+                                                        <InputSelect class="form-select" @bind-Value="coverageField.FieldValueTypeCode">
+                                                            <option value="">Select type</option>
+                                                            @if (!string.IsNullOrWhiteSpace(coverageField.FieldValueTypeCode) && !_fieldTypes.Any(t => t.OptionCode == coverageField.FieldValueTypeCode))
+                                                            {
+                                                                <option value="@coverageField.FieldValueTypeCode" disabled>@coverageField.FieldValueTypeCode (unavailable)</option>
+                                                            }
+                                                            @foreach (var type in _fieldTypes) { <option value="@type.OptionCode">@type.DisplayName</option> }
+                                                        </InputSelect>
+                                                        <ValidationMessage For="() => coverageField.FieldValueTypeCode" class="text-danger" />
+                                                    </div>
                                                     <div class="um-field um-field--full"><label>Value @if (coverageField.IsRequired) { <span class="text-danger">*</span> }</label><InputTextArea class="form-control" rows="2" @bind-Value="coverageField.FieldValue" /><ValidationMessage For="() => coverageField.FieldValue" class="text-danger" /></div>
                                                     <div class="um-field"><label>Unit</label><InputText class="form-control" @bind-Value="coverageField.UnitOfMeasureCode" /><ValidationMessage For="() => coverageField.UnitOfMeasureCode" class="text-danger" /></div>
                                                     <div class="um-field"><label>Sort Order</label><InputNumber class="form-control" @bind-Value="coverageField.SortOrder" /><ValidationMessage For="() => coverageField.SortOrder" class="text-danger" /></div>
@@ -296,7 +307,7 @@ else
     private IReadOnlyList<CoverageLookup> CoverageLookupOptions => _coverageLookups;
     private IReadOnlyList<string> CoverageCategoryOptions => CoverageValueOptions(_coverageForm.CoverageCategoryCode, _coverageCategories);
     private IReadOnlyList<string> CoverageStatusOptions => CoverageValueOptions(_coverageForm.StatusCode, _coverageStatuses, ["Active", "Pending", "Issued", "Cancelled"]);
-    private static readonly string[] FieldValueTypeOptions = ["Text", "Number", "Currency", "Percent", "Date", "Boolean", "List"];
+    private IReadOnlyList<PolicyLifecycleOptionDto> _fieldTypes = [];
 
     protected override async Task OnInitializedAsync()
     {
@@ -323,9 +334,12 @@ else
             if (_policy is null)
                 return;
 
-            var coverageTypes = await Api.SearchCoverageTypesAsync(_tenantId, null, pageSize: 500);
+            var coverageTypes = await Api.LoadPolicyCoverageTypesAsync(_tenantId);
+            _fieldTypes = (await Api.GetPolicyLifecycleOptionsAsync(_tenantId) ?? [])
+                .Where(x => x.OptionGroupCode == "CoverageFieldValueType")
+                .OrderBy(x => x.SortOrder).ThenBy(x => x.DisplayName).ToList();
             _coverageTemplates = (await Api.GetPolicyCoverageDetailTemplatesAsync(_tenantId) ?? []).OrderBy(x => x.SortOrder).ThenBy(x => x.CoverageName).ToList();
-            _coverageLookups = (coverageTypes?.Items ?? [])
+            _coverageLookups = coverageTypes
                 .Where(x => x.IsActive)
                 .OrderBy(x => x.SortOrder)
                 .ThenBy(x => x.CoverageName)
@@ -783,7 +797,7 @@ else
             field.FieldCode = field.FieldCode.Trim();
             field.FieldLabel = field.FieldLabel.Trim();
             field.FieldValue = field.FieldValue.Trim();
-            field.FieldValueTypeCode = string.IsNullOrWhiteSpace(field.FieldValueTypeCode) ? "Text" : field.FieldValueTypeCode.Trim();
+            field.FieldValueTypeCode = field.FieldValueTypeCode.Trim();
             field.UnitOfMeasureCode = field.UnitOfMeasureCode.Trim();
             if (field.SortOrder <= 0)
             {
@@ -796,13 +810,15 @@ else
 
     private void AddDynamicField()
     {
+        if (_fieldTypes.Count == 0)
+        {
+            _ = ShowErrorToast("Configure coverage field value types before adding a field.");
+            return;
+        }
         var next = _coverageForm.Fields.Count == 0 ? 10 : _coverageForm.Fields.Max(x => x.SortOrder) + 10;
         _coverageForm.Fields.Add(new CoverageFieldForm
         {
-            FieldGroupCode = "General",
-            FieldCode = $"FIELD_{next}",
-            FieldLabel = "New Coverage Field",
-            FieldValueTypeCode = "Text",
+            FieldValueTypeCode = _fieldTypes.FirstOrDefault(x => x.IsDefault)?.OptionCode ?? string.Empty,
             SortOrder = next,
         });
     }
@@ -1058,7 +1074,7 @@ else
         [Required, StringLength(80)] public string FieldCode { get; set; } = string.Empty;
         [Required, StringLength(160)] public string FieldLabel { get; set; } = string.Empty;
         [StringLength(1000)] public string FieldValue { get; set; } = string.Empty;
-        [Required, StringLength(50)] public string FieldValueTypeCode { get; set; } = "Text";
+        [Required, StringLength(50)] public string FieldValueTypeCode { get; set; } = string.Empty;
         [StringLength(40)] public string UnitOfMeasureCode { get; set; } = string.Empty;
         public bool IsRequired { get; set; }
         public bool IsRatingField { get; set; }
@@ -1072,7 +1088,7 @@ else
             FieldCode = field.FieldCode,
             FieldLabel = field.FieldLabel,
             FieldValue = field.FieldValue,
-            FieldValueTypeCode = string.IsNullOrWhiteSpace(field.FieldValueTypeCode) ? "Text" : field.FieldValueTypeCode,
+            FieldValueTypeCode = field.FieldValueTypeCode ?? string.Empty,
             UnitOfMeasureCode = field.UnitOfMeasureCode,
             IsRequired = field.IsRequired,
             IsRatingField = field.IsRatingField,
@@ -1086,7 +1102,7 @@ else
             FieldCode = field.FieldCode,
             FieldLabel = field.FieldLabel,
             FieldValue = field.DefaultValue,
-            FieldValueTypeCode = string.IsNullOrWhiteSpace(field.FieldValueTypeCode) ? "Text" : field.FieldValueTypeCode,
+            FieldValueTypeCode = field.FieldValueTypeCode ?? string.Empty,
             UnitOfMeasureCode = field.UnitOfMeasureCode,
             IsRequired = field.IsRequired,
             IsRatingField = field.IsRatingField,

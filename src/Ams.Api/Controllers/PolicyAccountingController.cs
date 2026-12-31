@@ -26,8 +26,10 @@ public sealed class PolicyAccountingController(IPolicyAccountingService service)
         var dashboard = await service.GetPolicyDashboardAsync(request.TenantId, policyId, cancellationToken);
         if (dashboard?.CarrierPayableId != carrierPayableId) return NotFound();
         var actorUserId = GetAuthenticatedUserId();
+        if (actorUserId is null || actorUserId == Guid.Empty) return Forbid();
         var authenticatedRequest = request with { UserId = actorUserId };
-        return Ok(new { JournalEntryId = await service.RemitCarrierPayableAsync(carrierPayableId, authenticatedRequest, cancellationToken) });
+        try { return Ok(new { JournalEntryId = await service.RemitCarrierPayableAsync(carrierPayableId, authenticatedRequest, cancellationToken) }); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is >= 52310 and <= 52321 or 52622 or >= 52700 and <= 52705) { return Conflict(ex.Message); }
     }
 
     [HttpPost("invoices/{invoiceId:guid}/email")]

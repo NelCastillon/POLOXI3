@@ -15,31 +15,26 @@ public sealed class TaskItemRepository : ITaskItemRepository
     private readonly ISqlConnectionFactory _connectionFactory;
     public TaskItemRepository(ISqlConnectionFactory connectionFactory) => _connectionFactory = connectionFactory;
 
-    public async Task<TaskItemDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<TaskItemDto?> GetByIdAsync(Guid tenantId, Guid id, CancellationToken cancellationToken = default)
     {
-        var sql = $"SELECT {SelectColumns} FROM OPS.TaskItem WHERE TaskItemId = @Id AND IsDeleted = 0;";
+        var sql = $"SELECT {SelectColumns} FROM OPS.TaskItem WHERE TenantId = @TenantId AND TaskItemId = @Id AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleOrDefaultAsync<TaskItemDto>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
+        return await cn.QuerySingleOrDefaultAsync<TaskItemDto>(new CommandDefinition(sql, new { TenantId = tenantId, Id = id }, cancellationToken: cancellationToken));
     }
 
-    public async Task<PagedResult<TaskItemDto>> SearchAsync(Guid tenantId, string? searchTerm, string? stageCode, string? statusCode, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default)
+    public async Task<PagedResult<TaskItemDto>> SearchAsync(Guid tenantId, string? searchTerm, string? stageCode, string? statusCode, int pageNumber, int pageSize, Guid? assignedToUserId, CancellationToken cancellationToken)
     {
-        var sql = $@"
-;WITH Cte AS (
-    SELECT {SelectColumns}
-    FROM OPS.TaskItem
-    WHERE TenantId = @TenantId AND IsDeleted = 0
-      AND (@StageCode IS NULL OR @StageCode = '' OR StageCode = @StageCode)
-      AND (@StatusCode IS NULL OR @StatusCode = '' OR StatusCode = @StatusCode)
-      AND (@SearchTerm IS NULL OR @SearchTerm = '' OR TaskNumber LIKE '%' + @SearchTerm + '%' OR Title LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR TaskTypeCode LIKE '%' + @SearchTerm + '%')
-)
-SELECT * FROM Cte ORDER BY DueDate ASC, CreatedDateUtc DESC OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
-SELECT COUNT(1)
-FROM OPS.TaskItem
+        const string filter = @"
 WHERE TenantId = @TenantId AND IsDeleted = 0
+  AND (@AssignedToUserId IS NULL OR AssignedToUserId = @AssignedToUserId)
   AND (@StageCode IS NULL OR @StageCode = '' OR StageCode = @StageCode)
   AND (@StatusCode IS NULL OR @StatusCode = '' OR StatusCode = @StatusCode)
-  AND (@SearchTerm IS NULL OR @SearchTerm = '' OR TaskNumber LIKE '%' + @SearchTerm + '%' OR Title LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR TaskTypeCode LIKE '%' + @SearchTerm + '%');";
+  AND (@SearchTerm IS NULL OR @SearchTerm = '' OR TaskNumber LIKE '%' + @SearchTerm + '%' OR Title LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR TaskTypeCode LIKE '%' + @SearchTerm + '%')";
+        var sql = $@"
+SELECT {SelectColumns} FROM OPS.TaskItem {filter}
+ORDER BY CASE WHEN DueDate IS NULL THEN 1 ELSE 0 END, DueDate, CreatedDateUtc DESC, TaskItemId
+OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT COUNT(1) FROM OPS.TaskItem {filter};";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new
         {
@@ -47,7 +42,8 @@ WHERE TenantId = @TenantId AND IsDeleted = 0
             SearchTerm = searchTerm,
             StageCode = stageCode,
             StatusCode = statusCode,
-            Offset = (Math.Max(pageNumber, 1) - 1) * Math.Max(pageSize, 1),
+            AssignedToUserId = assignedToUserId,
+            Offset = ((long)Math.Max(pageNumber, 1) - 1) * Math.Max(pageSize, 1),
             PageSize = Math.Max(pageSize, 1)
         }, cancellationToken: cancellationToken));
         var items = (await multi.ReadAsync<TaskItemDto>()).AsList();
@@ -72,7 +68,7 @@ VALUES
         return id;
     }
 
-    public async Task UpdateAsync(Guid id, UpdateTaskItemRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> UpdateAsync(Guid tenantId, Guid id, UpdateTaskItemRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 UPDATE OPS.TaskItem
@@ -88,15 +84,15 @@ SET Title = @Title,
     CompletedDate = @CompletedDate,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE TaskItemId = @TaskItemId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND TaskItemId = @TaskItemId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TaskItemId = id, request.Title, request.Description, request.TaskTypeCode, request.StageCode, request.PriorityCode, request.StatusCode, request.RelatedEntityName, request.AssignedToUserId, request.DueDate, request.CompletedDate, request.ModifiedByUserId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, TaskItemId = id, request.Title, request.Description, request.TaskTypeCode, request.StageCode, request.PriorityCode, request.StatusCode, request.RelatedEntityName, request.AssignedToUserId, request.DueDate, request.CompletedDate, request.ModifiedByUserId }, cancellationToken: cancellationToken)) > 0;
     }
 
-    public async Task DeleteAsync(Guid id, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
+    public async Task<bool> DeleteAsync(Guid tenantId, Guid id, Guid modifiedByUserId, CancellationToken cancellationToken = default)
     {
-        const string sql = "UPDATE OPS.TaskItem SET IsDeleted = 1, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId WHERE TaskItemId = @TaskItemId AND IsDeleted = 0;";
+        const string sql = "UPDATE OPS.TaskItem SET IsDeleted = 1, ModifiedDateUtc = SYSUTCDATETIME(), ModifiedByUserId = @ModifiedByUserId WHERE TenantId = @TenantId AND TaskItemId = @TaskItemId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TaskItemId = id, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, TaskItemId = id, ModifiedByUserId = modifiedByUserId }, cancellationToken: cancellationToken)) > 0;
     }
 }

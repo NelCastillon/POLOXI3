@@ -203,7 +203,11 @@ public sealed record SearchMatchingAdministration(
     IReadOnlyList<MatchAlgorithmSetting> Algorithms,
     IReadOnlyList<NormalizationTermSetting> NormalizationTerms,
     IReadOnlyList<SearchCapabilitySetting> Capabilities,
-    SearchMatchingOperationalTelemetry Telemetry);
+    SearchMatchingOperationalTelemetry Telemetry)
+{
+    public IReadOnlyList<string> AlgorithmKinds { get; init; } = [];
+    public IReadOnlyList<string> NormalizationKinds { get; init; } = [];
+}
 
 public sealed record MatchProfileSetting(Guid MatchProfileId, bool IsInherited, string ProfileCode, string EntityTypeCode, string DisplayName, string? Description, decimal ExactThreshold, decimal StrongThreshold, decimal PossibleThreshold, int MaximumCandidates, int SemanticMaximumConcepts, bool RequiresReview, bool IsActive, byte[] RowVersion, IReadOnlyList<MatchFieldRuleSetting> FieldRules);
 public sealed record MatchFieldRuleSetting(Guid MatchFieldRuleId, bool IsInherited, Guid MatchProfileId, string FieldCode, string DisplayName, Guid MatchAlgorithmId, string AlgorithmCode, decimal Weight, decimal MinimumSimilarity, bool IsRequired, bool IsCriticalIdentifier, bool ExactMatchOnly, bool IsSensitive, int SortOrder, bool IsActive, byte[] RowVersion);
@@ -274,7 +278,7 @@ public sealed class SaveNormalizationTermSettingRequest
     [Required, StringLength(100)] public string FieldCode { get; set; } = string.Empty;
     [Required, StringLength(300)] public string SourceValue { get; set; } = string.Empty;
     [StringLength(300)] public string NormalizedValue { get; set; } = string.Empty;
-    [Required, RegularExpression("STOP_WORD|REPLACEMENT|ABBREVIATION|SYNONYM")] public string TermKindCode { get; set; } = "SYNONYM";
+    [Required, RegularExpression("STOP_WORD|REPLACEMENT|ABBREVIATION|SYNONYM")] public string TermKindCode { get; set; } = string.Empty;
     [StringLength(20)] public string? CultureCode { get; set; }
     public int SortOrder { get; set; }
     public bool IsActive { get; set; } = true;

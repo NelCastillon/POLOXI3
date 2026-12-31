@@ -13,8 +13,7 @@
     <Actions>
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
         <button class="um-btn um-btn-ghost" type="button" @onclick="CreateClaimFromAnalyticsAsync" disabled="@(_selectedItem is null || _busy)"><i class="bi bi-plus-circle" aria-hidden="true"></i> Create Claim</button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="OpenScheduleForSelected" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule Report</button>
-        <button class="um-btn um-btn-primary" type="button" @onclick="ExportClaimsPackAsync" disabled="@(!_claimReports.Any() || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export Claims Pack</button>
+        <a class="um-btn um-btn-primary" href="/analytics/reports"><i class="bi bi-collection" aria-hidden="true"></i> Reports Library</a>
     </Actions>
 </AppPageHeader>
 
@@ -41,12 +40,6 @@
             </div>
         </div>
         <div class="ac-hero-panel">
-            <div class="ac-score-card">
-                <span>Claims readiness score</span>
-                <strong>@ClaimsReadinessScore%</strong>
-                <div class="ac-score-track"><div style="width:@ClaimsReadinessScore%"></div></div>
-                <small>@ClaimsReadinessSummary</small>
-            </div>
             <div class="ac-priority-list">
                 @foreach (var item in PriorityItems)
                 {
@@ -98,7 +91,6 @@
             <option value="Normal">Normal</option>
         </select>
         <button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters"><i class="bi bi-x-lg" aria-hidden="true"></i> Clear</button>
-        <button type="button" class="um-btn um-btn-ghost" @onclick="RunClaimsReportsAsync" disabled="@(!_claimReports.Any() || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run Claims Reports</button>
     </section>
 
     <div class="ac-tabs" role="tablist" aria-label="Claims analytics views">
@@ -171,8 +163,7 @@
                             <div class="ac-detail-actions">
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="CreateClaimFromAnalyticsAsync" disabled="@_busy"><i class="bi bi-plus-circle" aria-hidden="true"></i> Create Claim</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="FocusClaimsReport" disabled="@(_selectedReport is null)"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> Focus Report</button>
-                                <button type="button" class="um-btn um-btn-ghost" @onclick="RunSelectedReportAsync" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
-                                <button type="button" class="um-btn um-btn-primary" @onclick="ExportSelectedReportAsync" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
+                                <button type="button" class="um-btn um-btn-primary" @onclick="ExportSelectedReportAsync" disabled="@(_selectedReport?.CanExport != true || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
                             </div>
                         </div>
                     </article>
@@ -231,7 +222,7 @@
                     }
                     <div class="ac-detail-actions ac-detail-actions--stacked">
                         <button type="button" class="um-btn um-btn-ghost" @onclick="ApplyCatGeoTagAsync" disabled="@(_selectedCatEvent is null || _busy)"><i class="bi bi-geo-alt" aria-hidden="true"></i> Apply Geo Tag</button>
-                        <button type="button" class="um-btn um-btn-ghost" @onclick="SendCatBlastAsync" disabled="@(_selectedCatEvent is null || _busy)"><i class="bi bi-megaphone" aria-hidden="true"></i> Send CAT Blast</button>
+                        <a class="um-btn um-btn-ghost" href="/claims/catastrophe"><i class="bi bi-cloud-lightning" aria-hidden="true"></i> Catastrophe Workspace</a>
                         <button type="button" class="um-btn um-btn-primary" @onclick="CreateFastFnolAsync" disabled="@(_selectedCatEvent is null || !_affectedInsureds.Any() || _busy)"><i class="bi bi-lightning-fill" aria-hidden="true"></i> Fast FNOL</button>
                     </div>
                 </div>
@@ -364,8 +355,6 @@
     private int CatastropheCount => _claims.Count(c => c.IsCatastrophe) + _claimsItems.Sum(i => i.CatastropheCount) + _affectedInsureds.Count;
     private double AverageLossRatio => _claimsItems.Count == 0 ? CalculateLossRatio(TotalIncurred, TotalPaid + ReserveExposure) : _claimsItems.Average(i => i.LossRatioPct);
     private int ScheduledReportCount => _claimReports.Count(r => IsScheduled(r.ReportDefinitionId));
-    private int ClaimsReadinessScore => Math.Clamp(58 + Math.Min(14, _claimsItems.Count * 2) + Math.Min(14, ScheduledReportCount * 5) + Math.Min(14, _claims.Count(c => !string.IsNullOrWhiteSpace(c.AssignedHandler))), 0, 100);
-    private string ClaimsReadinessSummary => ClaimsReadinessScore >= 90 ? "Claims command workflow is executive ready" : ClaimsReadinessScore >= 80 ? "Claims operations are healthy with focused severity and CAT actions" : "Run reports, schedule delivery, and clear follow-up queues to improve readiness";
     private IEnumerable<string> Segments => _claimsItems.Select(i => i.Segment).Concat(_claims.Select(c => c.Lob)).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().OrderBy(s => s);
     private IEnumerable<ClaimsAnalyticsRecord> PriorityItems => _claimsItems.OrderByDescending(ItemScore).ThenBy(i => i.DueDateUtc).Take(4);
     private IEnumerable<ClaimDto> ClaimsByImportance => _claims.OrderByDescending(ClaimScore).ThenByDescending(c => c.TotalIncurred).ThenByDescending(c => c.DaysOpen);
@@ -731,7 +720,7 @@
         _saving = true;
         try
         {
-            var count = await Api.ApplyGeoTagAsync(_selectedCatEvent.CatEventId, _selectedCatEvent.AffectedStates, null, null, _segmentFilter, null);
+            var count = await Api.ApplyGeoTagAsync(_tenantId, _selectedCatEvent.CatEventId, null, null, _segmentFilter, null);
             ShowToast($"CAT geo-tag applied to {count:N0} insured(s).");
             await LoadAsync();
         }

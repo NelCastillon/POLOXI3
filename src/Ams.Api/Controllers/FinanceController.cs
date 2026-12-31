@@ -88,6 +88,15 @@ public sealed class FinanceController : ControllerBase
         return Ok(await _service.ReverseJournalEntryAsync(id, request, cancellationToken));
     }
 
+    [HttpPost("accounting-periods/open-next")]
+    public async Task<IActionResult> OpenNextMonth([FromQuery] Guid tenantId, [FromQuery] DateOnly expectedStart, CancellationToken cancellationToken)
+    {
+        if (!CanAccess(tenantId, true) || AuthenticatedRequestContext.GetUserId(User) is not Guid actor || actor == Guid.Empty) return Forbid();
+        if (expectedStart == default) return BadRequest("Confirm the next month first.");
+        try { return Ok(await _service.OpenNextMonthAsync(tenantId, actor, expectedStart, cancellationToken)); }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is >= 52750 and <= 52752 or 52716) { return Conflict(ex.Message); }
+    }
+
     [HttpPost("accounting-periods")]
     public async Task<IActionResult> CreateAccountingPeriod([FromBody] CreateAccountingPeriodRequest request, CancellationToken cancellationToken)
     {

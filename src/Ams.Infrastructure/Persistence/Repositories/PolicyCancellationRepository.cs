@@ -19,7 +19,7 @@ public sealed class PolicyCancellationRepository : IPolicyCancellationRepository
     public async Task<PolicyCancellationCenterDto> GetCenterAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-SELECT CancellationId, TenantId, PolicyId, AccountId, CancellationNumber, PolicyNumber, AccountName, LineOfBusiness,
+SELECT CancellationId, TenantId, PolicyId, PolicyTransactionId, AccountId, CancellationNumber, PolicyNumber, AccountName, LineOfBusiness,
        Carrier, CancellationReason, CancellationType, RequestType, RequestDateUtc, EffectiveDate, CancellationDate, ReinstatementDate,
        ReturnPremium, PremiumDue, Status, Priority, RequestedByName, AssignedToName, ApprovedByName, ReinstatedByName, Notes,
        WorkflowStage, DueDate, ApprovedDateUtc, IsUrgent, IsArchived
@@ -30,6 +30,7 @@ ORDER BY IsUrgent DESC, DueDate, RequestDateUtc DESC;
 SELECT ActivityId, CancellationId, TenantId, ActivityType, Subject, Notes, CreatedByName, ActivityDateUtc
 FROM Policy.PolicyCancellationActivity
 WHERE TenantId = @TenantId AND IsDeleted = 0
+  AND EXISTS (SELECT 1 FROM Policy.PolicyCancellation pc WHERE pc.CancellationId=PolicyCancellationActivity.CancellationId AND pc.TenantId=@TenantId AND pc.IsDeleted=0 AND pc.IsArchived=0)
 ORDER BY ActivityDateUtc DESC;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
@@ -50,6 +51,7 @@ WHERE CancellationId = @CancellationId AND IsDeleted = 0;
 SELECT ActivityId, CancellationId, TenantId, ActivityType, Subject, Notes, CreatedByName, ActivityDateUtc
 FROM Policy.PolicyCancellationActivity
 WHERE CancellationId = @CancellationId AND IsDeleted = 0
+  AND TenantId=(SELECT TenantId FROM Policy.PolicyCancellation WHERE CancellationId=@CancellationId AND IsDeleted=0)
 ORDER BY ActivityDateUtc DESC;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await cn.QueryMultipleAsync(new CommandDefinition(sql, new { CancellationId = cancellationId }, cancellationToken: cancellationToken));
@@ -66,7 +68,21 @@ ORDER BY ActivityDateUtc DESC;";
     public async Task<Guid> CreateAsync(CreatePolicyCancellationRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-DECLARE @NextNumber INT = ISNULL((SELECT COUNT(1) + 1 FROM Policy.PolicyCancellation WHERE TenantId = @TenantId), 1);
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+SELECT @PolicyNumber=p.PolicyNumber, @AccountName=a.AccountName, @LineOfBusiness=p.LineOfBusiness, @Carrier=COALESCE(NULLIF(ac.CarrierName,N''),c.CarrierName)
+FROM Submissions.BoundPolicy p WITH (UPDLOCK,HOLDLOCK)
+JOIN Client.Account a ON a.TenantId=p.TenantId AND a.AccountId=p.AccountId AND a.IsDeleted=0
+LEFT JOIN Agency.Carrier ac ON ac.TenantId=p.TenantId AND ac.CarrierId=p.CarrierId AND ac.IsDeleted=0
+LEFT JOIN Core.Carrier c ON c.TenantId=p.TenantId AND c.CarrierId=p.CarrierId AND c.IsDeleted=0
+WHERE p.TenantId=@TenantId AND p.PolicyId=@PolicyId AND p.AccountId=@AccountId AND p.IsDeleted=0;
+IF @@ROWCOUNT<>1 OR NULLIF(@Carrier,N'') IS NULL THROW 51000, 'Select a linked policy with an account and carrier.', 1;
+IF NOT EXISTS (SELECT 1 FROM Policy.CancellationReason WHERE TenantId=@TenantId AND ReasonName=@CancellationReason AND IsActive=1 AND IsDeleted=0)
+    THROW 51000, 'Select a configured cancellation reason.', 1;
+IF EXISTS (SELECT 1 FROM (VALUES(N'CancellationType',@CancellationType),(N'CancellationPriority',@Priority),(N'CancellationRequestType',@RequestType)) v(GroupCode,Code)
+    WHERE NOT EXISTS (SELECT 1 FROM Policy.PolicyLifecycleOption o WHERE o.TenantId=@TenantId AND o.OptionGroupCode=v.GroupCode AND o.OptionCode=v.Code AND o.IsActive=1 AND o.IsDeleted=0))
+    THROW 51000, 'Select configured cancellation workflow values.', 1;
+DECLARE @NextNumber INT = (SELECT COUNT(1) + 1 FROM Policy.PolicyCancellation WITH (UPDLOCK,HOLDLOCK) WHERE TenantId = @TenantId);
 DECLARE @CancellationNumber NVARCHAR(50) = CONCAT(CASE WHEN @RequestType = N'Reinstatement' THEN N'REI-' ELSE N'CAN-' END, FORMAT(SYSUTCDATETIME(), N'yyyy'), N'-', FORMAT(@NextNumber, N'0000'));
 DECLARE @Status NVARCHAR(40) = CASE WHEN @RequestType = N'Reinstatement' THEN N'Reinstatement Pending' ELSE N'Pending' END;
 DECLARE @WorkflowStage NVARCHAR(80) = CASE WHEN @RequestType = N'Reinstatement' THEN N'Reinstatement Review' ELSE N'Cancellation Intake' END;
@@ -85,7 +101,8 @@ VALUES
 INSERT INTO Policy.PolicyCancellationActivity
 (ActivityId, CancellationId, TenantId, ActivityType, Subject, Notes, CreatedByName, ActivityDateUtc, CreatedDateUtc, CreatedByUserId, IsDeleted)
 VALUES
-(NEWID(), @CancellationId, @TenantId, N'Created', CONCAT(@RequestType, N' request created'), @Notes, @RequestedByName, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);";
+(NEWID(), @CancellationId, @TenantId, N'Created', CONCAT(@RequestType, N' request created'), @Notes, @RequestedByName, SYSUTCDATETIME(), SYSUTCDATETIME(), @CreatedByUserId, 0);
+COMMIT TRANSACTION;";
         var id = Guid.NewGuid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new

@@ -13,6 +13,7 @@ using System.Threading.RateLimiting;
 using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
+var golden = await GoldenRuntime.ConfigureAsync(builder, api: false);
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -74,7 +75,7 @@ builder.Services.AddRateLimiter(options =>
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {
-        options.Cookie.Name = "__Host-Ams.Auth";
+        options.Cookie.Name = golden ? "__Host-Ams.GoldenWork" : "__Host-Ams.Auth";
         options.Cookie.HttpOnly = true;
         options.Cookie.SameSite = SameSiteMode.Strict;
         options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
@@ -86,7 +87,16 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     });
 builder.Services.AddAuthorization(options =>
 {
+    foreach (var name in UsersAccessPolicies.All)
+        options.AddPolicy(name, policy => policy.RequireAssertion(context => UsersAccessPolicies.Allows(context.User, name)));
     options.AddPolicy("TenantAdmin", policy => policy.RequireRole("SYSTEM_ADMIN", "TENANT_ADMIN"));
+    options.AddPolicy("FinancialIntegrity", policy => policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        context.User.IsInRole("TENANT_ADMIN") || (context.User.IsInRole("ACCOUNTING") && context.User.HasClaim("permission", "FINANCE_VIEW")
+            && context.User.HasClaim("permission", "BILLING_VIEW") && context.User.HasClaim("permission", "COMMISSION_VIEW"))));
+    options.AddPolicy("CarrierIntegrity", policy => policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        context.User.IsInRole("TENANT_ADMIN") || context.User.HasClaim("permission", "CARRIER_CONFIG_MANAGE")));
+    foreach (var name in new[] { Ams.Application.Common.AgencyDashboardAccess.Admin, Ams.Application.Common.AgencyDashboardAccess.Renewals, Ams.Application.Common.AgencyDashboardAccess.Claims, Ams.Application.Common.AgencyDashboardAccess.Billing })
+        options.AddPolicy(name, policy => policy.RequireAssertion(context => Ams.Application.Common.AgencyDashboardAccess.Allows(context.User, name)));
     options.AddPolicy("UsersManage", policy => policy.AddRequirements(new PermissionRequirement("USER_MANAGE")));
     options.AddPolicy("RolesManage", policy => policy.AddRequirements(new PermissionRequirement("ROLE_MANAGE")));
     options.AddPolicy("ReportsView", policy => policy.AddRequirements(new PermissionRequirement("REPORT_VIEW")));
@@ -139,21 +149,34 @@ builder.Services.AddHttpClient("AmsApi", client =>
     // 100-second HttpClient default; the pipeline governs its own budgets via AI.FeaturePolicy.
     client.Timeout = TimeSpan.FromSeconds(300);
 });
-builder.Services.AddScoped<ApiClient>(services =>
+builder.Services.AddKeyedScoped<HttpClient>("AmsApi", (services, _) =>
 {
     var handler = new ApiCredentialHandler(services.GetRequiredService<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider>(), services.GetRequiredService<IHttpContextAccessor>())
     {
         InnerHandler = services.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("AmsApi")
     };
-    var client = new HttpClient(handler)
+    return new HttpClient(handler)
     {
         BaseAddress = new Uri(builder.Configuration["Api:BaseUrl"] ?? "https://localhost:7051/"),
         Timeout = TimeSpan.FromSeconds(300)
     };
-    return new ApiClient(client);
 });
+builder.Services.AddScoped<ApiClient>(services => new ApiClient(services.GetRequiredKeyedService<HttpClient>("AmsApi")));
+builder.Services.AddScoped<ProducerWorkbenchApiClient>(services => new ProducerWorkbenchApiClient(services.GetRequiredKeyedService<HttpClient>("AmsApi")));
 
 var app = builder.Build();
+if (golden)
+{
+    app.Use(async (context, next) =>
+    {
+        var path = context.Request.Path;
+        if (path == "/login" || path == "/auth/sign-in" || path == "/finance/journalentries" ||
+            path.StartsWithSegments("/_blazor") || path.StartsWithSegments("/_framework") ||
+            (HttpMethods.IsGet(context.Request.Method) && Path.HasExtension(path.Value)))
+            await next();
+        else context.Response.StatusCode = StatusCodes.Status403Forbidden;
+    });
+}
 
 if (!app.Environment.IsDevelopment())
 {

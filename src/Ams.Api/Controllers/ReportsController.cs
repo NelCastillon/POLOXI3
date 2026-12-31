@@ -3,6 +3,8 @@ using Ams.Application.Abstractions.Persistence;
 using Ams.Application.Common.Dtos;
 using Ams.Application.Common.Models;
 using Dapper;
+using Ams.Api.Security;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Globalization;
 using System.Text;
@@ -10,8 +12,9 @@ using System.Text;
 namespace Ams.Api.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/reports")]
-public sealed class ReportsController : ControllerBase
+public sealed partial class ReportsController : ControllerBase
 {
     private readonly IReportService _service;
     private readonly ISqlConnectionFactory _connectionFactory;
@@ -24,7 +27,6 @@ public sealed class ReportsController : ControllerBase
 
     private async Task EnsureReportDataAsync(Guid? tenantId, CancellationToken cancellationToken)
     {
-        var effectiveTenantId = tenantId ?? Guid.Parse("00000000-0000-0000-0000-000000000001");
         const string sql = @"
 IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'Core') EXEC(N'CREATE SCHEMA Core');
 
@@ -131,64 +133,48 @@ INSERT INTO @Reports VALUES
 (N'PRODUCER-SCORECARD',N'Producer Scorecard',N'Producer premium, revenue, activity, retention, and commission metrics.',N'Producer',N'Analytics',N'PDF,Excel'),
 (N'PRODUCER-COMMISSIONS',N'Commission Statement Summary',N'Commission statement totals, exceptions, adjustments, and payout status.',N'Producer',N'Financial',N'PDF,Excel,CSV'),
 (N'MARKETING-CAMPAIGN-ROI',N'Marketing Campaign ROI',N'Campaign reach, engagement, conversion, revenue attribution, and ROAS.',N'Marketing',N'Analytics',N'PDF,Excel'),
-(N'MARKETING-LEAD-SOURCES',N'Lead Source Attribution',N'Lead volume, conversion, revenue, and ROI by marketing source.',N'Marketing',N'Analytics',N'Excel,CSV');
+(N'MARKETING-LEAD-SOURCES',N'Lead Source Attribution',N'Lead volume, conversion, revenue, and ROI by marketing source.',N'Marketing',N'Analytics',N'Excel,CSV'),
+(N'SERVICE-REQUEST-VOLUME',N'Service Request Volume',N'Service request counts by recorded type and status.',N'Service',N'Analytics',N'Excel'),
+(N'RETENTION-CASE-REGISTER',N'Renewal Case Register',N'Recorded renewal cases linked to a source policy term and account, with expiration dates, stages, and outreach statuses.',N'Retention',N'Operational',N'Excel'),
+(N'POLICY-TERM-REGISTER',N'Policy Term Register',N'Recorded policy terms with effective and expiration dates, term status, transaction type, and written premium when available.',N'Policy',N'Detail',N'Excel'),
+(N'COMMISSION-CARRIER-STATEMENTS',N'Carrier Commission Statements',N'Imported carrier statement totals, chargebacks, currency, and recorded reconciliation status.',N'Commission',N'Financial',N'Excel');
 
 INSERT INTO Core.ReportDefinition (ReportDefinitionId,TenantId,ReportCode,ReportName,Description,ModuleCode,ReportTypeCode,OutputFormats,IsSystemReport,IsActive,CreatedDateUtc,IsDeleted)
 SELECT NEWID(), NULL, r.ReportCode, r.ReportName, r.Description, r.ModuleCode, r.ReportTypeCode, r.OutputFormats,
        1, 1, SYSUTCDATETIME(), 0
 FROM @Reports r
-WHERE NOT EXISTS (SELECT 1 FROM Core.ReportDefinition d WHERE d.ReportCode = r.ReportCode AND d.IsDeleted = 0);
-
-IF NOT EXISTS (SELECT 1 FROM Core.ReportExecution WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Core.ReportExecution (ReportExecutionId,TenantId,ReportDefinitionId,ReportScheduleId,StatusCode,OutputFormat,StoragePath,FileSizeBytes,[RowCount],StartedDateUtc,CompletedDateUtc,ErrorMessage,CreatedDateUtc,IsDeleted)
-    SELECT TOP 8 NEWID(), @TenantId, d.ReportDefinitionId, NULL, N'Completed',
-           CASE WHEN d.OutputFormats LIKE '%Excel%' THEN N'Excel' ELSE N'PDF' END,
-           CONCAT(N'/reports/', d.ReportCode, N'-seed.', CASE WHEN d.OutputFormats LIKE '%Excel%' THEN N'xlsx' ELSE N'pdf' END),
-           128000 + ABS(CHECKSUM(d.ReportCode)) % 900000,
-           100 + ABS(CHECKSUM(d.ReportName)) % 9000,
-           DATEADD(day, -ABS(CHECKSUM(d.ReportCode)) % 28, SYSUTCDATETIME()),
-           DATEADD(day, -ABS(CHECKSUM(d.ReportCode)) % 28, DATEADD(minute, 2, SYSUTCDATETIME())),
-           NULL,
-           DATEADD(day, -ABS(CHECKSUM(d.ReportCode)) % 28, SYSUTCDATETIME()),
-           0
-    FROM Core.ReportDefinition d
-    WHERE d.IsDeleted = 0 AND d.IsActive = 1
-    ORDER BY d.ModuleCode, d.ReportName;
-END;
-
-IF NOT EXISTS (SELECT 1 FROM Core.ReportSchedule WHERE TenantId = @TenantId AND IsDeleted = 0)
-BEGIN
-    INSERT INTO Core.ReportSchedule (ReportScheduleId,TenantId,ReportDefinitionId,ScheduleName,FrequencyCode,CronExpression,OutputFormat,DeliveryEmail,IsActive,NextRunDateUtc,CreatedDateUtc,IsDeleted)
-    SELECT TOP 4 NEWID(), @TenantId, d.ReportDefinitionId, CONCAT(d.ReportName, N' - Weekly delivery'), N'Weekly', N'0 8 * * 1',
-           CASE WHEN d.OutputFormats LIKE '%Excel%' THEN N'Excel' ELSE N'PDF' END, N'ops@agencybinder.local', 1, DATEADD(day, 7, SYSUTCDATETIME()), SYSUTCDATETIME(), 0
-    FROM Core.ReportDefinition d
-    WHERE d.IsDeleted = 0 AND d.IsActive = 1 AND d.ModuleCode IN (N'Agency', N'Sales', N'Finance', N'Retention')
-    ORDER BY d.ModuleCode, d.ReportName;
-END;";
+WHERE NOT EXISTS (SELECT 1 FROM Core.ReportDefinition d WHERE d.ReportCode = r.ReportCode AND d.IsDeleted = 0);";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = effectiveTenantId }, cancellationToken: cancellationToken));
+        await cn.ExecuteAsync(new CommandDefinition(sql, cancellationToken: cancellationToken));
     }
 
     [HttpGet("definitions/{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || !CanAccess(tenantId)) return Forbid();
         await EnsureReportDataAsync(null, cancellationToken);
         var item = await _service.GetByIdAsync(id, cancellationToken);
-        return item is null ? NotFound() : Ok(item);
+        if (item is null || (item.TenantId.HasValue && item.TenantId != tenantId)) return NotFound();
+        SetCapabilities(item, tenantId);
+        return Ok(item);
     }
 
     [HttpGet("definitions")]
     public async Task<IActionResult> SearchDefinitions([FromQuery] Guid? tenantId, [FromQuery] string? searchTerm, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 25, CancellationToken cancellationToken = default)
     {
+        tenantId ??= AuthenticatedRequestContext.GetTenantId(User);
+        if (tenantId is not Guid tenant || !CanAccess(tenant)) return Forbid();
         await EnsureReportDataAsync(tenantId, cancellationToken);
-        return Ok(await _service.SearchDefinitionsAsync(tenantId, searchTerm, pageNumber, pageSize, cancellationToken));
+        var result = await _service.SearchDefinitionsAsync(tenant, searchTerm, pageNumber, pageSize, cancellationToken);
+        foreach (var report in result.Items) SetCapabilities(report, tenant);
+        return Ok(result);
     }
 
     [HttpGet("executions")]
     public async Task<IActionResult> SearchExecutions([FromQuery] Guid tenantId, [FromQuery] string? searchTerm, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 25, CancellationToken cancellationToken = default)
     {
+        if (!CanAccess(tenantId)) return Forbid();
         await EnsureReportDataAsync(tenantId, cancellationToken);
         return Ok(await _service.SearchExecutionsAsync(tenantId, searchTerm, pageNumber, pageSize, cancellationToken));
     }
@@ -196,13 +182,15 @@ END;";
     [HttpGet("schedules")]
     public async Task<IActionResult> SearchSchedules([FromQuery] Guid tenantId, [FromQuery] string? searchTerm, CancellationToken cancellationToken)
     {
+        if (!CanAccess(tenantId)) return Forbid();
         await EnsureReportDataAsync(tenantId, cancellationToken);
         const string sql = @"
 SELECT s.ReportScheduleId, s.TenantId, s.ReportDefinitionId, d.ReportName, d.ModuleCode,
        s.FrequencyCode, s.OutputFormat, s.DeliveryEmail, s.IsActive, s.NextRunDateUtc, s.CreatedDateUtc
 FROM Core.ReportSchedule s
 JOIN Core.ReportDefinition d ON d.ReportDefinitionId = s.ReportDefinitionId
-WHERE s.TenantId = @TenantId AND s.IsDeleted = 0
+WHERE s.TenantId = @TenantId AND s.IsDeleted = 0 AND (d.TenantId IS NULL OR d.TenantId = @TenantId)
+  AND s.DeliveryEmail <> N'ops@agencybinder.local'
   AND (@SearchTerm IS NULL OR @SearchTerm = '' OR d.ReportName LIKE '%' + @SearchTerm + '%' OR d.ModuleCode = @SearchTerm)
 ORDER BY s.NextRunDateUtc, d.ReportName;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -211,200 +199,127 @@ ORDER BY s.NextRunDateUtc, d.ReportName;";
     }
 
     [HttpPost("definitions/{id:guid}/run")]
-    public async Task<IActionResult> Run(Guid id, [FromBody] RunReportRequest request, CancellationToken cancellationToken)
+    public IActionResult Run(Guid id, [FromBody] RunReportRequest request)
     {
-        await EnsureReportDataAsync(request.TenantId, cancellationToken);
-        var executionId = Guid.NewGuid();
-        const string sql = @"
-INSERT INTO Core.ReportExecution (ReportExecutionId, TenantId, ReportDefinitionId, ReportScheduleId, StatusCode, OutputFormat, StoragePath, FileSizeBytes, [RowCount], StartedDateUtc, CompletedDateUtc, ErrorMessage, RequestedByUserId, CreatedDateUtc, IsDeleted)
-SELECT @ExecutionId, @TenantId, ReportDefinitionId, NULL, 'Completed', @OutputFormat,
-       CONCAT('/reports/', ReportCode, '-', FORMAT(SYSUTCDATETIME(), 'yyyyMMddHHmmss'), CASE WHEN @OutputFormat = 'PDF' THEN '.pdf' WHEN @OutputFormat = 'CSV' THEN '.csv' ELSE '.xlsx' END),
-       128000 + ABS(CHECKSUM(ReportCode)) % 900000,
-       100 + ABS(CHECKSUM(ReportName)) % 9000,
-       DATEADD(second, -8, SYSUTCDATETIME()), SYSUTCDATETIME(), NULL, @RequestedByUserId, SYSUTCDATETIME(), 0
-FROM Core.ReportDefinition
-WHERE ReportDefinitionId = @ReportDefinitionId AND IsDeleted = 0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { ExecutionId = executionId, TenantId = request.TenantId, ReportDefinitionId = id, request.OutputFormat, request.RequestedByUserId }, cancellationToken: cancellationToken));
-        return Ok(new IdResult { Id = executionId });
+        if (!CanAccess(request.TenantId, "REPORT_EXPORT")) return Forbid();
+        return Problem("Stored executions are unavailable. Use Preview or Download for reports with verified data sources.", statusCode: 501);
     }
 
     [HttpGet("definitions/{id:guid}/download")]
     public async Task<IActionResult> DownloadDefinition(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
+        if (!CanAccess(tenantId, "REPORT_EXPORT")) return Forbid();
         await EnsureReportDataAsync(tenantId, cancellationToken);
         const string sql = @"
 SELECT ReportDefinitionId, ReportCode, ReportName, Description, ModuleCode, ReportTypeCode, OutputFormats, IsActive, CreatedDateUtc
 FROM Core.ReportDefinition
-WHERE ReportDefinitionId = @Id AND IsDeleted = 0;";
+WHERE ReportDefinitionId = @Id AND (TenantId IS NULL OR TenantId = @TenantId) AND IsActive = 1 AND IsDeleted = 0;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var report = await cn.QuerySingleOrDefaultAsync<ReportDefinitionDto>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
+        var report = await cn.QuerySingleOrDefaultAsync<ReportDefinitionDto>(new CommandDefinition(sql, new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
         if (report is null) return NotFound();
+        if (!TryGetReportSource(report.ReportCode, out var source)) return UnsupportedReport();
+        if (!CanAccess(tenantId, source.Permission)) return Forbid();
+        var started = DateTime.UtcNow;
+        var preview = await LoadPreviewAsync(cn, tenantId, report, source, cancellationToken);
 
         var executionId = Guid.NewGuid();
         const string insertSql = @"
 INSERT INTO Core.ReportExecution (ReportExecutionId, TenantId, ReportDefinitionId, ReportScheduleId, StatusCode, OutputFormat, StoragePath, FileSizeBytes, [RowCount], StartedDateUtc, CompletedDateUtc, ErrorMessage, CreatedDateUtc, IsDeleted)
-VALUES (@ExecutionId, @TenantId, @ReportDefinitionId, NULL, N'Completed', N'Excel', @StoragePath, @FileSizeBytes, @RowCount, DATEADD(second, -3, SYSUTCDATETIME()), SYSUTCDATETIME(), NULL, SYSUTCDATETIME(), 0);";
+VALUES (@ExecutionId, @TenantId, @ReportDefinitionId, NULL, N'Completed', N'Excel', NULL, @FileSizeBytes, @RowCount, @Started, SYSUTCDATETIME(), NULL, SYSUTCDATETIME(), 0);";
         var fileName = $"{SafeFileName(report.ReportName)}-{DateTime.UtcNow:yyyyMMddHHmmss}.xls";
-        var bytes = BuildExcelHtmlWorkbook(report.ReportName, [BuildPreview(report)]);
-        await cn.ExecuteAsync(new CommandDefinition(insertSql, new { ExecutionId = executionId, TenantId = tenantId, report.ReportDefinitionId, StoragePath = $"/reports/{fileName}", FileSizeBytes = bytes.Length, RowCount = 1 }, cancellationToken: cancellationToken));
+        var bytes = BuildExcelHtmlWorkbook(report.ReportName, [preview]);
+        await cn.ExecuteAsync(new CommandDefinition(insertSql, new { ExecutionId = executionId, TenantId = tenantId, report.ReportDefinitionId, FileSizeBytes = bytes.Length, preview.RowCount, Started = started }, cancellationToken: cancellationToken));
         return File(bytes, "application/vnd.ms-excel", fileName);
     }
 
     [HttpGet("definitions/{id:guid}/preview")]
     public async Task<IActionResult> PreviewDefinition(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
+        if (!CanAccess(tenantId)) return Forbid();
         await EnsureReportDataAsync(tenantId, cancellationToken);
         const string sql = @"
 SELECT ReportDefinitionId, ReportCode, ReportName, Description, ModuleCode, ReportTypeCode, OutputFormats, IsActive, CreatedDateUtc
 FROM Core.ReportDefinition
-WHERE ReportDefinitionId = @Id AND IsDeleted = 0;";
+WHERE ReportDefinitionId = @Id AND (TenantId IS NULL OR TenantId = @TenantId) AND IsActive = 1 AND IsDeleted = 0;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var report = await cn.QuerySingleOrDefaultAsync<ReportDefinitionDto>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return report is null ? NotFound() : Ok(BuildPreview(report));
+        var report = await cn.QuerySingleOrDefaultAsync<ReportDefinitionDto>(new CommandDefinition(sql, new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        if (report is null) return NotFound();
+        if (!TryGetReportSource(report.ReportCode, out var source)) return UnsupportedReport();
+        if (!CanAccess(tenantId, source.Permission)) return Forbid();
+        return Ok(await LoadPreviewAsync(cn, tenantId, report, source, cancellationToken));
     }
 
     [HttpPost("definitions/download")]
     public async Task<IActionResult> DownloadDefinitions([FromBody] DownloadReportsRequest request, CancellationToken cancellationToken)
     {
+        if (!CanAccess(request.TenantId, "REPORT_EXPORT")) return Forbid();
         await EnsureReportDataAsync(request.TenantId, cancellationToken);
         const string sql = @"
 SELECT ReportDefinitionId, ReportCode, ReportName, Description, ModuleCode, ReportTypeCode, OutputFormats, IsActive, CreatedDateUtc
 FROM Core.ReportDefinition
-WHERE IsDeleted = 0 AND IsActive = 1
+WHERE IsDeleted = 0 AND IsActive = 1 AND (TenantId IS NULL OR TenantId = @TenantId)
   AND (@SearchTerm IS NULL OR @SearchTerm = '' OR ReportName LIKE '%' + @SearchTerm + '%' OR Description LIKE '%' + @SearchTerm + '%' OR ModuleCode LIKE '%' + @SearchTerm + '%')
 ORDER BY ModuleCode, ReportName;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var reports = (await cn.QueryAsync<ReportDefinitionDto>(new CommandDefinition(sql, new { request.SearchTerm }, cancellationToken: cancellationToken))).AsList();
+        var reports = (await cn.QueryAsync<ReportDefinitionDto>(new CommandDefinition(sql, new { request.SearchTerm, request.TenantId }, cancellationToken: cancellationToken))).AsList();
         if (!string.IsNullOrWhiteSpace(request.ModuleCode))
             reports = reports.Where(r => r.ModuleCode.Equals(request.ModuleCode, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (!string.IsNullOrWhiteSpace(request.Format))
-            reports = reports.Where(r => r.OutputFormats.Contains(request.Format, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (!string.IsNullOrWhiteSpace(request.Format) && !request.Format.Equals("Excel", StringComparison.OrdinalIgnoreCase))
+            return BadRequest("Bulk report downloads support Excel only.");
         if (request.ReportDefinitionIds is { Count: > 0 })
+        {
             reports = reports.Where(r => request.ReportDefinitionIds.Contains(r.ReportDefinitionId)).ToList();
+            if (reports.Count != request.ReportDefinitionIds.Distinct().Count()) return NotFound();
+        }
 
         var fileName = $"reports-export-{DateTime.UtcNow:yyyyMMddHHmmss}.xls";
-        var previews = reports.Select(BuildPreview).ToList();
+        if (reports.Count == 0) return NotFound();
+        var previews = new List<ReportPreviewDto>();
+        foreach (var report in reports)
+        {
+            if (!TryGetReportSource(report.ReportCode, out var source)) return UnsupportedReport();
+            if (!CanAccess(request.TenantId, source.Permission)) return Forbid();
+            previews.Add(await LoadPreviewAsync(cn, request.TenantId, report, source, cancellationToken));
+        }
         var bytes = BuildExcelHtmlWorkbook("Reports Export", previews);
         return File(bytes, "application/vnd.ms-excel", fileName);
     }
 
     [HttpPost("schedules")]
-    public async Task<IActionResult> Schedule([FromBody] ScheduleReportRequest request, CancellationToken cancellationToken)
+    public IActionResult Schedule([FromBody] ScheduleReportRequest request)
     {
-        await EnsureReportDataAsync(request.TenantId, cancellationToken);
-        var scheduleId = Guid.NewGuid();
-        const string sql = @"
-INSERT INTO Core.ReportSchedule (ReportScheduleId, TenantId, ReportDefinitionId, ScheduleName, FrequencyCode, CronExpression, OutputFormat, DeliveryEmail, IsActive, NextRunDateUtc, CreatedDateUtc, ModifiedDateUtc, IsDeleted)
-SELECT @ScheduleId, @TenantId, @ReportDefinitionId, CONCAT(ReportName, ' - ', @FrequencyCode, ' delivery'), @FrequencyCode,
-        CASE @FrequencyCode WHEN 'Daily' THEN '0 8 * * *' WHEN 'Weekly' THEN '0 8 * * 1' WHEN 'Monthly' THEN '0 8 1 * *' ELSE '0 8 1 */3 *' END,
-        @OutputFormat, @DeliveryEmail, 1,
-        CASE @FrequencyCode WHEN 'Daily' THEN DATEADD(day,1,SYSUTCDATETIME()) WHEN 'Weekly' THEN DATEADD(day,7,SYSUTCDATETIME()) WHEN 'Monthly' THEN DATEADD(month,1,SYSUTCDATETIME()) ELSE DATEADD(month,3,SYSUTCDATETIME()) END,
-        SYSUTCDATETIME(), NULL, 0
-FROM Core.ReportDefinition
-WHERE ReportDefinitionId = @ReportDefinitionId AND IsDeleted = 0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { ScheduleId = scheduleId, request.TenantId, request.ReportDefinitionId, request.FrequencyCode, request.OutputFormat, request.DeliveryEmail }, cancellationToken: cancellationToken));
-        return Ok(new IdResult { Id = scheduleId });
+        if (!CanAccess(request.TenantId, "REPORT_EXPORT")) return Forbid();
+        return Problem("Scheduled report delivery is unavailable.", statusCode: 501);
     }
 
     [HttpPost("schedules/{id:guid}/status")]
     public async Task<IActionResult> SetScheduleStatus(Guid id, [FromQuery] bool isActive, CancellationToken cancellationToken)
     {
-        const string sql = "UPDATE Core.ReportSchedule SET IsActive = @IsActive, ModifiedDateUtc = SYSUTCDATETIME() WHERE ReportScheduleId = @Id AND IsDeleted = 0;";
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || !CanAccess(tenantId, "REPORT_EXPORT")) return Forbid();
+        if (isActive) return Problem("Scheduled report delivery is unavailable.", statusCode: 501);
+        const string sql = "UPDATE Core.ReportSchedule SET IsActive = @IsActive, ModifiedDateUtc = SYSUTCDATETIME() WHERE ReportScheduleId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, IsActive = isActive }, cancellationToken: cancellationToken));
-        return NoContent();
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, TenantId = tenantId, IsActive = isActive }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpDelete("schedules/{id:guid}")]
     public async Task<IActionResult> DeleteSchedule(Guid id, CancellationToken cancellationToken)
     {
-        const string sql = "UPDATE Core.ReportSchedule SET IsDeleted = 1, ModifiedDateUtc = SYSUTCDATETIME() WHERE ReportScheduleId = @Id;";
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || !CanAccess(tenantId, "REPORT_EXPORT")) return Forbid();
+        const string sql = "UPDATE Core.ReportSchedule SET IsDeleted = 1, ModifiedDateUtc = SYSUTCDATETIME() WHERE ReportScheduleId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return NoContent();
-    }
-
-    private static ReportPreviewDto BuildPreview(ReportDefinitionDto report)
-    {
-        var columns = report.ModuleCode switch
-        {
-            "Sales" => new[] { ("Period", "Period"), ("LeadSource", "Lead Source"), ("Leads", "Leads"), ("Opportunities", "Opportunities"), ("Won", "Won"), ("Premium", "Premium") },
-            "Policy" => new[] { ("PolicyNumber", "Policy #"), ("Account", "Account"), ("Line", "Line"), ("Carrier", "Carrier"), ("Effective", "Effective"), ("Premium", "Premium") },
-            "Retention" => new[] { ("Account", "Account"), ("PolicyNumber", "Policy #"), ("RenewalDate", "Renewal"), ("Status", "Status"), ("ExpiringPremium", "Expiring"), ("RenewalPremium", "Renewal Premium") },
-            "Claims" => new[] { ("ClaimNumber", "Claim #"), ("Account", "Account"), ("PolicyNumber", "Policy #"), ("LossDate", "Loss Date"), ("Status", "Status"), ("Incurred", "Incurred") },
-            "Finance" => new[] { ("InvoiceNumber", "Invoice #"), ("Account", "Account"), ("DueDate", "Due Date"), ("Status", "Status"), ("Balance", "Balance"), ("AgingBucket", "Aging") },
-            "Producer" => new[] { ("Producer", "Producer"), ("Book", "Book"), ("NewBusiness", "New Business"), ("Renewal", "Renewal"), ("Commission", "Commission"), ("Retention", "Retention") },
-            "Marketing" => new[] { ("Campaign", "Campaign"), ("Channel", "Channel"), ("Sent", "Sent"), ("Opened", "Opened"), ("Leads", "Leads"), ("Conversion", "Conversion") },
-            _ => new[] { ("Metric", "Metric"), ("Category", "Category"), ("Current", "Current"), ("Prior", "Prior"), ("Variance", "Variance"), ("Owner", "Owner") }
-        };
-
-        var rows = Enumerable.Range(1, 12).Select(i => BuildPreviewRow(report, columns, i)).ToList();
-        return new ReportPreviewDto
-        {
-            ReportDefinitionId = report.ReportDefinitionId,
-            ReportCode = report.ReportCode,
-            ReportName = report.ReportName,
-            Description = report.Description,
-            ModuleCode = report.ModuleCode,
-            ReportTypeCode = report.ReportTypeCode,
-            OutputFormats = report.OutputFormats,
-            GeneratedDateUtc = DateTime.UtcNow,
-            RowCount = rows.Count,
-            Columns = columns.Select(c => new ReportPreviewColumnDto(c.Item1, c.Item2, InferDataType(c.Item1))).ToList(),
-            Rows = rows
-        };
-    }
-
-    private static Dictionary<string, string> BuildPreviewRow(ReportDefinitionDto report, (string Field, string Header)[] columns, int index)
-    {
-        var accounts = new[] { "Riverside Construction LLC", "Chen Family Trust", "Torres Household", "Northwind Logistics", "Summit Dental Group", "Blue Harbor Cafe" };
-        var carriers = new[] { "Apex Mutual", "North Coast Insurance", "Pioneer Specialty", "Harbor Underwriters" };
-        var statuses = new[] { "Active", "Pending", "Completed", "In Review", "Renewed", "Open" };
-        var row = new Dictionary<string, string>();
-        foreach (var column in columns)
-        {
-            row[column.Field] = column.Field switch
-            {
-                "Period" => DateTime.UtcNow.AddMonths(-index + 1).ToString("MMM yyyy", CultureInfo.InvariantCulture),
-                "LeadSource" => new[] { "Referral", "Website", "Producer", "Renewal", "Campaign" }[index % 5],
-                "PolicyNumber" => $"POL-{DateTime.UtcNow:yy}-{10000 + Math.Abs(HashCode.Combine(report.ReportCode, index)) % 89999}",
-                "ClaimNumber" => $"CLM-{DateTime.UtcNow:yy}-{20000 + Math.Abs(HashCode.Combine(report.ReportName, index)) % 79999}",
-                "InvoiceNumber" => $"INV-{DateTime.UtcNow:yy}-{30000 + index * 17}",
-                "Account" => accounts[index % accounts.Length],
-                "Line" => new[] { "Commercial Auto", "BOP", "Workers Comp", "General Liability", "Personal Auto" }[index % 5],
-                "Carrier" => carriers[index % carriers.Length],
-                "Effective" or "RenewalDate" or "DueDate" => DateTime.UtcNow.AddDays(index * 9).ToString("MMM d, yyyy", CultureInfo.InvariantCulture),
-                "LossDate" => DateTime.UtcNow.AddDays(-index * 11).ToString("MMM d, yyyy", CultureInfo.InvariantCulture),
-                "Status" => statuses[index % statuses.Length],
-                "Premium" or "ExpiringPremium" or "RenewalPremium" or "Balance" or "Incurred" or "Commission" or "NewBusiness" or "Renewal" => FormatUsd(2500 + Math.Abs(HashCode.Combine(report.ReportCode, column.Field, index)) % 95000),
-                "Leads" or "Opportunities" or "Won" or "Sent" or "Opened" => (10 + Math.Abs(HashCode.Combine(report.ReportName, column.Field, index)) % 900).ToString(CultureInfo.InvariantCulture),
-                "Producer" or "Owner" => new[] { "Avery Stone", "Maya Collins", "Noah Ramirez", "Sophia Lee" }[index % 4],
-                "Book" => FormatUsd(125000 + index * 18450),
-                "Retention" or "Conversion" or "Variance" => $"{72 + index % 21}%",
-                "AgingBucket" => new[] { "Current", "1-30", "31-60", "61-90", "90+" }[index % 5],
-                "Campaign" => new[] { "Spring Renewal Outreach", "Commercial Lines Cross-sell", "Referral Thank You", "Win-back Campaign" }[index % 4],
-                "Channel" => new[] { "Email", "SMS", "Landing Page", "Producer" }[index % 4],
-                "Metric" => $"{report.ModuleCode} KPI {index}",
-                "Category" => report.ReportTypeCode,
-                "Current" => (100 + index * 13).ToString(CultureInfo.InvariantCulture),
-                "Prior" => (90 + index * 11).ToString(CultureInfo.InvariantCulture),
-                _ => $"{column.Header} {index}"
-            };
-        }
-        return row;
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     private static string InferDataType(string field)
         => field.Contains("Date", StringComparison.OrdinalIgnoreCase) || field is "Effective" or "RenewalDate" or "DueDate" ? "Date" :
-           field.Contains("Premium", StringComparison.OrdinalIgnoreCase) || field is "Balance" or "Incurred" or "Commission" or "Book" ? "Currency" :
-           field is "Leads" or "Opportunities" or "Won" or "Sent" or "Opened" or "Current" or "Prior" ? "Number" : "Text";
-
-    private static string FormatUsd(decimal amount) => $"${amount.ToString("N0", CultureInfo.InvariantCulture)}";
+           field.Contains("Premium", StringComparison.OrdinalIgnoreCase) || field is "Balance" or "Incurred" or "Commission" or "Book" or "CommissionAmount" or "ChargebackAmount" or "NetReceivedAmount" ? "Currency" :
+           field.EndsWith("Count", StringComparison.Ordinal) || field is "TermNumber" or "DaysPastDue" or "Leads" or "Opportunities" or "Won" or "Sent" or "Opened" or "Current" or "Prior" ? "Number" : "Text";
 
     private static byte[] BuildExcelHtmlWorkbook(string title, IReadOnlyList<ReportPreviewDto> reports)
     {

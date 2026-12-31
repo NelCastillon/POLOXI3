@@ -63,14 +63,14 @@ WITH RankedSteps AS
 (
     SELECT WorkflowGuideStepId, WorkflowCode, StepCode, SequenceNumber, ModuleCode, ModuleSequenceNumber, ModuleDisplayName, StageName, StepTitle, StepDescription,
            PageName, PageRoute, NavigationRoute, ActionLabel, ActionTypeCode, FromStatusCode, ToStatusCode, ExpectedResult, NextUserMove,
-           ValidationRequirements, AlternatePath, SearchKeywords, IsOptional, TenantId,
+           ValidationRequirements, AlternatePath, SearchKeywords, IsOptional, TenantId, EntityNames,
            ROW_NUMBER() OVER (PARTITION BY WorkflowCode, StepCode ORDER BY CASE WHEN TenantId = @TenantId THEN 0 ELSE 1 END) AS ScopeRank
     FROM knowledge.WorkflowGuideStep
     WHERE IsDeleted = 0 AND IsActive = 1 AND (TenantId IS NULL OR TenantId = @TenantId)
 )
     SELECT WorkflowGuideStepId, WorkflowCode, StepCode, SequenceNumber, ModuleCode, ModuleSequenceNumber, ModuleDisplayName, StageName, StepTitle, StepDescription,
            PageName, PageRoute, NavigationRoute, ActionLabel, ActionTypeCode, FromStatusCode, ToStatusCode, ExpectedResult, NextUserMove,
-           ValidationRequirements, AlternatePath, SearchKeywords, IsOptional, TenantId
+           ValidationRequirements, AlternatePath, SearchKeywords, IsOptional, TenantId, EntityNames
     INTO #Filtered
     FROM RankedSteps
     WHERE ScopeRank = 1
@@ -84,9 +84,11 @@ WITH RankedSteps AS
            OR FromStatusCode LIKE '%' + @SearchTerm + '%' OR ToStatusCode LIKE '%' + @SearchTerm + '%'
            OR ExpectedResult LIKE '%' + @SearchTerm + '%' OR NextUserMove LIKE '%' + @SearchTerm + '%'
            OR ValidationRequirements LIKE '%' + @SearchTerm + '%' OR AlternatePath LIKE '%' + @SearchTerm + '%'
+           OR ModuleDisplayName LIKE '%' + @SearchTerm + '%' OR ModuleCode LIKE '%' + @SearchTerm + '%'
+           OR StepCode LIKE '%' + @SearchTerm + '%' OR EntityNames LIKE '%' + @SearchTerm + '%'
            OR SearchKeywords LIKE '%' + @SearchTerm + '%');
 SELECT COUNT(*) FROM #Filtered;
-SELECT * FROM #Filtered ORDER BY ModuleSequenceNumber, SequenceNumber, StepTitle OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
+SELECT * FROM #Filtered ORDER BY ModuleSequenceNumber, SequenceNumber, StepTitle, WorkflowGuideStepId OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 """;
         return await QueryPagedAsync<WorkflowGuideStepDto>(sql, new { query.TenantId, query.SearchTerm, query.ModuleCode, query.StageName, query.IncludeOptional, Offset = Offset(query.PageNumber, query.PageSize), PageSize = PageSize(query.PageSize) }, query.PageNumber, query.PageSize, cancellationToken);
     }

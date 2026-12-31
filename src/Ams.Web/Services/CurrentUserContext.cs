@@ -78,6 +78,9 @@ public sealed record CurrentUserContextModel(Guid TenantId, Guid UserId, string?
 
     public Guid? UserScopeId => IsTenantAdministrator ? null : UserId;
 
+    public bool CanManageTasks => TenantId != Guid.Empty && UserId != Guid.Empty
+        && (IsTenantAdministrator || PermissionCodes.Contains("TASK_MANAGE", StringComparer.OrdinalIgnoreCase));
+
     public bool HasPermission(string permission) => IsTenantAdministrator
         || PermissionCodes.Any(code => string.Equals(code, permission, StringComparison.OrdinalIgnoreCase) || string.Equals(code, "NAV_ALL", StringComparison.OrdinalIgnoreCase));
 }

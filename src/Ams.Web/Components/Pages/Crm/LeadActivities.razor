@@ -48,7 +48,8 @@
                     <div class="la-form-grid">
                         <div class="la-field">
                             <label for="activityType">Activity type <span>*</span></label>
-                            <InputSelect id="activityType" class="la-input" @bind-Value="_form.ActivityTypeCode">
+                            <InputSelect id="activityType" class="la-input" @bind-Value="_form.ActivityTypeCode" @bind-Value:after="() => _form.OutcomeCode = null">
+                                <option value="">Select activity type</option>
                                 @foreach (var option in _activityTypeOptions)
                                 {
                                     <option value="@option">@option</option>
@@ -81,9 +82,9 @@
                             <label for="outcome">Outcome</label>
                             <InputSelect id="outcome" class="la-input" @bind-Value="_form.OutcomeCode">
                                 <option value="">Select outcome...</option>
-                                @foreach (var option in _outcomeOptions)
+                                @foreach (var option in _outcomes.Where(x => x.ActivityTypeCode.Equals(_form.ActivityTypeCode, StringComparison.OrdinalIgnoreCase)))
                                 {
-                                    <option value="@option">@option</option>
+                                    <option value="@option.OutcomeCode">@option.OutcomeName</option>
                                 }
                             </InputSelect>
                         </div>
@@ -291,8 +292,9 @@
     private List<LeadOption> _leadOptions = [];
 
     private static readonly ViewDef[] _views = [new("table", "Table", "bi-table"), new("timeline", "Timeline", "bi-clock-history"), new("analytics", "Analytics", "bi-graph-up")];
-    private static readonly string[] _activityTypeOptions = ["Call", "Email", "Meeting", "Task", "Note"];
-    private static readonly string[] _outcomeOptions = ["Positive", "Neutral", "Negative", "No Answer", "Follow-up Scheduled"];
+    private string[] _activityTypeOptions = [];
+    private List<LeadActivityOutcomeDto> _outcomes = [];
+    private IEnumerable<string> _outcomeOptions => _outcomes.Select(x => x.OutcomeCode).Concat(_items.Select(x => x.OutcomeCode).OfType<string>()).Distinct(StringComparer.OrdinalIgnoreCase);
 
     private string Search { get => _search; set { _search = value ?? string.Empty; ApplyFilters(); } }
     private string TypeFilter { get => _filterType; set { _filterType = value ?? string.Empty; ApplyFilters(); } }
@@ -329,14 +331,12 @@
         try
         {
             if (_tenantId == Guid.Empty) await ResolveCurrentUserContextAsync();
-            var leadsResult = await Api.SearchLeadsAsync(_tenantId);
-            var leads = leadsResult?.Items?.ToList() ?? [];
-            await EnsureSeedDataAsync(leads);
-            leadsResult = await Api.SearchLeadsAsync(_tenantId);
-            leads = leadsResult?.Items?.ToList() ?? [];
+            var leads = (await Api.LoadLeadRegisterAsync(_tenantId)).Items;
+            _activityTypeOptions = (await Api.SearchLeadActivityTypesAsync(_tenantId, pageSize: 1000))?.Items.Where(t => t.IsActive).OrderBy(t => t.SortOrder).Select(t => t.ActivityTypeCode).ToArray() ?? [];
+            _outcomes = (await Api.GetLeadActivityOutcomesAsync(_tenantId))?.Where(o => o.IsActive).OrderBy(o => o.SortOrder).ToList() ?? [];
             _leadOptions = leads.Select(l => new LeadOption(l.LeadId, $"{l.FirstName} {l.LastName}".Trim(), l.AccountName ?? "-")).Where(x => !string.IsNullOrWhiteSpace(x.Name)).OrderBy(x => x.Display).ToList();
-            var result = await Api.SearchLeadActivitiesAsync(_tenantId);
-            _items = result?.Items?.OrderByDescending(x => x.ActivityDate).ToList() ?? [];
+            var result = await Api.LoadLeadActivityRegisterAsync(_tenantId);
+            _items = result.Items.Where(x => x.LeadId.HasValue).OrderByDescending(x => x.ActivityDate).ToList();
             ApplyFilters(false);
             _detail = _detail is null ? _filtered.FirstOrDefault() : _filtered.FirstOrDefault(x => x.ActivityId == _detail.ActivityId) ?? _filtered.FirstOrDefault();
         }
@@ -381,7 +381,7 @@
     private void OpenCreate()
     {
         _editingId = Guid.Empty;
-        _form = new ActivityForm { LeadId = _leadOptions.FirstOrDefault()?.Id ?? Guid.Empty, ActivityTypeCode = "Call", Subject = "Outbound lead activity", ActivityDate = DateTime.Today, DurationMinutes = 15, OutcomeCode = "Neutral" };
+        _form = new ActivityForm();
         _showForm = true;
     }
 
@@ -404,7 +404,7 @@
         {
             if (_editingId == Guid.Empty)
             {
-                await Api.CreateLeadActivityAsync(new CreateLeadActivityRequest { TenantId = _tenantId, LeadId = _form.LeadId, ActivityTypeCode = _form.ActivityTypeCode, Subject = _form.Subject, Notes = _form.Notes, ActivityDate = _form.ActivityDate, DurationMinutes = _form.DurationMinutes, OutcomeCode = _form.OutcomeCode, CreatedByUserId = _userId });
+                await Api.CreateLeadActivityAsync(new CreateLeadActivityRequest { TenantId = _tenantId, LeadId = _form.LeadId, ActivityTypeCode = _form.ActivityTypeCode, Subject = _form.Subject, Notes = _form.Notes, ActivityDate = _form.ActivityDate, DurationMinutes = _form.DurationMinutes, OutcomeCode = _form.OutcomeCode, IsCompleted = _form.IsCompleted, CreatedByUserId = _userId });
                 await ShowToastAsync("Activity logged.", "success");
             }
             else
@@ -463,47 +463,8 @@
         }
     }
 
-    private async Task EnsureSeedDataAsync(List<LeadDto> leads)
-    {
-        var seedLeads = leads.Where(l => l.LeadNumber.StartsWith("LACT-", StringComparison.OrdinalIgnoreCase)).ToList();
-        if (seedLeads.Count == 0)
-        {
-            var seeds = new[]
-            {
-                new LeadSeed("LACT-001", "Sophia", "Miller", "Evergreen Builders", "sophia.miller@evergreen.example", "(555) 420-1101", "General Liability"),
-                new LeadSeed("LACT-002", "Lucas", "Wright", "Metro Food Group", "lucas.wright@metrofood.example", "(555) 420-1102", "Workers Comp"),
-                new LeadSeed("LACT-003", "Ava", "Chen", "Harbor Health Network", "ava.chen@harborhealth.example", "(555) 420-1103", "Cyber Liability")
-            };
-            foreach (var seed in seeds)
-            {
-                await Api.CreateLeadAsync(new CreateLeadRequest { TenantId = _tenantId, LeadNumber = seed.LeadNumber, FirstName = seed.FirstName, LastName = seed.LastName, AccountName = seed.AccountName, Email = seed.Email, Phone = seed.Phone, InterestedService = seed.InterestedService, SourceCode = "Referral", NurturingStageCode = "Contacted", PriorityCode = "Warm", Score = 55, CreatedByUserId = _userId });
-            }
-            var refreshed = await Api.SearchLeadsAsync(_tenantId);
-            seedLeads = refreshed?.Items?.Where(l => l.LeadNumber.StartsWith("LACT-", StringComparison.OrdinalIgnoreCase)).ToList() ?? [];
-        }
 
-        var activities = await Api.SearchLeadActivitiesAsync(_tenantId);
-        if (activities?.Items?.Any(a => a.Subject.StartsWith("Activity:", StringComparison.OrdinalIgnoreCase)) == true) return;
-        var templates = new[]
-        {
-            new ActivitySeed("Call", "Activity: Discovery call", "Positive", "Confirmed renewal timing and current carrier concerns.", DateTime.Today.AddDays(-3), 30, true),
-            new ActivitySeed("Email", "Activity: Document checklist sent", "Follow-up Scheduled", "Sent exposure worksheet and requested loss runs.", DateTime.Today.AddDays(-1), 10, true),
-            new ActivitySeed("Meeting", "Activity: Coverage review", "Neutral", "Reviewed commercial package options with operations lead.", DateTime.Today, 45, false),
-            new ActivitySeed("Task", "Activity: Prepare proposal", "Neutral", "Prepare proposal comparison before next producer call.", DateTime.Today.AddDays(2), 20, false)
-        };
-        for (var i = 0; i < templates.Length && seedLeads.Count > 0; i++)
-        {
-            var lead = seedLeads[i % seedLeads.Count];
-            var item = templates[i];
-            var id = await Api.CreateLeadActivityAsync(new CreateLeadActivityRequest { TenantId = _tenantId, LeadId = lead.LeadId, ActivityTypeCode = item.Type, Subject = item.Subject, Notes = item.Notes, ActivityDate = item.Date, DurationMinutes = item.DurationMinutes, OutcomeCode = item.Outcome, CreatedByUserId = _userId });
-            if (item.Completed)
-            {
-                await Api.UpdateLeadActivityAsync(id, new UpdateLeadActivityRequest { ActivityId = id, LeadId = lead.LeadId, ActivityTypeCode = item.Type, Subject = item.Subject, Notes = item.Notes, ActivityDate = item.Date, DurationMinutes = item.DurationMinutes, OutcomeCode = item.Outcome, IsCompleted = true, ModifiedByUserId = _userId });
-            }
-        }
-    }
-
-    private UpdateLeadActivityRequest ToUpdateRequest(Guid id, ActivityForm form) => new() { ActivityId = id, LeadId = form.LeadId, ActivityTypeCode = form.ActivityTypeCode, Subject = form.Subject, Notes = form.Notes, ActivityDate = form.ActivityDate, DurationMinutes = form.DurationMinutes, OutcomeCode = form.OutcomeCode, IsCompleted = form.IsCompleted, ModifiedByUserId = _userId };
+    private UpdateLeadActivityRequest ToUpdateRequest(Guid id, ActivityForm form) => new() { ActivityId = id, LeadId = form.LeadId, OpportunityId = _items.Single(x => x.ActivityId == id).OpportunityId, ActivityTypeCode = form.ActivityTypeCode, Subject = form.Subject, Notes = form.Notes, ActivityDate = form.ActivityDate, DurationMinutes = form.DurationMinutes, OutcomeCode = form.OutcomeCode, IsCompleted = form.IsCompleted, ModifiedByUserId = _userId };
 
     private static IEnumerable<BreakdownRow> BuildBreakdown(IEnumerable<(string Label, int Count)> rows)
     {
@@ -541,8 +502,6 @@
     private sealed record ViewDef(string Id, string Label, string Icon);
     private sealed record MetricCard(string Label, string Value, string Caption, string Icon, string Tone, string Filter, string Tooltip);
     private sealed record LeadOption(Guid Id, string Name, string Company) { public string Display => string.IsNullOrWhiteSpace(Company) || Company == "-" ? Name : $"{Name} - {Company}"; }
-    private sealed record LeadSeed(string LeadNumber, string FirstName, string LastName, string AccountName, string Email, string Phone, string InterestedService);
-    private sealed record ActivitySeed(string Type, string Subject, string Outcome, string Notes, DateTime Date, int DurationMinutes, bool Completed);
     private sealed record BreakdownRow(string Label, int Count, double Width);
     private sealed record TrendPoint(string Label, int Count, double Height);
 
@@ -551,7 +510,7 @@
         [RequiredNonEmptyGuid]
         public Guid LeadId { get; set; }
         [Required, StringLength(50)]
-        public string ActivityTypeCode { get; set; } = "Call";
+        public string ActivityTypeCode { get; set; } = string.Empty;
         [Required, StringLength(200)]
         public string Subject { get; set; } = string.Empty;
         [Required]

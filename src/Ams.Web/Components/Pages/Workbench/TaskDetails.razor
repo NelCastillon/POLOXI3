@@ -22,7 +22,7 @@
 
 @if (_showEdit && _task is not null)
 {
-    <div class="td-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="taskEditTitle" @onclick="CloseEdit">
+    <div class="td-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="taskEditTitle">
         <div class="td-modal" @onclick:stopPropagation="true">
             <EditForm Model="_form" OnValidSubmit="SaveAsync" class="td-entry-form">
                 <DataAnnotationsValidator />
@@ -48,7 +48,7 @@
 
 @if (_showDelete && _task is not null)
 {
-    <div class="td-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="taskDeleteTitle" @onclick="CancelDelete">
+    <div class="td-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="taskDeleteTitle">
         <div class="um-confirm-dialog td-confirm" @onclick:stopPropagation="true">
             <div class="um-confirm-icon um-confirm-icon--danger"><i class="bi bi-trash" aria-hidden="true"></i></div>
             <div id="taskDeleteTitle" class="um-confirm-title">Delete task?</div>
@@ -81,10 +81,10 @@
         <div class="td-hero-actions">
             <button class="um-btn um-btn-ghost" @onclick='() => Nav.NavigateTo("/workbench/tasks")'><i class="bi bi-arrow-left" aria-hidden="true"></i> Back to Tasks</button>
             <button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading" title="Refresh task"><i class="bi @(_loading ? "bi-arrow-repeat td-spin" : "bi-arrow-clockwise")" aria-hidden="true"></i> Refresh</button>
-            @if (_task is not null)
+            @if (_task is not null && _canManageTasks)
             {
                 <button class="um-btn um-btn-ghost" @onclick="OpenEdit" disabled="@_saving"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button>
-                <button class="um-btn um-btn-primary" @onclick="ToggleCompleteAsync" disabled="@_saving"><i class="bi @(_task.StatusCode == "Completed" ? "bi-arrow-counterclockwise" : "bi-check2-circle")" aria-hidden="true"></i> @(_task.StatusCode == "Completed" ? "Reopen" : "Complete")</button>
+                <button class="um-btn um-btn-primary" @onclick="ToggleCompleteAsync" disabled="@_saving"><i class="bi @(IsCompleted ? "bi-arrow-counterclockwise" : "bi-check2-circle")" aria-hidden="true"></i> @(IsCompleted ? "Reopen" : "Complete")</button>
             }
         </div>
     </section>
@@ -108,10 +108,10 @@
         </section>
 
         <section class="td-workflow-strip" aria-label="Task workflow actions">
-            <button type="button" class="td-workflow-card" @onclick="ToggleCompleteAsync" disabled="@_saving"><i class="bi @(_task.StatusCode == "Completed" ? "bi-arrow-counterclockwise" : "bi-check2-all")" aria-hidden="true"></i><span><strong>@(_task.StatusCode == "Completed" ? "Reopen workflow" : "Complete task")</strong><span>@(_task.StatusCode == "Completed" ? "Return task to active work." : "Mark this task completed.")</span></span></button>
-            <button type="button" class="td-workflow-card" @onclick="OpenEdit" disabled="@_saving"><i class="bi bi-pencil-square" aria-hidden="true"></i><span><strong>Edit task</strong><span>Update status, due date, priority, and notes.</span></span></button>
+            <button type="button" class="td-workflow-card" @onclick="ToggleCompleteAsync" disabled="@(_saving || !_canManageTasks)"><i class="bi @(IsCompleted ? "bi-arrow-counterclockwise" : "bi-check2-all")" aria-hidden="true"></i><span><strong>@(IsCompleted ? "Reopen task" : "Complete task")</strong><span>@(IsCompleted ? "Return task to active work." : "Mark this task completed.")</span></span></button>
+            <button type="button" class="td-workflow-card" @onclick="OpenEdit" disabled="@(_saving || !_canManageTasks)"><i class="bi bi-pencil-square" aria-hidden="true"></i><span><strong>Edit task</strong><span>Update status, due date, priority, and notes.</span></span></button>
             <button type="button" class="td-workflow-card" @onclick="ShowTimeline"><i class="bi bi-clock-history" aria-hidden="true"></i><span><strong>Review activity</strong><span>Audit creation, modification, and completion.</span></span></button>
-            <button type="button" class="td-workflow-card td-workflow-danger" @onclick="ShowDelete" disabled="@_saving"><i class="bi bi-trash" aria-hidden="true"></i><span><strong>Delete task</strong><span>Confirm before removing this task.</span></span></button>
+            <button type="button" class="td-workflow-card td-workflow-danger" @onclick="ShowDelete" disabled="@(_saving || !_canManageTasks)"><i class="bi bi-trash" aria-hidden="true"></i><span><strong>Delete task</strong><span>Confirm before removing this task.</span></span></button>
         </section>
 
         <section class="td-view-tabs" aria-label="Task detail views">
@@ -166,6 +166,7 @@
     private string? _loadError;
     private bool _loading = true;
     private bool _saving;
+    private bool _canManageTasks;
     private bool _showDelete;
     private bool _showEdit;
     private bool _toastVisible;
@@ -174,15 +175,15 @@
     private string _activeView = "overview";
     private TaskEditFormModel _form = new();
 
-    private static readonly string[] Categories = ["Renewal", "Quote Follow-up", "Certificate", "Endorsement", "Call", "Document", "Admin", "Billing", "Claim", "Approval", "Task"];
-    private static readonly string[] Priorities = ["Low", "Medium", "High"];
-    private static readonly string[] Statuses = ["Open", "InProgress", "Blocked", "Completed", "Closed"];
-    private static readonly string[] Stages = ["Intake", "In Progress", "Review", "Approval", "Done"];
+    private string[] Categories = [];
+    private string[] Priorities = [];
+    private string[] Statuses = [];
+    private string[] Stages = [];
     private readonly ViewOption[] _views = [new("overview", "Overview", "bi-layout-text-window"), new("timeline", "Timeline", "bi-clock-history"), new("metadata", "Metadata", "bi-database-check")];
 
     private bool IsCompleted => _task?.StatusCode is "Completed" or "Closed";
-    private bool IsOverdue => !IsCompleted && _task?.DueDate is { } dueDate && dueDate < DateOnly.FromDateTime(DateTime.Today);
-    private bool IsDueToday => !IsCompleted && _task?.DueDate == DateOnly.FromDateTime(DateTime.Today);
+    private bool IsOverdue => !IsCompleted && _task?.StatusCode != "Cancelled" && _task?.DueDate is { } dueDate && dueDate < DateOnly.FromDateTime(DateTime.Today);
+    private bool IsDueToday => !IsCompleted && _task?.StatusCode != "Cancelled" && _task?.DueDate == DateOnly.FromDateTime(DateTime.Today);
     private string AssignedToName => _assignedTo is null ? (_task?.AssignedToUserId is null ? "Unassigned" : "Assigned user") : DisplayName(_assignedTo);
     private string ToastIconClass => _toastKind switch { "danger" => "bi-exclamation-triangle-fill", "warning" => "bi-exclamation-circle-fill", _ => "bi-check-circle-fill" };
     private string TaskIcon => IsCompleted ? "bi-check-circle-fill" : IsOverdue ? "bi-alarm-fill" : IsDueToday ? "bi-sun-fill" : "bi-check2-square";
@@ -194,9 +195,9 @@
 
     private IReadOnlyList<KpiMetric> Metrics =>
     [
-        new(DisplayCode(_task?.StatusCode ?? "Open"), "Status", "Current workflow status", "bi-circle-fill", StatusTone(_task?.StatusCode), "overview"),
-        new(DisplayCode(_task?.StageCode ?? "Intake"), "Stage", "Current processing stage", "bi-kanban", "td-tone-info", "overview"),
-        new(_task?.PriorityCode ?? "Medium", "Priority", "Task priority level", "bi-flag-fill", PriorityTone(_task?.PriorityCode), "overview"),
+        new(DisplayCode(_task?.StatusCode ?? "Unavailable"), "Status", "Current workflow status", "bi-circle-fill", StatusTone(_task?.StatusCode), "overview"),
+        new(DisplayCode(_task?.StageCode ?? "Unavailable"), "Stage", "Current processing stage", "bi-kanban", "td-tone-info", "overview"),
+        new(_task?.PriorityCode ?? "Unavailable", "Priority", "Task priority level", "bi-flag-fill", PriorityTone(_task?.PriorityCode), "overview"),
         new(DueLabel, "Due", "Due-date posture", DueIcon, DueTone.Replace("td-note", "td-tone"), "timeline")
     ];
 
@@ -230,6 +231,15 @@
         try
         {
             _task = await Api.GetTaskItemByIdAsync(TaskId);
+            if (_task is { } task)
+            {
+                var options = await Api.GetTaskOptionsAsync(_tenantId);
+                var types = await Api.SearchTaskTypesAsync(_tenantId);
+                Categories = IncludeCurrent((types?.Items ?? []).Where(x => x.IsActive).Select(x => x.TaskTypeCode), task.TaskTypeCode);
+                Priorities = IncludeCurrent(options.Priorities.Select(x => x.OptionCode), task.PriorityCode);
+                Statuses = IncludeCurrent(options.Statuses.Select(x => x.OptionCode), task.StatusCode);
+                Stages = IncludeCurrent(options.Stages.Select(x => x.OptionCode), task.StageCode);
+            }
             if (_task is null)
             {
                 _loadError = "Task not found.";
@@ -255,10 +265,13 @@
         }
     }
 
+    private static string[] IncludeCurrent(IEnumerable<string> options, string current)
+        => options.Append(current).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
     private async Task ToggleCompleteAsync()
     {
-        if (_task is null) return;
-        var completed = _task.StatusCode != "Completed";
+        if (!_canManageTasks || _saving || _task is null) return;
+        var completed = !IsCompleted;
         _saving = true;
         try
         {
@@ -291,6 +304,7 @@
 
     private void OpenEdit()
     {
+        if (!_canManageTasks) return;
         if (_task is null) return;
         _form = new TaskEditFormModel
         {
@@ -362,7 +376,7 @@
 
     private void SetView(string view) => _activeView = view;
     private void ShowTimeline() => _activeView = "timeline";
-    private void ShowDelete() => _showDelete = true;
+    private void ShowDelete() => _showDelete = _canManageTasks;
     private void CancelDelete() => _showDelete = false;
     private void CloseEdit() => _showEdit = false;
     private void HideToast() => _toastVisible = false;
@@ -371,6 +385,7 @@
     private async Task ResolveCurrentUserContextAsync()
     {
         var context = await CurrentUser.RequireAsync();
+        _canManageTasks = context.CanManageTasks;
         _tenantId = context.TenantId;
         _tenantAdminUserId = context.UserId;
     }

@@ -18,10 +18,12 @@ public sealed class AuthController : ControllerBase
     private readonly IAuthRepository _users;
     private readonly IRoleRepository _roles;
     private readonly ApiAccessTokenService _tokens;
-    public AuthController(IAuthService service, ITenantService tenants, IAuthRepository users, IRoleRepository roles, ApiAccessTokenService tokens)
+    private readonly IUserSessionRepository _sessions;
+    public AuthController(IAuthService service, ITenantService tenants, IAuthRepository users, IRoleRepository roles, ApiAccessTokenService tokens, IUserSessionRepository sessions)
     {
         _service = service;
         _tenants=tenants; _users=users; _roles=roles; _tokens=tokens;
+        _sessions = sessions;
     }
 
     [AllowAnonymous]
@@ -74,11 +76,9 @@ public sealed class AuthController : ControllerBase
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] RegisterLoginUserRequest request, CancellationToken cancellationToken)
     {
-        if(!AuthenticatedRequestContext.HasTenantAccess(User,request.TenantId) ||
-            !(User.IsInRole("SYSTEM_ADMIN") || User.IsInRole("TENANT_ADMIN") || User.HasClaim("permission","USER_MANAGE"))) return Forbid();
+        if(!AuthenticatedRequestContext.CanManageUsers(User,request.TenantId)) return Forbid();
         var role=await _roles.GetByIdAsync(request.RoleId,cancellationToken);
-        if(role is null || (role.TenantId!=Guid.Empty && role.TenantId!=request.TenantId) ||
-            (string.Equals(role.RoleCode,"SYSTEM_ADMIN",StringComparison.OrdinalIgnoreCase) && !User.IsInRole("SYSTEM_ADMIN"))) return Forbid();
+        if(role is null || !role.IsActive || (role.TenantId!=Guid.Empty && role.TenantId!=request.TenantId) || RolesController.IsReserved(role.RoleCode)) return Forbid();
         request.CreatedByUserId=AuthenticatedRequestContext.GetUserId(User);
         var id = await _service.RegisterLoginUserAsync(request, cancellationToken);
         return Created($"api/users/{id}", new { id });
@@ -93,7 +93,12 @@ public sealed class AuthController : ControllerBase
         user.TenantCode=tenant.TenantCode; user.TenantName=tenant.TenantName;
         user.RoleCodes=(current.AssignedRoleCodes??"").Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
         user.PermissionCodes=(current.EffectivePermissionCodes??"").Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
-        user.AccessToken=_tokens.Issue(user,out var expires); user.AccessTokenExpiresUtc=expires;
+        var sessionId = Guid.NewGuid();
+        var token = _tokens.Issue(user, sessionId, out var expires);
+        await _sessions.CreateApiSessionAsync(sessionId, user.TenantId, user.UserId, expires.UtcDateTime,
+            HttpContext.Connection.RemoteIpAddress?.ToString(), Request.Headers.UserAgent.ToString(), ct);
+        user.AccessToken = token;
+        user.AccessTokenExpiresUtc = expires;
     }
 }
 

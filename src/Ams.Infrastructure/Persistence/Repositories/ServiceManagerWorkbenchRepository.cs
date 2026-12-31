@@ -74,8 +74,8 @@ public sealed class ServiceManagerWorkbenchRepository : IServiceManagerWorkbench
         COALESCE(CASE WHEN ISJSON(sr.Description) = 1 THEN JSON_VALUE(sr.Description, '$.notes') END, sr.Description) AS Notes,
         CONCAT('/ops/service-requests?searchTerm=', sr.RequestNumber) AS DetailUrl
     FROM OPS.ServiceRequest sr
-    LEFT JOIN Client.Account a ON a.AccountId = sr.AccountId
-    LEFT JOIN IAM.[User] u ON u.UserId = sr.AssignedToUserId
+    LEFT JOIN Client.Account a ON a.AccountId = sr.AccountId AND a.TenantId = sr.TenantId AND a.IsDeleted = 0
+    LEFT JOIN IAM.[User] u ON u.UserId = sr.AssignedToUserId AND u.TenantId = sr.TenantId AND u.IsDeleted = 0
     WHERE sr.TenantId = @TenantId
       AND sr.IsDeleted = 0
       AND sr.StatusCode NOT IN ('Resolved', 'Closed')
@@ -83,7 +83,7 @@ public sealed class ServiceManagerWorkbenchRepository : IServiceManagerWorkbench
     SELECT *, CASE WHEN SlaStatus = 'Breached' THEN 'sla-breaches' ELSE QueueCode END AS ManagerQueueCode
     FROM BaseItems
 )
-SELECT TOP 300 *
+SELECT *
 FROM QueueItems
 ORDER BY
     CASE Priority WHEN 'Critical' THEN 0 WHEN 'Urgent' THEN 1 WHEN 'High' THEN 2 WHEN 'Normal' THEN 3 ELSE 4 END,

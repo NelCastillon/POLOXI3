@@ -83,11 +83,11 @@ VALUES (@Id, @TenantId, @TransactionId, @GLAccountId, @AccrualDate, @AccruedAmou
         await EnsureSchemaAndSeedAsync(request.TenantId, cancellationToken);
         var transactionId = await ResolveTransactionIdAsync(request.TenantId, request.TransactionId, cancellationToken);
         const string sql = @"
-IF @StatusCode=N'Posted' AND NOT EXISTS(SELECT 1 FROM Finance.JournalEntry j WHERE j.TenantId=@TenantId AND j.JournalEntryId=@JournalEntryId AND j.IsDeleted=0 AND j.StatusCode=N'Posted' AND j.TotalDebit=j.TotalCredit AND j.TotalDebit=@AccruedAmount AND (j.SourceEventId=@TransactionId OR j.SourceEventId=@Id))
+IF @StatusCode=N'Posted' AND NOT EXISTS(SELECT 1 FROM Finance.JournalControl j WHERE j.TenantId=@TenantId AND j.JournalEntryId=@JournalEntryId AND j.ControlStatus=N'GL verified' AND j.StatusCode=N'Posted' AND j.TotalDebit=j.TotalCredit AND j.TotalDebit=@AccruedAmount AND (j.SourceEventId=@TransactionId OR j.SourceEventId=@Id))
     THROW 51000,N'Posting requires a balanced posted journal linked to this accrual or commission transaction with the same amount.',1;
 IF @GLAccountId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Finance.GLAccount WHERE TenantId=@TenantId AND GLAccountId=@GLAccountId AND IsDeleted=0 AND IsActive=1)
     THROW 51000,N'Select an active GL account in this tenant.',1;
-IF @StatusCode=N'Reversed' AND (@ReversalDate IS NULL OR @ReversedAmount IS NULL OR @ReversedAmount<>@AccruedAmount OR NOT EXISTS(SELECT 1 FROM Finance.JournalEntry j WHERE j.TenantId=@TenantId AND j.SourceEventId=@Id AND j.EntryTypeCode=N'CommissionAccrualReversal' AND j.StatusCode=N'Posted' AND j.IsDeleted=0 AND j.TotalDebit=j.TotalCredit AND j.TotalDebit=@ReversedAmount))
+IF @StatusCode=N'Reversed' AND (@ReversalDate IS NULL OR @ReversedAmount IS NULL OR @ReversedAmount<>@AccruedAmount OR NOT EXISTS(SELECT 1 FROM Finance.JournalControl j WHERE j.TenantId=@TenantId AND j.SourceEventId=@Id AND j.EntryTypeCode=N'CommissionAccrualReversal' AND j.StatusCode=N'Posted' AND j.ControlStatus=N'GL verified' AND j.EntryDate=@ReversalDate AND j.TotalDebit=j.TotalCredit AND j.TotalDebit=@ReversedAmount))
     THROW 51000,N'Reversal requires an explicit date, the full accrued amount, and a posted reversal journal linked to this accrual.',1;
 UPDATE Commission.CommissionAccrualEntry
 SET TransactionId = @TransactionId,
@@ -101,7 +101,9 @@ SET TransactionId = @TransactionId,
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
 WHERE AccrualEntryId = @Id AND TenantId = @TenantId AND IsDeleted = 0
-  AND ((StatusCode=N'Pending' AND @StatusCode IN(N'Pending',N'Posted')) OR (StatusCode=N'Posted' AND @StatusCode=N'Reversed'));
+  AND ((StatusCode=N'Pending' AND @StatusCode IN(N'Pending',N'Posted')) OR (StatusCode=N'Posted' AND @StatusCode=N'Reversed'
+       AND TransactionId=@TransactionId AND JournalEntryId=@JournalEntryId AND AccruedAmount=@AccruedAmount AND AccrualDate=@AccrualDate
+       AND (GLAccountId=@GLAccountId OR (GLAccountId IS NULL AND @GLAccountId IS NULL))));
 IF @@ROWCOUNT<>1 THROW 51000,N'The accrual was not found or this state transition is not allowed.',1;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, TransactionId = transactionId, request.GLAccountId, request.AccrualDate, request.AccruedAmount, request.ReversalDate, request.ReversedAmount, request.JournalEntryId, request.StatusCode, request.ModifiedByUserId }, cancellationToken: cancellationToken));
@@ -153,24 +155,7 @@ BEGIN
     IF COL_LENGTH(N'Commission.CommissionAccrualEntry', N'IsDeleted') IS NULL ALTER TABLE Commission.CommissionAccrualEntry ADD IsDeleted BIT NOT NULL CONSTRAINT DF_CommissionAccrual_IsDeleted DEFAULT 0;
 END;
 
-IF @TenantId IS NOT NULL AND @TenantId <> '00000000-0000-0000-0000-000000000000'
-BEGIN
-    EXEC sp_executesql N'
-    IF NOT EXISTS (SELECT 1 FROM Commission.CommissionAccrualEntry WHERE TenantId = @SeedTenantId AND IsDeleted = 0)
-    BEGIN
-        DECLARE @SeedTx UNIQUEIDENTIFIER = (SELECT TOP 1 TransactionId FROM Commission.CommissionTransaction WHERE TenantId = @SeedTenantId AND IsDeleted = 0 ORDER BY CreatedDateUtc);
-        IF @SeedTx IS NOT NULL
-        BEGIN
-            INSERT INTO Commission.CommissionAccrualEntry (AccrualEntryId, TenantId, TransactionId, AccrualDate, AccruedAmount, ReversalDate, ReversedAmount, StatusCode, CreatedDateUtc, IsDeleted)
-            VALUES
-            (NEWID(), @SeedTenantId, @SeedTx, CONVERT(date, SYSUTCDATETIME()), 1200, DATEADD(month, 1, CONVERT(date, SYSUTCDATETIME())), 0, N''Posted'', SYSUTCDATETIME(), 0),
-            (NEWID(), @SeedTenantId, @SeedTx, DATEADD(month, -1, CONVERT(date, SYSUTCDATETIME())), 1850, CONVERT(date, SYSUTCDATETIME()), 1850, N''Reversed'', SYSUTCDATETIME(), 0),
-            (NEWID(), @SeedTenantId, @SeedTx, DATEADD(day, -7, CONVERT(date, SYSUTCDATETIME())), 2800, DATEADD(day, 21, CONVERT(date, SYSUTCDATETIME())), 0, N''Pending'', SYSUTCDATETIME(), 0),
-            (NEWID(), @SeedTenantId, @SeedTx, DATEADD(day, -36, CONVERT(date, SYSUTCDATETIME())), 950, DATEADD(day, -6, CONVERT(date, SYSUTCDATETIME())), 0, N''Pending'', SYSUTCDATETIME(), 0),
-            (NEWID(), @SeedTenantId, @SeedTx, DATEADD(day, -60, CONVERT(date, SYSUTCDATETIME())), 1625, DATEADD(day, -30, CONVERT(date, SYSUTCDATETIME())), 1625, N''Settled'', SYSUTCDATETIME(), 0);
-        END
-    END', N'@SeedTenantId UNIQUEIDENTIFIER', @SeedTenantId = @TenantId;
-END;";
+";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));

@@ -4,6 +4,23 @@ namespace Ams.Api.Security;
 
 public static class AuthenticatedRequestContext
 {
+    internal static bool CanManageUsers(ClaimsPrincipal user, Guid tenantId)
+        => CanManageIdentity(user, tenantId, "USER_MANAGE");
+
+    internal static bool CanManageRoles(ClaimsPrincipal user, Guid tenantId)
+        => CanManageIdentity(user, tenantId, "ROLE_MANAGE");
+
+    internal static bool CanManagePermissions(ClaimsPrincipal user, Guid tenantId)
+        => CanManageIdentity(user, tenantId, "PERMISSION_MANAGE");
+
+    internal static bool CanManageTasks(ClaimsPrincipal user, Guid tenantId)
+        => CanManageIdentity(user, tenantId, "TASK_MANAGE");
+
+    private static bool CanManageIdentity(ClaimsPrincipal user, Guid tenantId, string permission)
+        => user.Identity?.IsAuthenticated == true && GetUserId(user) is Guid actor && actor != Guid.Empty
+            && HasTenantAccess(user, tenantId)
+            && (HasIntelligenceAdministratorRole(user) || user.HasClaim("permission", permission));
+
     public static bool CanViewBilling(ClaimsPrincipal user, Guid tenantId)
         => HasTenantAccess(user, tenantId)
             && HasAnyPermission(user, "BILLING_VIEW", "BILLING_MANAGE");

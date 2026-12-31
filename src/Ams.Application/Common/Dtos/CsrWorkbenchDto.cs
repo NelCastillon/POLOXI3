@@ -3,6 +3,8 @@ namespace Ams.Application.Common.Dtos;
 public sealed class CsrWorkbenchDto
 {
     public CsrWorkbenchCountsDto Counts { get; set; } = new();
+    public List<CsrWorkbenchFilterOptionDto> Branches { get; set; } = [];
+    public List<CsrWorkbenchFilterOptionDto> Teams { get; set; } = [];
     public List<CsrWorkbenchItemDto> ServiceRequests { get; set; } = [];
     public List<CsrWorkbenchItemDto> Endorsements { get; set; } = [];
     public List<CsrWorkbenchItemDto> Certificates { get; set; } = [];
@@ -10,6 +12,8 @@ public sealed class CsrWorkbenchDto
     public List<CsrWorkbenchItemDto> Complaints { get; set; } = [];
     public List<CsrWorkbenchItemDto> FollowUps { get; set; } = [];
 }
+
+public sealed record CsrWorkbenchFilterOptionDto(Guid Id, string Name);
 
 public sealed class CsrWorkbenchCountsDto
 {

@@ -8,6 +8,28 @@ namespace Ams.Application.Tests;
 public sealed class LeadDetailTabRequestValidationTests
 {
     [Fact]
+    public void Activity_RequiresExplicitTypeOnCreateAndEdit()
+    {
+        Assert.Single(Validate(new CreateLeadActivityRequest { Subject = "Review" }));
+        Assert.Single(Validate(new UpdateLeadActivityRequest { Subject = "Review" }));
+    }
+
+    [Theory]
+    [InlineData(0, 2000, true)]
+    [InlineData(1440, 2000, true)]
+    [InlineData(-1, 1, false)]
+    [InlineData(1441, 1, false)]
+    [InlineData(30, 2001, false)]
+    public void Activity_CreateAndEditEnforceSameLimits(int minutes, int length, bool valid)
+    {
+        var notes = new string('x', length);
+        var create = new CreateLeadActivityRequest { ActivityTypeCode = "Call", Subject = "Review", DurationMinutes = minutes, Notes = notes, IsCompleted = true };
+        var edit = new UpdateLeadActivityRequest { ActivityTypeCode = create.ActivityTypeCode, Subject = create.Subject, DurationMinutes = minutes, Notes = notes, IsCompleted = true };
+        Assert.Equal(valid, Validate(create).Count == 0);
+        Assert.Equal(valid, Validate(edit).Count == 0);
+    }
+
+    [Fact]
     public void Contact_ValidatesOnlyContactFields()
     {
         var request = new CreateLeadContactRequest

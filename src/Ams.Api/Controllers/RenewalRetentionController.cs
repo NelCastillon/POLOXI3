@@ -17,7 +17,8 @@ public sealed class RenewalRetentionController : ControllerBase
 
     [HttpGet("center")]
     public async Task<IActionResult> GetCenter([FromQuery] Guid tenantId, CancellationToken cancellationToken)
-        => Ok(await _service.GetCenterAsync(tenantId, cancellationToken));
+        => tenantId != Guid.Empty && AuthenticatedRequestContext.GetTenantId(User) == tenantId
+            ? Ok(await _service.GetCenterAsync(tenantId, cancellationToken)) : Forbid();
 
     [HttpPost("initiate-eligible")]
     public async Task<IActionResult> InitiateEligible([FromBody] InitiateEligibleRenewalsRequest request, CancellationToken cancellationToken)
@@ -30,6 +31,7 @@ public sealed class RenewalRetentionController : ControllerBase
     [HttpPost("cases/{id:guid}/launch-placement")]
     public async Task<IActionResult> LaunchPlacement(Guid id, [FromBody] LaunchRenewalPlacementRequest request, CancellationToken cancellationToken)
     {
+        if (request.TenantId == Guid.Empty || AuthenticatedRequestContext.GetTenantId(User) != request.TenantId) return Forbid();
         await _service.LaunchPlacementAsync(id, request with { LaunchedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken);
         return NoContent();
     }
@@ -37,13 +39,15 @@ public sealed class RenewalRetentionController : ControllerBase
     [HttpGet("cases/{id:guid}")]
     public async Task<IActionResult> GetDetail(Guid id, CancellationToken cancellationToken)
     {
-        var item = await _service.GetDetailAsync(id, cancellationToken);
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty) return Forbid();
+        var item = await _service.GetDetailAsync(tenantId, id, cancellationToken);
         return item is null ? NotFound() : Ok(item);
     }
 
     [HttpPost("cases")]
     public async Task<IActionResult> CreateCase([FromBody] CreateRenewalRetentionCaseRequest request, CancellationToken cancellationToken)
     {
+        if (request.TenantId == Guid.Empty || AuthenticatedRequestContext.GetTenantId(User) != request.TenantId) return Forbid();
         request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         return Ok(new { Id = await _service.CreateCaseAsync(request, cancellationToken) });
     }
@@ -51,6 +55,8 @@ public sealed class RenewalRetentionController : ControllerBase
     [HttpPatch("cases/{id:guid}/stage")]
     public async Task<IActionResult> UpdateStage(Guid id, [FromBody] UpdateRenewalRetentionStageRequest request, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty) return Forbid();
+        request.TenantId = tenantId;
         request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateStageAsync(id, request, cancellationToken);
         return NoContent();
@@ -59,6 +65,9 @@ public sealed class RenewalRetentionController : ControllerBase
     [HttpPost("activities")]
     public async Task<IActionResult> AddActivity([FromBody] CreateRenewalRetentionActivityRequest request, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty) return Forbid();
+        request.TenantId = tenantId;
+        request.CreatedByName = User.Identity?.Name ?? AuthenticatedRequestContext.GetUserId(User)?.ToString() ?? string.Empty;
         request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         return Ok(new { Id = await _service.AddActivityAsync(request, cancellationToken) });
     }
@@ -66,6 +75,8 @@ public sealed class RenewalRetentionController : ControllerBase
     [HttpPost("offers")]
     public async Task<IActionResult> AddOffer([FromBody] CreateRenewalRetentionOfferRequest request, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty) return Forbid();
+        request.TenantId = tenantId;
         request.CreatedByUserId = AuthenticatedRequestContext.GetUserId(User);
         return Ok(new { Id = await _service.AddOfferAsync(request, cancellationToken) });
     }
@@ -73,6 +84,8 @@ public sealed class RenewalRetentionController : ControllerBase
     [HttpPatch("offers/{id:guid}/status")]
     public async Task<IActionResult> UpdateOfferStatus(Guid id, [FromBody] UpdateRenewalRetentionOfferStatusRequest request, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not Guid tenantId || tenantId == Guid.Empty) return Forbid();
+        request.TenantId = tenantId;
         request.ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User);
         await _service.UpdateOfferStatusAsync(id, request, cancellationToken);
         return NoContent();

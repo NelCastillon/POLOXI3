@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Security.Claims;
 using Ams.Api.Controllers;
 using Ams.Application.Abstractions.Services;
+using Ams.Application.Features.Commissions;
 using Ams.Application.Features.Finance;
 using Ams.Application.Features.Payments;
 using Microsoft.AspNetCore.Http;
@@ -12,6 +13,43 @@ namespace Ams.Api.Tests;
 
 public sealed class FinancialCompletionBoundaryTests
 {
+    [Fact]
+    public async Task Rollover_RejectsViewOnlyForeignTenantAndMissingActor()
+    {
+        var tenant = Guid.NewGuid();
+        var identity = new ClaimsIdentity([new Claim("tenant_id", tenant.ToString()), new Claim("permission", "FINANCE_VIEW")], "Test");
+        var controller = new FinanceController(DispatchProxy.Create<IFinanceService, RejectProxy>())
+        {
+            ControllerContext = new() { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) } }
+        };
+        var start = new DateOnly(2027, 1, 1);
+        identity.AddClaim(new Claim("permission", "FINANCE_MANAGE"));
+        Assert.IsType<ForbidResult>(await controller.OpenNextMonth(tenant, start, default));
+        identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()));
+        Assert.IsType<ForbidResult>(await controller.OpenNextMonth(Guid.NewGuid(), start, default));
+        Assert.IsType<BadRequestObjectResult>(await controller.OpenNextMonth(tenant, default, default));
+        identity.RemoveClaim(identity.FindFirst(c => c.Value == "FINANCE_MANAGE")!);
+        Assert.IsType<ForbidResult>(await controller.OpenNextMonth(tenant, start, default));
+    }
+
+    [Fact]
+    public async Task CommissionPayouts_RejectForeignTenantsViewOnlyAndDirectPaidWrites()
+    {
+        var tenantId = Guid.NewGuid();
+        var identity = new ClaimsIdentity([new Claim("tenant_id", tenantId.ToString()), new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()), new Claim("permission", "COMMISSION_VIEW")], "Test");
+        var controller = new CommissionsController(DispatchProxy.Create<ICommissionService, RejectProxy>())
+        {
+            ControllerContext = new() { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) } }
+        };
+        Assert.IsType<ForbidResult>(await controller.CreatePayout(new() { TenantId = tenantId }, CancellationToken.None));
+        identity.AddClaim(new Claim("permission", "COMMISSION_MANAGE"));
+        Assert.IsType<ForbidResult>(await controller.SearchPayouts(Guid.NewGuid(), null));
+        Assert.IsType<ForbidResult>(await controller.CreatePayout(new() { TenantId = Guid.NewGuid() }, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdatePayout(Guid.NewGuid(), new() { TenantId = tenantId, PayoutId = Guid.NewGuid() }, CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>(await controller.CreateTransaction(new() { TenantId = tenantId, StatusCode = "Paid" }, CancellationToken.None));
+        Assert.IsType<ConflictObjectResult>(await controller.CreateLedger(new() { TenantId = tenantId, PaidDate = new DateOnly(2026, 1, 1) }, CancellationToken.None));
+    }
+
     [Fact]
     public async Task InvoiceAndJournalForeignTenantActions_DoNotReachServices()
     {

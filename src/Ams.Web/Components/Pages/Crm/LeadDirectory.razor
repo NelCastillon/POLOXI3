@@ -22,26 +22,19 @@
 
 <!-- KPI strip -->
 <div class="ldir-kpi-strip">
-    <div class="ldir-kpi-card">
-        <div class="ldir-kpi-icon ldir-i1"><i class="bi bi-people-fill"></i></div>
-        <div><div class="ldir-kpi-val">@_rows.Count</div><div class="ldir-kpi-lbl">Total Leads</div></div>
-    </div>
-    <div class="ldir-kpi-card">
-        <div class="ldir-kpi-icon ldir-i2"><i class="bi bi-star-fill"></i></div>
-        <div><div class="ldir-kpi-val">@_rows.Count(r => r.Score >= 80)</div><div class="ldir-kpi-lbl">Hot Leads</div></div>
-    </div>
-    <div class="ldir-kpi-card">
-        <div class="ldir-kpi-icon ldir-i3"><i class="bi bi-check2-circle"></i></div>
-        <div><div class="ldir-kpi-val">@_rows.Count(r => r.Stage == "Qualified")</div><div class="ldir-kpi-lbl">Qualified</div></div>
-    </div>
-    <div class="ldir-kpi-card">
-        <div class="ldir-kpi-icon ldir-i4"><i class="bi bi-arrow-repeat"></i></div>
-        <div><div class="ldir-kpi-val">@_rows.Count(r => r.Stage == "Converted")</div><div class="ldir-kpi-lbl">Converted</div></div>
-    </div>
-    <div class="ldir-kpi-card">
-        <div class="ldir-kpi-icon ldir-i5"><i class="bi bi-person-x-fill"></i></div>
-        <div><div class="ldir-kpi-val">@_rows.Count(r => r.Stage == "Dead")</div><div class="ldir-kpi-lbl">Dead</div></div>
-    </div>
+    <button type="button" class="ldir-kpi-card" title="Show leads with Hot priority" aria-pressed="@(_hot.ToString().ToLowerInvariant())" @onclick="SelectHot">
+        <span class="ldir-kpi-icon ldir-i2"><i class="bi bi-star-fill"></i></span>
+        <span><span class="ldir-kpi-val">@_rows.Count(r => r.Hot)</span><span class="ldir-kpi-lbl">Hot Leads</span></span>
+    </button>
+    @foreach (var stage in _stages.Prepend(string.Empty))
+    {
+        var label = stage.Length == 0 ? "Total Leads" : stage;
+        var count = stage.Length == 0 ? _rows.Count : _rows.Count(r => r.Stage == stage);
+        <button type="button" class="ldir-kpi-card" title="Show @label" aria-pressed="@((!_hot && _filterStage == stage).ToString().ToLowerInvariant())" @onclick="() => SelectStage(stage)">
+            <span class="ldir-kpi-icon ldir-i1"><i class="bi bi-people-fill"></i></span>
+            <span><span class="ldir-kpi-val">@count</span><span class="ldir-kpi-lbl">@label</span></span>
+        </button>
+    }
 </div>
 
 <!-- Filter bar -->
@@ -50,7 +43,7 @@
         <i class="bi bi-search ldir-search-icon" aria-hidden="true"></i>
         <input class="ldir-search-input" placeholder="Search leads..." @bind="_search" @bind:event="oninput" />
     </div>
-    <select class="um-select" @bind="_filterStage">
+    <select class="um-select" @bind="_filterStage" @bind:after="() => _hot = false">
         <option value="">All Stages</option>
         @foreach (var s in _stages) { <option value="@s">@s</option> }
     </select>
@@ -152,7 +145,9 @@ else
 
     IEnumerable<string> _owners => _rows.Select(r => r.Owner).Where(o => !string.IsNullOrEmpty(o)).Distinct().Order();
 
+    bool _hot;
     IEnumerable<LeadRow> Filtered => _rows.Where(r =>
+        (!_hot || r.Hot) &&
         (string.IsNullOrEmpty(_search)      || r.FullName.Contains(_search, StringComparison.OrdinalIgnoreCase) || r.Company.Contains(_search, StringComparison.OrdinalIgnoreCase) || r.Email.Contains(_search, StringComparison.OrdinalIgnoreCase)) &&
         (string.IsNullOrEmpty(_filterStage)  || r.Stage == _filterStage) &&
         (string.IsNullOrEmpty(_filterSource) || r.Source == _filterSource) &&
@@ -171,7 +166,7 @@ else
         _loadError = null;
         try
         {
-            var leadsTask = Api.SearchLeadsAsync(_tenantId);
+            var leadsTask = Api.LoadLeadRegisterAsync(_tenantId);
             var usersTask = Api.SearchUsersAsync(_tenantId);
             await Task.WhenAll(leadsTask, usersTask);
 
@@ -204,23 +199,30 @@ else
             lead.LastName,
             lead.AccountName ?? string.Empty,
             lead.Email ?? string.Empty,
-            string.IsNullOrWhiteSpace(lead.SourceCode) ? "Direct" : lead.SourceCode,
-            NormalizeStage(lead.NurturingStageCode, lead.StatusCode),
+            lead.SourceCode ?? string.Empty,
+            (lead.HasConversion ? lead.WorkflowStatusCode : lead.NurturingStageCode)?.Trim() ?? lead.StatusName ?? lead.WorkflowStatusCode ?? string.Empty,
             Math.Clamp(lead.Score ?? 0, 0, 100),
             owner,
             lead.InterestedService ?? "-",
-            null);
+            lead.EstimatedPremium, string.Equals(lead.PriorityCode, "Hot", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string NormalizeStage(string? stage, int statusCode)
+    private void SelectHot()
     {
-        if (!string.IsNullOrWhiteSpace(stage)) return stage.Trim() == "Won" ? "Converted" : stage.Trim() == "Closed" ? "Lost" : stage.Trim();
-        return statusCode switch { 2 => "Contacted", 3 => "Qualified", 4 => "Converted", 5 => "Lost", _ => "New" };
+        _search = _filterSource = _filterOwner = _filterStage = string.Empty;
+        _hot = !_hot;
+    }
+
+    private void SelectStage(string stage)
+    {
+        _hot = false;
+        _search = _filterSource = _filterOwner = string.Empty;
+        _filterStage = _filterStage == stage ? string.Empty : stage;
     }
 
     private Guid _tenantId;
 
-    record LeadRow(Guid LeadId, string First, string Last, string Company, string Email, string Source, string Stage, int Score, string Owner, string Lob, decimal? EstPremium)
+    record LeadRow(Guid LeadId, string First, string Last, string Company, string Email, string Source, string Stage, int Score, string Owner, string Lob, decimal? EstPremium, bool Hot)
     {
         public string FullName => $"{First} {Last}";
     }

@@ -278,8 +278,8 @@
     private List<WorkloadRow> _workloads = [];
 
     private static readonly List<TabDef> _tabs = [new("queue", "Queue", "bi-list-stars"), new("workload", "Workload", "bi-speedometer2"), new("rules", "Rules", "bi-diagram-2"), new("history", "History", "bi-clock-history")];
-    private static readonly List<LabelValue> _stageOptions = [new("New", "New"), new("Contacted", "Contacted"), new("Qualified", "Qualified"), new("Proposal", "Proposal"), new("Negotiation", "Negotiation"), new("Converted", "Converted"), new("Lost", "Lost")];
-    private static readonly string[] _methodOptions = ["Round Robin", "Least Loaded", "Territory", "Source", "Producer", "Team", "Manual"];
+    private List<LabelValue> _stageOptions = [];
+    private string[] _methodOptions = [];
 
     private int TotalPages => Math.Max(1, (int)Math.Ceiling(_filtered.Count / (double)PageSize));
     private bool AllPageSelected => _paged.Count > 0 && _paged.All(IsSelected);
@@ -315,10 +315,14 @@
         _loadError = null;
         try
         {
-            var leadsTask = Api.SearchLeadsAsync(_tenantId);
+            var leadsTask = Api.LoadLeadRegisterAsync(_tenantId);
+            var stagesTask = Api.SearchLeadStatusesAsync(_tenantId, pageSize: 250);
             var usersTask = Api.SearchUsersAsync(_tenantId, pageSize: 250);
             var rulesTask = Api.SearchAssignmentRulesAsync(_tenantId, pageSize: 250);
-            await Task.WhenAll(leadsTask, usersTask, rulesTask);
+            var methodsTask = Api.GetLeadEngagementOptionsAsync(_tenantId, "AssignmentMethod");
+            await Task.WhenAll(leadsTask, usersTask, rulesTask, stagesTask, methodsTask);
+            _methodOptions = methodsTask.Result?.Select(x => x.Code).ToArray() ?? [];
+            _stageOptions = stagesTask.Result?.Items.Where(x => x.IsActive).OrderBy(x => x.SortOrder).Select(x => new LabelValue(x.StatusCode, x.StatusName)).ToList() ?? [];
 
             _users = usersTask.Result?.Items?.ToList() ?? [];
             _ownerOptions = _users.Where(u => string.Equals(u.StatusCode, "Active", StringComparison.OrdinalIgnoreCase)).Select(u => new OwnerOption(u.UserId, DisplayUser(u))).Where(o => !string.IsNullOrWhiteSpace(o.Label)).OrderBy(o => o.Label).ToList();
@@ -443,7 +447,7 @@
 
     private void OpenLeadAssign(LeadAssignmentRow lead) { _selectedLeads = [lead]; OpenAssign(); }
     private void CloseAssign() => _showAssign = false;
-    private void OpenCreateRule() { _ruleEditId = null; _ruleForm = new RuleFormModel { EntityType = "Lead", AssignmentMethod = "Least Loaded", Priority = 100, IsActive = true }; _showRuleForm = true; }
+    private void OpenCreateRule() { _ruleEditId = null; _ruleForm = new RuleFormModel { EntityType = "Lead", AssignmentMethod = _methodOptions.FirstOrDefault() ?? string.Empty, Priority = 100, IsActive = true }; _showRuleForm = true; }
     private void OpenEditRule(AssignmentRuleDto rule) { _ruleEditId = rule.AssignmentRuleId; _ruleForm = new RuleFormModel { RuleName = rule.RuleName, EntityType = rule.EntityType, AssignmentMethod = rule.AssignmentMethod ?? "Manual", Criteria = rule.Criteria ?? string.Empty, AssignToUserId = rule.AssignToUserId?.ToString() ?? string.Empty, AssignToTeam = rule.AssignToTeam ?? string.Empty, Priority = rule.Priority, Description = rule.Description ?? string.Empty, IsActive = rule.IsActive }; _showRuleForm = true; }
     private void CloseRuleForm() => _showRuleForm = false;
 
@@ -496,6 +500,7 @@
     {
         var current = await Api.GetLeadByIdAsync(lead.LeadId) ?? throw new InvalidOperationException("Lead was not found.");
         var request = LeadWorkflowUpdate.Create(current, ownerId, stage, _currentUserId);
+        request.AssignmentNotes = notes;
         if (string.Equals(stage, "Qualified", StringComparison.OrdinalIgnoreCase))
             request.QualifiedDate ??= DateTime.UtcNow;
         await Api.UpdateLeadAsync(lead.LeadId, request);
@@ -660,7 +665,7 @@
         public string EntityType { get; set; } = "Lead";
 
         [Required, StringLength(80)]
-        public string AssignmentMethod { get; set; } = "Least Loaded";
+        public string AssignmentMethod { get; set; } = string.Empty;
 
         [StringLength(1000)]
         public string? Criteria { get; set; }

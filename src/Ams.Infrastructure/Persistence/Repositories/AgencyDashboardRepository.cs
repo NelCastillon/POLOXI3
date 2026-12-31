@@ -8,6 +8,16 @@ namespace Ams.Infrastructure.Persistence.Repositories;
 
 public sealed class AgencyDashboardRepository : IAgencyDashboardRepository
 {
+    private const string ProducerRoles = @"
+SELECT DISTINCT u.TenantId, u.UserId, u.BranchId
+FROM IAM.[User] u
+JOIN IAM.UserRole ur ON ur.UserId = u.UserId AND ur.TenantId = u.TenantId
+JOIN IAM.Role r ON r.RoleId = ur.RoleId AND (r.TenantId = u.TenantId OR r.TenantId IS NULL)
+WHERE u.TenantId = @TenantId AND u.IsDeleted = 0 AND u.IsActive = 1
+  AND ur.IsDeleted = 0 AND ur.IsActive = 1
+  AND ur.EffectiveStartDateUtc <= SYSUTCDATETIME()
+  AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())
+  AND r.IsDeleted = 0 AND r.IsActive = 1 AND r.RoleCode = N'PRODUCER'";
     private readonly ISqlConnectionFactory _db;
     public AgencyDashboardRepository(ISqlConnectionFactory db) => _db = db;
 
@@ -15,10 +25,7 @@ public sealed class AgencyDashboardRepository : IAgencyDashboardRepository
     public async Task<AgencyExecutiveOverviewDto> GetExecutiveOverviewAsync(Guid tenantId, CancellationToken ct = default)
     {
         using var cn = await _db.CreateOpenConnectionAsync(ct);
-        var invoiceColumns = await GetApInvoiceAmountColumnsAsync(cn, ct);
-        var invoiceOutstanding = invoiceColumns.Outstanding("iv");
-
-        var sql = @$"
+        const string sql = @"
 DECLARE @Now  DATE = CAST(GETUTCDATE() AS DATE);
 DECLARE @Som  DATE = DATEFROMPARTS(YEAR(@Now), MONTH(@Now), 1);
 DECLARE @Soy  DATE = DATEFROMPARTS(YEAR(@Now), 1, 1);
@@ -66,7 +73,7 @@ SELECT
        AND ag.AgreementStatusCodeId = @ActiveAgreementStatusId)                     AS ActivePolicies,
 
     (SELECT COUNT(1) FROM Client.Account acc
-     WHERE acc.TenantId = @TenantId AND acc.IsDeleted = 0)                         AS ActiveAccounts,
+     WHERE acc.TenantId = @TenantId AND acc.IsDeleted = 0 AND acc.StatusCode = N'Active') AS ActiveAccounts,
 
     (SELECT COUNT(1) FROM CRM.Lead l
      WHERE l.TenantId = @TenantId AND l.IsDeleted = 0
@@ -82,12 +89,10 @@ SELECT
 
     (SELECT COUNT(1) FROM OPS.AgreementRenewal r WHERE r.TenantId=@TenantId AND r.IsDeleted=0 AND r.StatusCode NOT IN ('Renewed','Complete','Won','Lost','Cancelled')) AS PendingRenewals,
 
-    ISNULL((SELECT SUM({invoiceOutstanding})
-            FROM Finance.ApInvoice iv
-            WHERE iv.TenantId = @TenantId AND iv.IsDeleted = 0
-              AND iv.StatusCode NOT IN ('Paid','Void','Cancelled')), 0)             AS OutstandingAr,
+    ISNULL((SELECT SUM(iv.BalanceAmount) FROM Billing.Invoice iv
+            WHERE iv.TenantId = @TenantId AND iv.IsDeleted = 0 AND iv.BalanceAmount > 0), 0) AS OutstandingAr,
 
-    ISNULL((SELECT COUNT(1) FROM Core.Alert a WHERE a.TenantId=@TenantId AND a.IsDeleted=0 AND a.StatusCode='Open'), 0) AS OpenAlerts
+    ISNULL((SELECT COUNT(1) FROM Core.Alert a WHERE a.TenantId=@TenantId AND a.IsDeleted=0 AND a.StatusCode NOT IN ('Resolved','Closed') AND a.ResolvedDateUtc IS NULL), 0) AS OpenAlerts
 
 FROM Core.Tenant t
 WHERE t.TenantId = @TenantId;
@@ -116,31 +121,14 @@ ORDER BY [Year], [Month];";
     // ── Agency KPIs ──────────────────────────────────────────────────
     public async Task<AgencyKpiDto> GetKpisAsync(Guid tenantId, CancellationToken ct = default)
     {
-        const string sql = @"
+        var sql = @$"
 DECLARE @Now  DATE = CAST(GETUTCDATE() AS DATE);
 DECLARE @Som  DATE = DATEFROMPARTS(YEAR(@Now), MONTH(@Now), 1);
 DECLARE @Soy  DATE = DATEFROMPARTS(YEAR(@Now), 1, 1);
 DECLARE @SoyP DATE = DATEFROMPARTS(YEAR(@Now)-1, 1, 1);
 DECLARE @EoyP DATE = DATEFROMPARTS(YEAR(@Now)-1, 12, 31);
-DECLARE @RoleProducerCount INT = ISNULL((
-    SELECT COUNT(DISTINCT u.UserId)
-    FROM IAM.[User] u
-    INNER JOIN IAM.UserRole ur ON ur.UserId = u.UserId AND ur.IsDeleted = 0 AND ur.IsActive = 1
-    INNER JOIN IAM.Role r ON r.RoleId = ur.RoleId AND r.IsDeleted = 0 AND r.IsActive = 1
-    WHERE u.TenantId = @TenantId
-      AND u.IsDeleted = 0
-      AND u.IsActive = 1
-      AND (r.RoleCode LIKE '%PRODUCER%' OR r.RoleName LIKE '%Producer%')
-), 0);
-DECLARE @ActivityProducerCount INT = ISNULL((
-    SELECT COUNT(DISTINCT ProducerUserId)
-    FROM (
-        SELECT CreatedByUserId AS ProducerUserId FROM Sales.Agreement WHERE TenantId=@TenantId AND IsDeleted=0 AND CreatedByUserId IS NOT NULL
-        UNION SELECT AssignedToUserId FROM CRM.Lead WHERE TenantId=@TenantId AND IsDeleted=0 AND AssignedToUserId IS NOT NULL
-        UNION SELECT OwnerUserId FROM CRM.Opportunity WHERE TenantId=@TenantId AND IsDeleted=0 AND OwnerUserId IS NOT NULL
-        UNION SELECT CreatedByUserId FROM CRM.Quote WHERE TenantId=@TenantId AND IsDeleted=0 AND CreatedByUserId IS NOT NULL
-    ) p
-), 0);
+
+WITH ProducerUsers AS ({ProducerRoles})
 
 SELECT
     ISNULL((SELECT SUM(TotalContractValue) FROM Sales.Agreement
@@ -160,7 +148,7 @@ SELECT
     (SELECT COUNT(1) FROM Sales.Agreement WHERE TenantId=@TenantId AND IsDeleted=0 AND AgreementStatusCodeId<>@CancelledAgreementStatusId AND (EffectiveEndDate IS NULL OR EffectiveEndDate >= @Now))  AS TotalActivePolicies,
     (SELECT COUNT(1) FROM Sales.Agreement WHERE TenantId=@TenantId AND IsDeleted=0 AND CreatedDateUtc>=@Som) AS NewPoliciesMtd,
     (SELECT COUNT(1) FROM Sales.Agreement WHERE TenantId=@TenantId AND IsDeleted=0 AND AgreementStatusCodeId=@CancelledAgreementStatusId AND ModifiedDateUtc>=@Som) AS CancelledPoliciesMtd,
-    CASE WHEN @RoleProducerCount > 0 THEN @RoleProducerCount ELSE @ActivityProducerCount END AS ActiveProducers,
+    (SELECT COUNT(*) FROM ProducerUsers) AS ActiveProducers,
 
     ISNULL(CAST((SELECT SUM(TotalContractValue) FROM Sales.Agreement WHERE TenantId=@TenantId AND IsDeleted=0 AND AgreementStatusCodeId<>@CancelledAgreementStatusId AND (EffectiveEndDate IS NULL OR EffectiveEndDate >= @Now))/
         NULLIF((SELECT COUNT(1) FROM Sales.Agreement WHERE TenantId=@TenantId AND IsDeleted=0 AND AgreementStatusCodeId<>@CancelledAgreementStatusId AND (EffectiveEndDate IS NULL OR EffectiveEndDate >= @Now)),0) AS DECIMAL(18,2)),0) AS AvgPremiumPerPolicy,
@@ -183,8 +171,6 @@ SELECT
     public async Task<List<BranchPerformanceDto>> GetBranchPerformanceAsync(Guid tenantId, CancellationToken ct = default)
     {
         using var cn = await _db.CreateOpenConnectionAsync(ct);
-        var invoiceColumns = await GetApInvoiceAmountColumnsAsync(cn, ct);
-        var invoiceOutstanding = invoiceColumns.Outstanding("iv");
         var branchStateProvince = await GetBranchStateProvinceExpressionAsync(cn, ct);
         var agreementBranchId = await GetAgreementBranchIdExpressionAsync(cn, "ag", ct);
         var agreementBranchId2 = await GetAgreementBranchIdExpressionAsync(cn, "ag2", ct);
@@ -193,18 +179,7 @@ SELECT
 DECLARE @Som DATE = DATEFROMPARTS(YEAR(GETUTCDATE()), MONTH(GETUTCDATE()), 1);
 DECLARE @Soy DATE = DATEFROMPARTS(YEAR(GETUTCDATE()), 1, 1);
 DECLARE @Now DATE = CAST(GETUTCDATE() AS DATE);
-DECLARE @TenantWrittenPremiumYtd DECIMAL(18,2) = ISNULL((SELECT SUM(ag.TotalContractValue) FROM Sales.Agreement ag WHERE ag.TenantId=@TenantId AND ag.IsDeleted=0 AND ag.CreatedDateUtc>=@Soy), 0);
-DECLARE @TenantOutstandingAr DECIMAL(18,2) = ISNULL((SELECT SUM({invoiceOutstanding}) FROM Finance.ApInvoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND iv.StatusCode NOT IN ('Paid','Void','Cancelled')), 0);
-DECLARE @HasProducerRoles BIT = CASE WHEN EXISTS (
-    SELECT 1
-    FROM IAM.[User] u
-    INNER JOIN IAM.UserRole ur ON ur.UserId = u.UserId AND ur.IsDeleted = 0 AND ur.IsActive = 1
-    INNER JOIN IAM.Role r ON r.RoleId = ur.RoleId AND r.IsDeleted = 0 AND r.IsActive = 1
-    WHERE u.TenantId = @TenantId
-      AND u.IsDeleted = 0
-      AND u.IsActive = 1
-      AND (r.RoleCode LIKE '%PRODUCER%' OR r.RoleName LIKE '%Producer%')
-) THEN 1 ELSE 0 END;
+WITH ProducerUsers AS ({ProducerRoles})
 
 SELECT
     b.BranchId,
@@ -217,20 +192,12 @@ SELECT
     ISNULL((SELECT SUM(ag.TotalContractValue) FROM Sales.Agreement ag
             WHERE ag.TenantId=@TenantId AND ag.IsDeleted=0 AND {agreementBranchId}=b.BranchId AND ag.CreatedDateUtc>=@Soy),0) AS WrittenPremiumYtd,
     (SELECT COUNT(1) FROM Sales.Agreement ag WHERE ag.TenantId=@TenantId AND ag.IsDeleted=0 AND {agreementBranchId}=b.BranchId AND ag.AgreementStatusCodeId<>@CancelledAgreementStatusId AND (ag.EffectiveEndDate IS NULL OR ag.EffectiveEndDate >= @Now)) AS ActivePolicies,
-    CASE WHEN @HasProducerRoles = 1 THEN
-        (SELECT COUNT(DISTINCT u.UserId) FROM IAM.[User] u INNER JOIN IAM.UserRole ur ON ur.UserId=u.UserId AND ur.IsDeleted=0 AND ur.IsActive=1 INNER JOIN IAM.Role r ON r.RoleId=ur.RoleId AND r.IsDeleted=0 AND r.IsActive=1 WHERE u.TenantId=@TenantId AND u.IsDeleted=0 AND u.BranchId=b.BranchId AND u.IsActive=1 AND (r.RoleCode LIKE '%PRODUCER%' OR r.RoleName LIKE '%Producer%'))
-     ELSE
-        (SELECT COUNT(DISTINCT p.UserId) FROM (
-            SELECT ag.CreatedByUserId AS UserId FROM Sales.Agreement ag WHERE ag.TenantId=@TenantId AND ag.IsDeleted=0 AND {agreementBranchId}=b.BranchId AND ag.CreatedByUserId IS NOT NULL
-            UNION SELECT l.AssignedToUserId FROM CRM.Lead l INNER JOIN IAM.[User] lu ON lu.UserId=l.AssignedToUserId WHERE l.TenantId=@TenantId AND l.IsDeleted=0 AND lu.BranchId=b.BranchId AND l.AssignedToUserId IS NOT NULL
-            UNION SELECT o.OwnerUserId FROM CRM.Opportunity o INNER JOIN IAM.[User] ou ON ou.UserId=o.OwnerUserId WHERE o.TenantId=@TenantId AND o.IsDeleted=0 AND ou.BranchId=b.BranchId AND o.OwnerUserId IS NOT NULL
-        ) p)
-     END AS ActiveProducers,
+    (SELECT COUNT(*) FROM ProducerUsers p WHERE p.BranchId=b.BranchId) AS ActiveProducers,
     ISNULL(CAST((SELECT COUNT(1) FROM OPS.AgreementRenewal r INNER JOIN Sales.Agreement ag ON ag.AgreementId = r.AgreementId WHERE r.TenantId=@TenantId AND r.IsDeleted=0 AND {agreementBranchId}=b.BranchId AND r.StatusCode IN ('Renewed','Complete','Won')) * 100.0 /
         NULLIF((SELECT COUNT(1) FROM OPS.AgreementRenewal r2 INNER JOIN Sales.Agreement ag2 ON ag2.AgreementId = r2.AgreementId WHERE r2.TenantId=@TenantId AND r2.IsDeleted=0 AND {agreementBranchId2}=b.BranchId),0) AS DECIMAL(5,2)), 0) AS RetentionRate,
     (SELECT COUNT(1) FROM CRM.Lead l INNER JOIN IAM.[User] u ON u.UserId = l.AssignedToUserId WHERE l.TenantId=@TenantId AND l.IsDeleted=0 AND u.BranchId=b.BranchId AND l.StatusCodeId NOT IN (@ConvertedLeadStatusId,@DisqualifiedLeadStatusId)) AS OpenLeads,
     (SELECT COUNT(1) FROM Claims.Claim c INNER JOIN Sales.Agreement ag ON ag.TenantId=c.TenantId AND ag.AgreementNumber=c.PolicyNumber WHERE c.TenantId=@TenantId AND c.IsDeleted=0 AND c.Status NOT IN ('Closed','Denied') AND {agreementBranchId}=b.BranchId) AS OpenClaims,
-    ISNULL(@TenantOutstandingAr * (ISNULL((SELECT SUM(ag.TotalContractValue) FROM Sales.Agreement ag WHERE ag.TenantId=@TenantId AND ag.IsDeleted=0 AND {agreementBranchId}=b.BranchId AND ag.CreatedDateUtc>=@Soy),0) / NULLIF(@TenantWrittenPremiumYtd,0)),0) AS OutstandingAr
+    CAST(NULL AS decimal(18,2)) AS OutstandingAr
 FROM Core.Branch b
 WHERE b.TenantId = @TenantId AND b.IsDeleted = 0
 ORDER BY WrittenPremiumYtd DESC;";
@@ -254,39 +221,7 @@ ORDER BY WrittenPremiumYtd DESC;";
         var sql = @$"
 DECLARE @Som DATE = DATEFROMPARTS(YEAR(GETUTCDATE()), MONTH(GETUTCDATE()), 1);
 DECLARE @Soy DATE = DATEFROMPARTS(YEAR(GETUTCDATE()), 1, 1);
-DECLARE @HasProducerRoles BIT = CASE WHEN EXISTS (
-    SELECT 1
-    FROM IAM.[User] u
-    INNER JOIN IAM.UserRole ur ON ur.UserId = u.UserId AND ur.IsDeleted = 0 AND ur.IsActive = 1
-    INNER JOIN IAM.Role r ON r.RoleId = ur.RoleId AND r.IsDeleted = 0 AND r.IsActive = 1
-    WHERE u.TenantId = @TenantId
-      AND u.IsDeleted = 0
-      AND {userActivePredicate}
-      AND (r.RoleCode LIKE '%PRODUCER%' OR r.RoleName LIKE '%Producer%')
-) THEN 1 ELSE 0 END;
-
-WITH ProducerUsers AS (
-    SELECT DISTINCT u.UserId
-    FROM IAM.[User] u
-    INNER JOIN IAM.UserRole ur ON ur.UserId = u.UserId AND ur.IsDeleted = 0 AND ur.IsActive = 1
-    INNER JOIN IAM.Role r ON r.RoleId = ur.RoleId AND r.IsDeleted = 0 AND r.IsActive = 1
-    WHERE @HasProducerRoles = 1
-      AND u.TenantId = @TenantId
-      AND u.IsDeleted = 0
-      AND {userActivePredicate}
-      AND (r.RoleCode LIKE '%PRODUCER%' OR r.RoleName LIKE '%Producer%')
-
-    UNION
-
-    SELECT DISTINCT ProducerUserId
-    FROM (
-        SELECT {agreementProducerUserId} AS ProducerUserId FROM Sales.Agreement ag WHERE ag.TenantId=@TenantId AND ag.IsDeleted=0 AND {agreementProducerUserId} IS NOT NULL
-        UNION SELECT {leadProducerUserId} FROM CRM.Lead l WHERE l.TenantId=@TenantId AND l.IsDeleted=0 AND {leadProducerUserId} IS NOT NULL
-        UNION SELECT {opportunityProducerUserId} FROM CRM.Opportunity o WHERE o.TenantId=@TenantId AND o.IsDeleted=0 AND {opportunityProducerUserId} IS NOT NULL
-        UNION SELECT {quoteProducerUserId} FROM CRM.Quote q WHERE q.TenantId=@TenantId AND q.IsDeleted=0 AND {quoteProducerUserId} IS NOT NULL
-    ) activity
-    WHERE @HasProducerRoles = 0
-)
+WITH ProducerUsers AS ({ProducerRoles})
 
 SELECT
     u.UserId,
@@ -336,8 +271,8 @@ SELECT
     r.StatusCode,
     DATEDIFF(day, @Now, {renewalDate}) AS DaysUntilRenewal
 FROM OPS.AgreementRenewal r
-INNER JOIN Sales.Agreement ag ON ag.AgreementId = r.AgreementId
-LEFT JOIN Client.Account a ON a.AccountId = ag.AccountId
+INNER JOIN Sales.Agreement ag ON ag.AgreementId = r.AgreementId AND ag.TenantId = r.TenantId AND ag.IsDeleted = 0
+LEFT JOIN Client.Account a ON a.AccountId = ag.AccountId AND a.TenantId = ag.TenantId AND a.IsDeleted = 0
 LEFT JOIN IAM.[User] u ON u.UserId = {agreementProducerUserId} AND u.TenantId = ag.TenantId AND u.IsDeleted = 0
 LEFT JOIN Core.Branch b ON b.BranchId = {agreementBranchId} AND b.TenantId = ag.TenantId AND b.IsDeleted = 0
 WHERE r.TenantId=@TenantId AND r.IsDeleted=0
@@ -405,11 +340,8 @@ GROUP BY CAST({lob} AS NVARCHAR(100));";
     public async Task<BillingSummaryDto> GetBillingSummaryAsync(Guid tenantId, CancellationToken ct = default)
     {
         using var cn = await _db.CreateOpenConnectionAsync(ct);
-        var invoiceColumns = await GetApInvoiceAmountColumnsAsync(cn, ct);
-        var invoiceOutstanding = invoiceColumns.Outstanding("iv");
-        var invoicePaid = invoiceColumns.Paid("iv");
-        var invoiceDueDate = await GetColumnExpressionAsync(cn, "Finance.ApInvoice", "iv", new[] { "DueDate", "InvoiceDate", "CreatedDateUtc" }, "iv.[CreatedDateUtc]", ct);
-        var invoiceStatus = await GetColumnExpressionAsync(cn, "Finance.ApInvoice", "iv", new[] { "StatusCode", "Status" }, "N'Open'", ct);
+        const string invoiceOutstanding = "iv.BalanceAmount";
+        const string invoiceDueDate = "iv.DueDate";
         var commissionAmount = await GetDecimalColumnExpressionAsync(cn, "Commission.CommissionTransaction", "ct", new[] { "CommissionAmount", "Amount", "NetAmount", "GrossAmount" }, ct);
         var commissionStatus = await GetColumnExpressionAsync(cn, "Commission.CommissionTransaction", "ct", new[] { "StatusCode", "Status" }, "N'Pending'", ct);
         var commissionDate = await GetColumnExpressionAsync(cn, "Commission.CommissionTransaction", "ct", new[] { "TransactionDate", "PayoutDate", "CreatedDateUtc" }, "ct.[CreatedDateUtc]", ct);
@@ -419,18 +351,18 @@ DECLARE @Now DATE = CAST(GETUTCDATE() AS DATE);
 DECLARE @Som DATE = DATEFROMPARTS(YEAR(@Now), MONTH(@Now), 1);
 
 SELECT
-    ISNULL((SELECT SUM({invoiceOutstanding}) FROM Finance.ApInvoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND {invoiceStatus} NOT IN ('Paid','Void','Cancelled')),0) AS OutstandingArTotal,
-    ISNULL((SELECT SUM({invoicePaid}) FROM Finance.ApInvoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND ({invoiceStatus}='Paid' OR {invoicePaid} > 0) AND CAST({invoiceDueDate} AS DATE)>=@Som),0) AS CollectedMtd,
-    ISNULL((SELECT SUM({invoiceOutstanding}) FROM Finance.ApInvoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND CAST({invoiceDueDate} AS DATE)<@Now AND {invoiceStatus} NOT IN ('Paid','Void','Cancelled')),0) AS OverdueBalance,
-    (SELECT COUNT(1) FROM Finance.ApInvoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND CAST({invoiceDueDate} AS DATE)<@Now AND {invoiceStatus} NOT IN ('Paid','Void','Cancelled')) AS OverdueInvoiceCount,
-    (SELECT COUNT(1) FROM Finance.ApInvoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND {invoiceStatus} NOT IN ('Paid','Void','Cancelled')) AS TotalOpenInvoices,
+    ISNULL((SELECT SUM(iv.BalanceAmount) FROM Billing.Invoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND iv.BalanceAmount>0),0) AS OutstandingArTotal,
+    ISNULL((SELECT SUM(p.Amount) FROM Billing.Payment p WHERE p.TenantId=@TenantId AND p.IsDeleted=0 AND p.StatusCode IN (N'Applied', N'Cleared', N'Paid') AND p.PaymentDate>=@Som AND p.PaymentDate<=@Now),0) AS CollectedMtd,
+    ISNULL((SELECT SUM(iv.BalanceAmount) FROM Billing.Invoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND iv.DueDate<@Now AND iv.BalanceAmount>0),0) AS OverdueBalance,
+    (SELECT COUNT(1) FROM Billing.Invoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND iv.DueDate<@Now AND iv.BalanceAmount>0) AS OverdueInvoiceCount,
+    (SELECT COUNT(1) FROM Billing.Invoice iv WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND iv.BalanceAmount>0) AS TotalOpenInvoices,
     ISNULL((SELECT SUM({commissionAmount}) FROM Commission.CommissionTransaction ct WHERE ct.TenantId=@TenantId AND ct.IsDeleted=0 AND {commissionStatus} IN ('Pending','Draft','Accrued')),0) AS PendingCommissions,
     ISNULL((SELECT SUM({commissionAmount}) FROM Commission.CommissionTransaction ct WHERE ct.TenantId=@TenantId AND ct.IsDeleted=0 AND {commissionStatus}='Paid' AND CAST({commissionDate} AS DATE)>=@Som),0) AS PaidCommissionsMtd
 FROM (VALUES(1)) AS _x(n);
 
 SELECT
     CASE
-        WHEN CAST({invoiceDueDate} AS DATE) >= @Now THEN 'Current'
+        WHEN {invoiceDueDate} IS NULL OR CAST({invoiceDueDate} AS DATE) >= @Now THEN 'Current'
         WHEN DATEDIFF(DAY,CAST({invoiceDueDate} AS DATE),@Now) BETWEEN 1  AND 30 THEN '1-30 Days'
         WHEN DATEDIFF(DAY,CAST({invoiceDueDate} AS DATE),@Now) BETWEEN 31 AND 60 THEN '31-60 Days'
         WHEN DATEDIFF(DAY,CAST({invoiceDueDate} AS DATE),@Now) BETWEEN 61 AND 90 THEN '61-90 Days'
@@ -438,11 +370,11 @@ SELECT
     END AS BucketLabel,
     SUM({invoiceOutstanding}) AS Amount,
     COUNT(1) AS InvoiceCount
-FROM Finance.ApInvoice iv
-WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND {invoiceStatus} NOT IN ('Paid','Void','Cancelled')
+FROM Billing.Invoice iv
+WHERE iv.TenantId=@TenantId AND iv.IsDeleted=0 AND iv.BalanceAmount>0
 GROUP BY
     CASE
-        WHEN CAST({invoiceDueDate} AS DATE) >= @Now THEN 'Current'
+        WHEN {invoiceDueDate} IS NULL OR CAST({invoiceDueDate} AS DATE) >= @Now THEN 'Current'
         WHEN DATEDIFF(DAY,CAST({invoiceDueDate} AS DATE),@Now) BETWEEN 1  AND 30 THEN '1-30 Days'
         WHEN DATEDIFF(DAY,CAST({invoiceDueDate} AS DATE),@Now) BETWEEN 31 AND 60 THEN '31-60 Days'
         WHEN DATEDIFF(DAY,CAST({invoiceDueDate} AS DATE),@Now) BETWEEN 61 AND 90 THEN '61-90 Days'

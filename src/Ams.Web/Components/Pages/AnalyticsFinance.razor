@@ -14,8 +14,7 @@
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
         <button class="um-btn um-btn-ghost" type="button" @onclick="SyncArAgingAsync" disabled="@_busy"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Sync AR Aging</button>
         <button class="um-btn um-btn-ghost" type="button" @onclick="CreateCloseJournalAsync" disabled="@(_selectedItem is null || _busy)"><i class="bi bi-journal-plus" aria-hidden="true"></i> Create Close Journal</button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="OpenScheduleForSelected" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule Report</button>
-        <button class="um-btn um-btn-primary" type="button" @onclick="ExportFinancePackAsync" disabled="@(!_financeReports.Any() || _busy)"><i class="bi bi-download" aria-hidden="true"></i> Export Finance Pack</button>
+        <a class="um-btn um-btn-primary" href="/analytics/reports"><i class="bi bi-collection" aria-hidden="true"></i> Reports Library</a>
     </Actions>
 </AppPageHeader>
 
@@ -32,7 +31,7 @@
     <section class="af-hero">
         <div class="af-hero-main">
             <div class="af-eyebrow"><i class="bi bi-activity" aria-hidden="true"></i> Finance control cockpit</div>
-            <h2>@FormatCurrency(TotalCashFocus) in managed finance exposure with @FinanceReadinessScore% readiness</h2>
+            <h2>Finance operations</h2>
             <p>Rank cash acceleration, AR aging, collections, revenue recognition, AP payment timing, GL controls, bank reconciliation, and close activities by financial impact and operational urgency.</p>
             <div class="af-hero-meta">
                 <span><i class="bi bi-cash-coin"></i> @FormatCurrency(ArOutstanding) AR outstanding</span>
@@ -42,12 +41,6 @@
             </div>
         </div>
         <div class="af-hero-panel">
-            <div class="af-score-card">
-                <span>Finance readiness score</span>
-                <strong>@FinanceReadinessScore%</strong>
-                <div class="af-score-track"><div style="width:@FinanceReadinessScore%"></div></div>
-                <small>@FinanceReadinessSummary</small>
-            </div>
             <div class="af-priority-list">
                 @foreach (var item in PriorityItems)
                 {
@@ -99,7 +92,6 @@
             <option value="Normal">Normal</option>
         </select>
         <button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters"><i class="bi bi-x-lg" aria-hidden="true"></i> Clear</button>
-        <button type="button" class="um-btn um-btn-ghost" @onclick="RunFinanceReportsAsync" disabled="@(!_financeReports.Any() || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run Finance Reports</button>
     </section>
 
     <div class="af-tabs" role="tablist" aria-label="Finance analytics views">
@@ -173,8 +165,7 @@
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="CreateCloseJournalAsync" disabled="@_busy"><i class="bi bi-journal-plus" aria-hidden="true"></i> Create Journal</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="CreateCollectionNoteAsync" disabled="@(_selectedAging is null || _busy)"><i class="bi bi-telephone-outbound" aria-hidden="true"></i> Log Collection</button>
                                 <button type="button" class="um-btn um-btn-ghost" @onclick="FocusFinanceReport" disabled="@(_selectedReport is null)"><i class="bi bi-file-earmark-bar-graph" aria-hidden="true"></i> Focus Report</button>
-                                <button type="button" class="um-btn um-btn-ghost" @onclick="OpenSelectedReportPreviewAsync" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-eye" aria-hidden="true"></i> View Report</button>
-                                <button type="button" class="um-btn um-btn-primary" @onclick="RunSelectedReportAsync" disabled="@(_selectedReport is null || _busy)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
+                                <button type="button" class="um-btn um-btn-ghost" @onclick="OpenSelectedReportPreviewAsync" disabled="@(_selectedReport?.CanPreview != true || _busy)"><i class="bi bi-eye" aria-hidden="true"></i> View Report</button>
                             </div>
                         </div>
                     </article>
@@ -239,14 +230,12 @@
                 <div class="af-report-list">
                     @foreach (var report in FinanceReportsByImportance.Take(6))
                     {
-                        <div class="af-report-row @(_selectedReport?.ReportDefinitionId == report.ReportDefinitionId ? "af-report-row--active" : null)" role="button" tabindex="0" title="Open report preview" @onclick="() => OpenPreviewAsync(report)">
+                        <div class="af-report-row @(_selectedReport?.ReportDefinitionId == report.ReportDefinitionId ? "af-report-row--active" : null)" title="Select report" @onclick="() => SelectReport(report)">
                             <div><strong>@report.ReportName</strong><span>@report.ReportTypeCode ?? @report.OutputFormats ?? @LastRunLabel(report.ReportDefinitionId)</span></div>
                             <div class="af-report-actions">
                                 <span>@ReportScore(report)</span>
-                                <button type="button" class="um-btn um-btn-ghost um-btn-sm" title="View report" @onclick="() => OpenPreviewAsync(report)" @onclick:stopPropagation="true" disabled="@_busy"><i class="bi bi-eye" aria-hidden="true"></i></button>
-                                <button type="button" class="um-btn um-btn-ghost um-btn-sm" title="Run report" @onclick="() => RunReportAsync(report)" @onclick:stopPropagation="true" disabled="@_busy"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
-                                <button type="button" class="um-btn um-btn-ghost um-btn-sm" title="Export report" @onclick="() => ExportReportAsync(report)" @onclick:stopPropagation="true" disabled="@_busy"><i class="bi bi-download" aria-hidden="true"></i></button>
-                                <button type="button" class="um-btn um-btn-ghost um-btn-sm" title="Schedule report" @onclick="() => OpenSchedule(report)" @onclick:stopPropagation="true" disabled="@_busy"><i class="bi bi-calendar-plus" aria-hidden="true"></i></button>
+                                <button type="button" class="um-btn um-btn-ghost um-btn-sm" title="View report" @onclick="() => OpenPreviewAsync(report)" @onclick:stopPropagation="true" disabled="@(_busy || !report.CanPreview)"><i class="bi bi-eye" aria-hidden="true"></i></button>
+                                <button type="button" class="um-btn um-btn-ghost um-btn-sm" title="Export report" @onclick="() => ExportReportAsync(report)" @onclick:stopPropagation="true" disabled="@(_busy || !report.CanExport)"><i class="bi bi-download" aria-hidden="true"></i></button>
                             </div>
                         </div>
                     }
@@ -373,9 +362,7 @@
                 <button type="button" class="um-btn um-btn-ghost" @onclick="ClosePreview">Close</button>
                 @if (_previewReport is not null)
                 {
-                    <button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenSchedule(_previewReport)"><i class="bi bi-calendar-plus" aria-hidden="true"></i> Schedule</button>
-                    <button type="button" class="um-btn um-btn-ghost" @onclick="() => RunReportAsync(_previewReport)"><i class="bi bi-play-fill" aria-hidden="true"></i> Run</button>
-                    <button type="button" class="um-btn um-btn-primary" @onclick="() => ExportReportAsync(_previewReport)"><i class="bi bi-download" aria-hidden="true"></i> Download Excel</button>
+                    <button type="button" class="um-btn um-btn-primary" @onclick="() => ExportReportAsync(_previewReport)" disabled="@(_busy || !_previewReport.CanExport)"><i class="bi bi-download" aria-hidden="true"></i> Download Excel</button>
                 }
             </div>
         </div>
@@ -450,8 +437,6 @@
     private decimal TotalCashFocus => AnalyticsExposure + ArOutstanding + ApExposure + DeferredRemaining + BankDiscrepancy;
     private int OpenCloseItems => _periods.Count(p => !p.StatusCode.Contains("Closed", StringComparison.OrdinalIgnoreCase)) + _journals.Count(j => !j.StatusCode.Contains("Posted", StringComparison.OrdinalIgnoreCase));
     private int ScheduledReportCount => _financeReports.Count(r => IsScheduled(r.ReportDefinitionId));
-    private int FinanceReadinessScore => Math.Clamp(58 + Math.Min(12, _financeItems.Count * 2) + Math.Min(10, _glAccounts.Count(g => g.IsActive)) + Math.Min(10, ScheduledReportCount * 4) + Math.Min(10, _bankReconciliations.Count(b => Math.Abs(b.Discrepancy) == 0)), 0, 100);
-    private string FinanceReadinessSummary => FinanceReadinessScore >= 90 ? "Finance workflow is executive ready" : FinanceReadinessScore >= 80 ? "Finance controls are healthy with focused cash and close actions" : "Sync AR aging, run reports, and clear close/control exceptions to improve readiness";
     private IEnumerable<string> Segments => _financeItems.Select(i => i.Segment).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct().OrderBy(s => s);
     private IEnumerable<FinanceAnalyticsRecord> PriorityItems => _financeItems.OrderByDescending(ItemScore).ThenBy(i => i.DueDateUtc).Take(4);
     private IEnumerable<ArAgingSnapshotDto> AgingByImportance => _arAging.OrderByDescending(AgingScore).ThenByDescending(a => a.TotalOutstanding);
@@ -627,6 +612,7 @@
 
     private async Task OpenPreviewAsync(ReportDefinitionDto report)
     {
+        if (_busy || !report.CanPreview) return;
         _selectedReport = report;
         _previewReport = report;
         _preview = null;

@@ -35,6 +35,7 @@ public sealed class DuplicateService : IDuplicateService
         var sources = await _repository.GetScanSourcesAsync(request.TenantId, cancellationToken);
         foreach (var source in sources)
         {
+            if (request.EntityType is not null && !string.Equals(request.EntityType, source.EntityTypeCode, StringComparison.OrdinalIgnoreCase)) continue;
             if (!profiles.TryGetValue(source.EntityTypeCode, out var profileCode)) continue;
             await _matchingService.FindMatchesAsync(new EntityMatchRequest
             {

@@ -2,6 +2,7 @@
 @namespace Ams.Web.Components.Pages.Crm
 @using System.Globalization
 @using Ams.Application.Common.Dtos
+@using Ams.Application.Features.Duplicates
 @using BlazorChangeEventArgs = Microsoft.AspNetCore.Components.ChangeEventArgs
 @inject ApiClient Api
 @inject CurrentUserContext CurrentUser
@@ -63,7 +64,7 @@
 
     @if (!string.IsNullOrWhiteSpace(_loadError))
     {
-        <div class="ldup-error-banner"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @_loadError</div>
+        <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> @_loadError</div>
     }
 
     <section class="ldup-kpi-strip" aria-label="Lead duplicate metrics">
@@ -178,7 +179,7 @@
             }
             else if (_view == "resolved")
             {
-                <div class="ldup-section-head"><div><h2>Resolved duplicate decisions</h2><p>Review duplicate groups merged or dismissed during this working session.</p></div><button class="um-btn um-btn-ghost um-btn-sm" @onclick="ShowGroups"><i class="bi bi-arrow-left" aria-hidden="true"></i> Open Groups</button></div>
+                <div class="ldup-section-head"><div><h2>Resolved duplicate decisions</h2><p>Review saved merge and dismissal decisions.</p></div><button class="um-btn um-btn-ghost um-btn-sm" @onclick="ShowGroups"><i class="bi bi-arrow-left" aria-hidden="true"></i> Open Groups</button></div>
                 @if (FilteredResolvedGroups.Count == 0)
                 {
                     <div class="ldup-empty-state"><i class="bi bi-journal-check" aria-hidden="true"></i><strong>No resolved duplicates match this view</strong><span>Merge or dismiss a group to see it here.</span><button class="um-btn um-btn-ghost" @onclick="ShowGroups">Review groups</button></div>
@@ -254,7 +255,6 @@
     private string _reasonFilter = string.Empty;
     private string _stageFilter = string.Empty;
     private string _view = "groups";
-    private int _resolved;
     private CancellationTokenSource? _toastCts;
     private ConfirmAction? _confirmAction;
     private DupGroup? _selectedGroup;
@@ -272,7 +272,7 @@
         new("Groups", _groups.Count.ToString(), "Open duplicates", "bi-intersect", "ldup-blue", ""),
         new("Multi-lead", MultiLeadGroups.Count.ToString(), "Larger clusters", "bi-people", "ldup-purple", "Multi"),
         new("High", _groups.Count(g => g.Confidence >= 90).ToString(), "Strong matches", "bi-lightning-charge", "ldup-red", "High"),
-        new("Resolved", _resolved.ToString(), "This session", "bi-check2-circle", "ldup-green", "Resolved"),
+        new("Resolved", _resolvedGroups.Count.ToString(), "Saved decisions", "bi-check2-circle", "ldup-green", "Resolved"),
         new("Leads", _groups.Sum(g => g.Leads.Count).ToString(), "Impacted records", "bi-person-lines-fill", "ldup-cyan", "")
     ];
 
@@ -321,24 +321,52 @@
         try
         {
             if (_tenantId == Guid.Empty) await ResolveCurrentUserContextAsync();
-            var result = await Api.SearchLeadsAsync(_tenantId, string.IsNullOrWhiteSpace(_searchTerm) ? null : _searchTerm);
-            var leads = result?.Items?.ToList() ?? [];
-            _groups = BuildDuplicateGroups(leads);
+            var result = await Api.LoadLeadDuplicateRegisterAsync(_tenantId);
+            var leads = (await Api.LoadLeadRegisterAsync(_tenantId)).Items.ToDictionary(x => x.LeadId);
+            _groups = [];
+            _resolvedGroups = [];
+            foreach (var row in result.Items)
+            {
+                if (row.TenantId != _tenantId || !string.Equals(row.EntityType, "Lead", StringComparison.OrdinalIgnoreCase) || row.Records.Count < 2)
+                    throw new InvalidOperationException("Duplicate group membership could not be verified.");
+                var members = row.Records.Select(r => new DupLead(leads.GetValueOrDefault(r.RecordId) ?? new LeadDto
+                {
+                    LeadId = r.RecordId, FirstName = r.RecordName, CreatedDateUtc = r.CreatedDateUtc ?? row.DetectedDateUtc
+                }, r.RecordId == row.PrimaryRecordId)).ToList();
+                var group = new DupGroup(row.GroupId, row.MatchReasons, row.ConfidenceScore, members);
+                if (row.ResolvedDateUtc.HasValue)
+                {
+                    group.Resolution = row.StatusCode;
+                    group.ResolvedAt = row.ResolvedDateUtc;
+                    _resolvedGroups.Add(group);
+                }
+                else _groups.Add(group);
+            }
             _selectedGroup = _selectedGroup is null ? _groups.FirstOrDefault() : _groups.FirstOrDefault(g => g.GroupKey == _selectedGroup.GroupKey) ?? _groups.FirstOrDefault();
         }
         catch (Exception ex)
         {
-            _loadError = $"Duplicate scan failed: {ex.Message}";
+            _loadError = $"Could not load duplicate decisions: {ex.Message}";
             _groups = [];
-            await ShowToastAsync("Duplicate scan failed.", "danger");
+            _resolvedGroups = [];
+            _selectedGroup = null;
+            await ShowToastAsync(_loadError, "danger");
         }
         finally { _loading = false; }
     }
 
     private async Task RunScanAsync()
     {
-        await LoadAsync();
-        await ShowToastAsync($"Duplicate scan completed: {_groups.Count} group(s) found.", _groups.Count == 0 ? "success" : "warning");
+        if (_busy || _loading) return;
+        _busy = true;
+        try
+        {
+            var count = await Api.ScanDuplicatesAsync(new DuplicateScanRequest { TenantId = _tenantId, EntityType = "Lead", ScannedByUserId = _tenantAdminUserId });
+            await LoadAsync();
+            if (string.IsNullOrEmpty(_loadError)) await ShowToastAsync($"Scan saved {count} new group(s).", "success");
+        }
+        catch (Exception ex) { await ShowToastAsync($"Scan failed: {ex.Message}", "danger"); }
+        finally { _busy = false; }
     }
 
     private IEnumerable<DupGroup> ApplyGroupFilters(IEnumerable<DupGroup> groups)
@@ -370,37 +398,34 @@
     private void ConfirmMerge(DupGroup group) => OpenConfirm(new("Merge duplicate leads", $"Merge {group.Leads.Count - 1} duplicate record(s) into {PrimaryLead(group).FullName}?", "Merge", "um-btn-primary", "bi-union", "warning", () => MergeAsync(group)));
     private void ConfirmDismiss(DupGroup group) => OpenConfirm(new("Dismiss duplicate group", $"Dismiss the {group.MatchReason} match for {PrimaryLead(group).FullName}?", "Dismiss", "um-btn-danger", "bi-x-circle", "danger", () => DismissAsync(group)));
 
-    private Task MergeAsync(DupGroup group)
+    private Task MergeAsync(DupGroup group) => ResolveAsync(group, true);
+    private Task DismissAsync(DupGroup group) => ResolveAsync(group, false);
+
+    private async Task ResolveAsync(DupGroup group, bool merge)
     {
-        ResolveGroup(group, "Merged");
-        return ShowToastAsync("Duplicate group merged for this session.", "success");
+        var request = new DuplicateResolveRequest { TenantId = _tenantId, ExpectedPrimaryRecordId = PrimaryLead(group).LeadId, ResolvedByUserId = _tenantAdminUserId };
+        if (merge) await Api.MergeDuplicateGroupAsync(group.GroupKey, request);
+        else await Api.DismissDuplicateGroupAsync(group.GroupKey, request);
+        await LoadAsync();
+        if (!string.IsNullOrEmpty(_loadError)) return;
+        ResetFilters();
+        SetQuickFilter("Resolved");
+        await ShowToastAsync(merge ? "Duplicate leads merged." : "Duplicate group dismissed.", "success");
     }
 
-    private Task DismissAsync(DupGroup group)
+    private async Task SetPrimary(DupGroup group, DupLead lead)
     {
-        ResolveGroup(group, "Dismissed");
-        return ShowToastAsync("Duplicate group dismissed.", "success");
-    }
-
-    private void ResolveGroup(DupGroup group, string resolution)
-    {
-        var existing = _groups.FirstOrDefault(g => g.GroupKey == group.GroupKey);
-        if (existing is not null) _groups.Remove(existing);
-        group.Resolution = resolution;
-        group.ResolvedAt = DateTime.UtcNow;
-        _resolvedGroups.RemoveAll(g => g.GroupKey == group.GroupKey);
-        _resolvedGroups.Insert(0, group);
-        _resolved++;
-        _selectedGroup = group;
-        _view = "resolved";
-    }
-
-    private void SetPrimary(DupGroup group, DupLead lead)
-    {
-        foreach (var item in group.Leads) item.IsPrimary = false;
-        lead.IsPrimary = true;
-        _selectedGroup = group;
-        _ = ShowToastAsync($"{lead.FullName} set as primary.", "success");
+        if (_busy || group.IsResolved) return;
+        _busy = true;
+        try
+        {
+            await Api.SetDuplicatePrimaryAsync(group.GroupKey, new DuplicateSetPrimaryRequest { TenantId = _tenantId, PrimaryRecordId = lead.LeadId, ModifiedByUserId = _tenantAdminUserId });
+            _selectedGroup = group;
+            await LoadAsync();
+            if (string.IsNullOrEmpty(_loadError)) await ShowToastAsync($"{lead.FullName} set as primary.", "success");
+        }
+        catch (Exception ex) { await ShowToastAsync($"Primary update failed: {ex.Message}", "danger"); }
+        finally { _busy = false; }
     }
 
     private void SetView(string view) => _view = view;
@@ -410,7 +435,14 @@
     private void ShowMultiLeadGroups() { _activeFilter = "Multi"; _view = "groups"; }
     private void SelectGroup(DupGroup group) => _selectedGroup = group;
     private void SelectReason(string reason) { _reasonFilter = _reasonFilter == reason ? string.Empty : reason; _view = "groups"; }
-    private void SetQuickFilter(string filter) { _activeFilter = _activeFilter == filter ? string.Empty : filter; if (filter == "Resolved") _view = "resolved"; else _view = "groups"; if (filter == "High") _confidenceFilter = _confidenceFilter == "High" ? string.Empty : "High"; }
+    private void SetQuickFilter(string filter)
+    {
+        var next = _activeFilter == filter ? string.Empty : filter;
+        ResetFilters();
+        _activeFilter = next;
+        _view = next == "Resolved" ? "resolved" : "groups";
+        if (next == "High") _confidenceFilter = "High";
+    }
     private void ResetFilters() { _activeFilter = string.Empty; _searchTerm = string.Empty; _confidenceFilter = string.Empty; _reasonFilter = string.Empty; _stageFilter = string.Empty; }
     private void OnSearchChanged(BlazorChangeEventArgs e) => _searchTerm = e.Value?.ToString() ?? string.Empty;
     private void OnConfidenceFilterChanged(BlazorChangeEventArgs e) { _confidenceFilter = e.Value?.ToString() ?? string.Empty; _activeFilter = string.Empty; }
@@ -461,40 +493,18 @@
         _tenantAdminUserId = context.UserId;
     }
 
-    private static List<DupGroup> BuildDuplicateGroups(IEnumerable<LeadDto> leads)
-    {
-        var groups = new List<DupGroup>();
-        groups.AddRange(BuildGroups(leads.Where(l => !string.IsNullOrWhiteSpace(l.Email)).GroupBy(l => l.Email!.Trim().ToLowerInvariant()), "Email address", 97));
-        groups.AddRange(BuildGroups(leads.Where(l => !string.IsNullOrWhiteSpace(l.Phone)).GroupBy(l => DigitsOnly(l.Phone!)), "Phone number", 90));
-        groups.AddRange(BuildGroups(leads.Where(l => !string.IsNullOrWhiteSpace(l.FirstName) && !string.IsNullOrWhiteSpace(l.LastName)).GroupBy(l => $"{l.FirstName.Trim().ToLowerInvariant()}|{l.LastName.Trim().ToLowerInvariant()}|{l.AccountName?.Trim().ToLowerInvariant()}"), "Name + company", 84));
-
-        return groups
-            .GroupBy(g => g.GroupKey)
-            .Select(g => g.OrderByDescending(x => x.Confidence).First())
-            .OrderByDescending(g => g.Confidence)
-            .ThenByDescending(g => g.Leads.Count)
-            .ToList();
-    }
-
-    private static IEnumerable<DupGroup> BuildGroups(IEnumerable<IGrouping<string, LeadDto>> source, string reason, int confidence) =>
-        source
-            .Where(g => !string.IsNullOrWhiteSpace(g.Key) && g.Count() > 1)
-            .Select(g => new DupGroup(reason, confidence, g.OrderBy(l => l.CreatedDateUtc).Select((l, i) => new DupLead(l, i == 0)).ToList()));
-
-    private static string DigitsOnly(string value) => new(value.Where(char.IsDigit).ToArray());
-
     private sealed record ViewDef(string Id, string Label, string Icon);
     private sealed record KpiModel(string Label, string Value, string Caption, string Icon, string Tone, string Filter);
     private sealed record ConfirmAction(string Title, string Message, string ButtonText, string ButtonClass, string Icon, string Kind, Func<Task> ExecuteAsync);
     private sealed record DistributionRow(string Label, int Count, double WidthPercent, string Tone) { public double Percent { get; init; } }
     private sealed record ReasonBreakdownRow(string Reason, int Count, double WidthPercent);
 
-    private sealed class DupGroup(string matchReason, int confidence, List<DupLead> leads)
+    private sealed class DupGroup(Guid groupId, string matchReason, int confidence, List<DupLead> leads)
     {
         public string MatchReason { get; } = matchReason;
         public int Confidence { get; } = confidence;
         public List<DupLead> Leads { get; } = leads;
-        public string GroupKey { get; } = string.Join('|', leads.Select(l => l.LeadId).OrderBy(id => id));
+        public Guid GroupKey { get; } = groupId;
         public bool IsResolved => !string.IsNullOrWhiteSpace(Resolution);
         public string Resolution { get; set; } = string.Empty;
         public DateTime? ResolvedAt { get; set; }

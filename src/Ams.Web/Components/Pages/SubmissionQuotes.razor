@@ -250,7 +250,7 @@
                                     </td>
                                     <td><strong>@row.Account</strong></td>
                                     <td><span class="qde-lob-pill">@Safe(row.Lob, "Unknown")</span></td>
-                                    <td>@Safe(row.Carrier, "Pending Market")</td>
+                                    <td>@row.CarrierLabel</td>
                                     <td>@StatusBadge(row.Status)</td>
                                     <td>@PremiumCell(row.QuotedPremium)</td>
                                     <td>@MoneyOrDash(row.Deductible)</td>
@@ -267,7 +267,7 @@
                                             <div class="qde-menu" role="menu" @onclick:stopPropagation="true">
                                                 <div class="qde-menu__summary">
                                                     <strong>@row.QuoteNo</strong>
-                                                    <span>@row.Carrier</span>
+                                                    <span>@row.CarrierLabel</span>
                                                 </div>
                                                 @foreach (var action in _actions)
                                                 {
@@ -305,7 +305,7 @@
                             <h3>@_selected.QuoteNo</h3>
                             @StatusBadge(_selected.Status)
                         </div>
-                        <p>@_selected.Account - @_selected.Carrier</p>
+                        <p>@_selected.Account - @_selected.CarrierLabel</p>
                         <div class="qde-score-card">
                             <span>Importance score</span>
                             <strong>@ImportanceScore(_selected)</strong>
@@ -372,7 +372,7 @@
 
 @if (_showActionDialog && _selected is not null)
 {
-    <div class="qde-modal-backdrop" role="presentation" @onclick="CloseActionDialog">
+    <div class="qde-modal-backdrop" role="presentation">
         <div class="qde-modal" role="dialog" aria-modal="true" aria-labelledby="qde-action-title" @onclick:stopPropagation="true">
             <div class="qde-modal__header">
                 <i class="bi @_actionIcon" aria-hidden="true"></i>
@@ -384,7 +384,7 @@
                 <div class="qde-modal__body">
                     <div class="qde-modal-intro">
                         <strong>@_actionHelpText</strong>
-                        <span>@_selected.QuoteNo - @_selected.Account - @_selected.Carrier</span>
+                        <span>@_selected.QuoteNo - @_selected.Account - @_selected.CarrierLabel</span>
                     </div>
                     <div class="qde-form-grid">
                         @if (_pendingAction is "Accept Quote" or "Request Revision" or "Bind" or "Download PDF")
@@ -427,7 +427,7 @@
 
 @if (_showConfirmDialog)
 {
-    <div class="qde-modal-backdrop" role="presentation" @onclick="CloseConfirmDialog">
+    <div class="qde-modal-backdrop" role="presentation">
         <div class="qde-confirm" role="dialog" aria-modal="true" aria-labelledby="qde-confirm-title" @onclick:stopPropagation="true">
             <div class="qde-modal__header">
                 <i class="bi @_confirmIcon" aria-hidden="true"></i>
@@ -459,7 +459,7 @@
 
 @if (_showCompareDialog && _selected is not null)
 {
-    <div class="qde-modal-backdrop" role="presentation" @onclick="CloseCompareDialog">
+    <div class="qde-modal-backdrop" role="presentation">
         <div class="qde-compare-modal" role="dialog" aria-modal="true" aria-labelledby="qde-compare-title" @onclick:stopPropagation="true">
             <div class="qde-modal__header">
                 <i class="bi bi-columns-gap" aria-hidden="true"></i>
@@ -478,7 +478,7 @@
                         {
                             <article class="@CompareCardClass(row)">
                                 <div class="qde-compare-card__head">
-                                    <strong>@row.Carrier</strong>
+                                    <strong>@row.CarrierLabel</strong>
                                     @StatusBadge(row.Status)
                                 </div>
                                 <div class="qde-compare-premium">@row.QuotedPremium.ToString("C0")</div>
@@ -583,7 +583,7 @@
     IEnumerable<QuoteRow> ExpiringRows => _rows.Where(r => DaysToExpire(r) is >= 0 and <= 7);
     decimal QuotedPremium => _rows.Where(r => r.QuotedPremium > 0).Sum(r => r.QuotedPremium);
     decimal AveragePremium => _rows.Any(r => r.QuotedPremium > 0) ? _rows.Where(r => r.QuotedPremium > 0).Average(r => r.QuotedPremium) : 0;
-    int CarrierCount => _rows.Select(r => Safe(r.Carrier, "Pending Market")).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+    int CarrierCount => _rows.Select(r => r.CarrierId).Distinct().Count();
     int TotalQuoteCount => _rows.Count;
     int PriorityQuoteCount => CriticalRows.Count();
     int PendingQuoteCount => _rows.Count(r => r.Status == "Pending");
@@ -612,7 +612,7 @@
     string ActionNotesLabel => _pendingAction == "Request Revision" ? "Revision Instructions" : "Notes";
 
     IEnumerable<string> StatusOptions => MergeOptions(_quoteStatusOptions.Select(o => o.Code), _rows.Select(r => r.Status));
-    IEnumerable<string> CarrierOptions => _rows.Select(r => Safe(r.Carrier, "Pending Market")).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
+    IEnumerable<string> CarrierOptions => _rows.Select(r => r.CarrierLabel).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
     IEnumerable<string> LobOptions => MergeOptions(_lobOptions.Select(o => o.Code), _rows.Select(r => Safe(r.Lob, "Unknown")));
 
     IEnumerable<QuoteRow> TabRows => _activeTab switch
@@ -634,8 +634,8 @@
     {
         get
         {
-            var groups = FilteredRows.GroupBy(r => Safe(r.Carrier, "Pending Market")).ToList();
-            var max = Math.Max(1, groups.Max(g => g.Count()));
+            var groups = FilteredRows.GroupBy(r => r.CarrierLabel, StringComparer.OrdinalIgnoreCase).ToList();
+            var max = groups.Select(g => g.Count()).DefaultIfEmpty(1).Max();
             return groups.Select(g => new GroupSummary(g.Key, g.Count(), g.Sum(x => x.QuotedPremium), g.Count(x => x.Status == "Accepted"), g.Count(x => DaysToExpire(x) is >= 0 and <= 7), Math.Max(8, (int)Math.Round(g.Count() * 100m / max))))
                 .OrderByDescending(g => g.Premium);
         }
@@ -646,7 +646,7 @@
         get
         {
             var groups = FilteredRows.GroupBy(r => Safe(r.Lob, "Unknown")).ToList();
-            var max = Math.Max(1, groups.Max(g => g.Count()));
+            var max = groups.Select(g => g.Count()).DefaultIfEmpty(1).Max();
             return groups.Select(g => new GroupSummary(g.Key, g.Count(), g.Sum(x => x.QuotedPremium), g.Count(x => x.Status == "Accepted"), g.Count(x => DaysToExpire(x) is >= 0 and <= 7), Math.Max(8, (int)Math.Round(g.Count() * 100m / max))))
                 .OrderByDescending(g => g.Premium);
         }
@@ -741,7 +741,7 @@
         if (!string.IsNullOrWhiteSpace(_statusFilter))
             rows = rows.Where(r => string.Equals(r.Status, _statusFilter, StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(_carrierFilter))
-            rows = rows.Where(r => string.Equals(Safe(r.Carrier, "Pending Market"), _carrierFilter, StringComparison.OrdinalIgnoreCase));
+            rows = rows.Where(r => string.Equals(r.CarrierLabel, _carrierFilter, StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(_lobFilter))
             rows = rows.Where(r => string.Equals(Safe(r.Lob, "Unknown"), _lobFilter, StringComparison.OrdinalIgnoreCase));
 
@@ -752,7 +752,7 @@
                 || Contains(r.SubmissionNo, term)
                 || Contains(r.Account, term)
                 || Contains(r.Lob, term)
-                || Contains(r.Carrier, term)
+                || Contains(r.CarrierLabel, term)
                 || Contains(r.Status, term)
                 || Contains(r.Producer, term)
                 || Contains(r.QuoteId.ToString(), term)
@@ -1180,6 +1180,7 @@
     {
         public Guid? SubmissionMarketId { get; set; }
         public Guid CarrierId { get; set; }
+        public string CarrierLabel => string.IsNullOrWhiteSpace(Carrier) ? $"Carrier unresolved ({CarrierId})" : Carrier;
         public decimal? Deductible { get; set; }
         public decimal? Limit { get; set; }
         public string? CoverageNotes { get; set; }

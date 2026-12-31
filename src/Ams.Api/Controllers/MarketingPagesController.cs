@@ -302,15 +302,26 @@ SELECT @NewId;";
     }
 
     [HttpPost("segments/{id:guid}/recalculate")]
-    public async Task<IActionResult> RecalculateSegment(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> RecalculateSegment(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
-        const string sql = @"
-UPDATE Marketing.Segment
-SET ContactCount = CASE WHEN ContactCount <= 0 THEN 250 ELSE ContactCount + ABS(CHECKSUM(NEWID())) % 37 END,
-    UpdatedDateUtc = SYSUTCDATETIME(), ModifiedDateUtc = SYSUTCDATETIME()
-WHERE SegmentId = @Id AND IsDeleted = 0;";
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, tenantId)) return Forbid();
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
+        using var tx = cn.BeginTransaction();
+        var segment = await cn.QuerySingleOrDefaultAsync<MarketingSegmentDto>(new CommandDefinition(
+            "SELECT IsDynamic,Rules FROM Marketing.Segment WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@tenantId AND SegmentId=@id AND IsDeleted=0;", new { tenantId, id }, tx, cancellationToken: cancellationToken));
+        if (segment is null) return NotFound();
+        if (!segment.IsDynamic) return Conflict("Recalculation requires a dynamic segment.");
+        (string predicate, DynamicParameters parameters) rules;
+        try { rules = CampaignSegmentRules.Compile(segment.Rules); }
+        catch (ArgumentException ex) { return BadRequest(ex.Message); }
+        rules.parameters.AddDynamicParams(new { tenantId, id });
+        await cn.ExecuteAsync(new CommandDefinition($"""
+UPDATE Marketing.Segment SET ContactCount=(SELECT COUNT(*) FROM Client.Account a JOIN Client.Contact c ON c.TenantId=a.TenantId AND c.AccountId=a.AccountId AND c.IsDeleted=0
+    WHERE a.TenantId=@tenantId AND a.IsDeleted=0 AND LEN(LTRIM(RTRIM(c.Email))) BETWEEN 1 AND 254 AND ({rules.predicate})),
+    UpdatedDateUtc=SYSUTCDATETIME(),ModifiedDateUtc=SYSUTCDATETIME()
+WHERE TenantId=@tenantId AND SegmentId=@id AND IsDeleted=0;
+""", rules.parameters, tx, cancellationToken: cancellationToken));
+        tx.Commit();
         return NoContent();
     }
 
@@ -326,6 +337,7 @@ WHERE SegmentId = @Id AND IsDeleted = 0;";
     [HttpGet("cross-sell")]
     public async Task<IActionResult> SearchCrossSell([FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, tenantId)) return Forbid();
         await EnsureMarketingPageDataAsync(tenantId, cancellationToken);
         const string sql = @"SELECT OpportunityId,TenantId,AccountName,AccountType,Producer,OpportunityType,Score,EstimatedPremium,COALESCE(TriggerSignal,'') AS TriggerSignal,LastContactDate,StatusCode FROM Marketing.CrossSellOpportunity WHERE TenantId=@TenantId AND IsDeleted=0 AND StatusCode <> N'Dismissed' ORDER BY Score DESC;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -334,111 +346,25 @@ WHERE SegmentId = @Id AND IsDeleted = 0;";
     }
 
     [HttpGet("cross-sell/{crossSellKey:guid}")]
-    public async Task<IActionResult> GetCrossSell(Guid crossSellKey, [FromQuery] Guid tenantId, [FromQuery] string? accountName, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetCrossSell(Guid crossSellKey, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
-        await EnsureMarketingPageDataAsync(tenantId, cancellationToken);
-
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, tenantId)) return Forbid();
         const string sql = @"
-SELECT TOP 1
+SELECT
     m.OpportunityId, m.TenantId, m.AccountName, m.AccountType, m.Producer, m.OpportunityType,
     m.Score, m.EstimatedPremium, COALESCE(m.TriggerSignal, N'') AS TriggerSignal, m.LastContactDate, m.StatusCode
 FROM Marketing.CrossSellOpportunity m
-LEFT JOIN Client.Account a
-    ON a.TenantId = m.TenantId
-   AND a.IsDeleted = 0
-   AND (
-        a.AccountName = m.AccountName
-        OR a.AccountName LIKE N'%' + m.AccountName + N'%'
-        OR m.AccountName LIKE N'%' + a.AccountName + N'%'
-   )
 WHERE m.TenantId = @TenantId
   AND m.IsDeleted = 0
   AND m.StatusCode <> N'Dismissed'
-  AND (
-       m.OpportunityId = @CrossSellKey
-       OR a.AccountId = @CrossSellKey
-       OR (@AccountName IS NOT NULL AND @AccountName <> N'' AND (m.AccountName = @AccountName OR m.AccountName LIKE N'%' + @AccountName + N'%' OR @AccountName LIKE N'%' + m.AccountName + N'%'))
-  )
-ORDER BY
-    CASE WHEN m.OpportunityId = @CrossSellKey THEN 0 WHEN a.AccountId = @CrossSellKey THEN 1 WHEN m.AccountName = @AccountName THEN 2 ELSE 3 END,
-    m.Score DESC,
-    m.EstimatedPremium DESC;";
+  AND m.OpportunityId = @CrossSellKey;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         var item = await cn.QuerySingleOrDefaultAsync<MarketingCrossSellOpportunityDto>(new CommandDefinition(sql, new
         {
             TenantId = tenantId,
-            CrossSellKey = crossSellKey,
-            AccountName = string.IsNullOrWhiteSpace(accountName) ? null : accountName.Trim()
+            CrossSellKey = crossSellKey
         }, cancellationToken: cancellationToken));
-
-        if (item is null)
-        {
-            const string syncSql = @"
-DECLARE @NewId UNIQUEIDENTIFIER = NEWID();
-
-;WITH SourceAccount AS
-(
-    SELECT TOP 1
-        a.TenantId,
-        a.AccountId,
-        a.AccountName,
-        COALESCE(NULLIF(a.AccountTypeCode, N''), N'Commercial') AS AccountType,
-        COALESCE(JSON_VALUE(pe.JsonData, '$.targetLob'), N'Umbrella') AS OpportunityType,
-        COALESCE(TRY_CONVERT(INT, JSON_VALUE(pe.JsonData, '$.score')), 72) AS Score,
-        COALESCE(TRY_CONVERT(DECIMAL(18,2), JSON_VALUE(pe.JsonData, '$.oppPremium')), 25000) AS EstimatedPremium,
-        COALESCE(NULLIF(JSON_VALUE(pe.JsonData, '$.reason'), N''), CONCAT(N'Producer workbench cross-sell signal for ', a.AccountName, N'.')) AS TriggerSignal,
-        COALESCE(TRY_CONVERT(DATETIME2, JSON_VALUE(pe.JsonData, '$.lastContact')), SYSUTCDATETIME()) AS LastContactDate
-    FROM Client.Account a
-    LEFT JOIN Portal.AdminRecord pe
-        ON pe.TenantId = a.TenantId
-       AND pe.Kind = N'ProducerCrossSell'
-       AND pe.Code = CONVERT(NVARCHAR(36), a.AccountId)
-       AND pe.IsDeleted = 0
-    WHERE a.TenantId = @TenantId
-      AND a.IsDeleted = 0
-      AND (
-           a.AccountId = @CrossSellKey
-           OR (@AccountName IS NOT NULL AND @AccountName <> N'' AND (a.AccountName = @AccountName OR a.AccountName LIKE N'%' + @AccountName + N'%' OR @AccountName LIKE N'%' + a.AccountName + N'%'))
-      )
-    ORDER BY CASE WHEN a.AccountId = @CrossSellKey THEN 0 WHEN a.AccountName = @AccountName THEN 1 ELSE 2 END, a.AccountName
-)
-INSERT INTO Marketing.CrossSellOpportunity
-(OpportunityId, TenantId, AccountName, AccountType, Producer, OpportunityType, Score, EstimatedPremium, TriggerSignal, LastContactDate, StatusCode, CreatedDateUtc, IsDeleted)
-SELECT @NewId, s.TenantId, s.AccountName, s.AccountType, N'Tenant Admin', s.OpportunityType, s.Score, s.EstimatedPremium, s.TriggerSignal, s.LastContactDate, N'Open', SYSUTCDATETIME(), 0
-FROM SourceAccount s
-WHERE NOT EXISTS
-(
-    SELECT 1
-    FROM Marketing.CrossSellOpportunity m
-    WHERE m.TenantId = s.TenantId
-      AND m.IsDeleted = 0
-      AND m.StatusCode <> N'Dismissed'
-      AND m.AccountName = s.AccountName
-      AND m.OpportunityType = s.OpportunityType
-);
-
-SELECT TOP 1
-    m.OpportunityId, m.TenantId, m.AccountName, m.AccountType, m.Producer, m.OpportunityType,
-    m.Score, m.EstimatedPremium, COALESCE(m.TriggerSignal, N'') AS TriggerSignal, m.LastContactDate, m.StatusCode
-FROM Marketing.CrossSellOpportunity m
-LEFT JOIN Client.Account a
-    ON a.TenantId = m.TenantId
-   AND a.IsDeleted = 0
-   AND (a.AccountName = m.AccountName OR a.AccountName LIKE N'%' + m.AccountName + N'%' OR m.AccountName LIKE N'%' + a.AccountName + N'%')
-WHERE m.TenantId = @TenantId
-  AND m.IsDeleted = 0
-  AND m.StatusCode <> N'Dismissed'
-  AND (m.OpportunityId = @NewId OR m.OpportunityId = @CrossSellKey OR a.AccountId = @CrossSellKey OR (@AccountName IS NOT NULL AND @AccountName <> N'' AND (m.AccountName = @AccountName OR m.AccountName LIKE N'%' + @AccountName + N'%' OR @AccountName LIKE N'%' + m.AccountName + N'%')))
-ORDER BY CASE WHEN m.OpportunityId = @NewId THEN 0 WHEN m.OpportunityId = @CrossSellKey THEN 1 WHEN a.AccountId = @CrossSellKey THEN 2 ELSE 3 END, m.Score DESC, m.EstimatedPremium DESC;";
-
-            item = await cn.QuerySingleOrDefaultAsync<MarketingCrossSellOpportunityDto>(new CommandDefinition(syncSql, new
-            {
-                TenantId = tenantId,
-                CrossSellKey = crossSellKey,
-                AccountName = string.IsNullOrWhiteSpace(accountName) ? null : accountName.Trim()
-            }, cancellationToken: cancellationToken));
-        }
 
         return item is null ? NotFound() : Ok(item);
     }
@@ -453,6 +379,7 @@ ORDER BY CASE WHEN m.OpportunityId = @NewId THEN 0 WHEN m.OpportunityId = @Cross
     [HttpPost("cross-sell")]
     public async Task<IActionResult> CreateCrossSell([FromBody] MarketingCrossSellOpportunityDto request, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, request.TenantId)) return Forbid();
         if (request.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(request.AccountName) || string.IsNullOrWhiteSpace(request.OpportunityType))
         {
             return BadRequest("Tenant, account name, and opportunity type are required.");
@@ -471,6 +398,7 @@ VALUES (@Id,@TenantId,@AccountName,@AccountType,@Producer,@OpportunityType,@Scor
     [HttpPut("cross-sell/{id:guid}")]
     public async Task<IActionResult> UpdateCrossSell(Guid id, [FromBody] MarketingCrossSellOpportunityDto request, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, request.TenantId)) return Forbid();
         if (request.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(request.AccountName) || string.IsNullOrWhiteSpace(request.OpportunityType))
         {
             return BadRequest("Tenant, account name, and opportunity type are required.");
@@ -484,55 +412,49 @@ SET AccountName=@AccountName, AccountType=@AccountType, Producer=@Producer, Oppo
     StatusCode=@StatusCode, ModifiedDateUtc=SYSUTCDATETIME()
 WHERE OpportunityId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.AccountName, AccountType = string.IsNullOrWhiteSpace(request.AccountType) ? "Commercial" : request.AccountType, Producer = string.IsNullOrWhiteSpace(request.Producer) ? "Unassigned" : request.Producer, request.OpportunityType, Score = Math.Clamp(request.Score, 0, 100), request.EstimatedPremium, request.TriggerSignal, LastContactDate = request.LastContactDate == default ? DateTime.UtcNow : request.LastContactDate, StatusCode = string.IsNullOrWhiteSpace(request.StatusCode) ? "Open" : request.StatusCode }, cancellationToken: cancellationToken));
-        return NoContent();
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.TenantId, request.AccountName, AccountType = string.IsNullOrWhiteSpace(request.AccountType) ? "Commercial" : request.AccountType, Producer = string.IsNullOrWhiteSpace(request.Producer) ? "Unassigned" : request.Producer, request.OpportunityType, Score = Math.Clamp(request.Score, 0, 100), request.EstimatedPremium, request.TriggerSignal, LastContactDate = request.LastContactDate == default ? DateTime.UtcNow : request.LastContactDate, StatusCode = string.IsNullOrWhiteSpace(request.StatusCode) ? "Open" : request.StatusCode }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("cross-sell/{id:guid}/duplicate")]
     public async Task<IActionResult> DuplicateCrossSell(Guid id, CancellationToken cancellationToken)
     {
+        if (AuthenticatedRequestContext.GetTenantId(User) is not { } tenantId || tenantId == Guid.Empty) return Forbid();
         const string sql = @"
 DECLARE @NewId UNIQUEIDENTIFIER = NEWID();
 INSERT INTO Marketing.CrossSellOpportunity (OpportunityId,TenantId,AccountName,AccountType,Producer,OpportunityType,Score,EstimatedPremium,TriggerSignal,LastContactDate,StatusCode,CreatedDateUtc,IsDeleted)
 SELECT @NewId,TenantId,CONCAT(AccountName, N' Copy'),AccountType,Producer,OpportunityType,Score,EstimatedPremium,TriggerSignal,LastContactDate,N'Open',SYSUTCDATETIME(),0
 FROM Marketing.CrossSellOpportunity
-WHERE OpportunityId=@Id AND IsDeleted=0;
-SELECT @NewId;";
+WHERE OpportunityId=@Id AND TenantId=@TenantId AND IsDeleted=0;
+IF @@ROWCOUNT > 0 SELECT @NewId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        var newId = await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return Ok(new { id = newId });
+        var newId = await cn.ExecuteScalarAsync<Guid?>(new CommandDefinition(sql, new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        return newId.HasValue ? Ok(new { id = newId.Value }) : NotFound();
     }
 
     [HttpPost("cross-sell/{id:guid}/rescore")]
-    public async Task<IActionResult> RescoreCrossSell(Guid id, CancellationToken cancellationToken)
-    {
-        const string sql = @"
-UPDATE Marketing.CrossSellOpportunity
-SET Score = CASE WHEN Score >= 96 THEN 100 ELSE Score + 1 + ABS(CHECKSUM(NEWID())) % 9 END,
-    EstimatedPremium = CASE WHEN EstimatedPremium <= 0 THEN 1500 ELSE EstimatedPremium + (ABS(CHECKSUM(NEWID())) % 900) END,
-    ModifiedDateUtc = SYSUTCDATETIME()
-WHERE OpportunityId=@Id AND IsDeleted=0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return NoContent();
-    }
+    public IActionResult RescoreCrossSell() => Problem(
+        title: "Cross-sell rescoring is unavailable without an authoritative scoring source.",
+        statusCode: StatusCodes.Status501NotImplemented);
 
     [HttpPost("cross-sell/{id:guid}/status")]
     public async Task<IActionResult> UpdateCrossSellStatus(Guid id, [FromBody] StatusUpdateRequest request, CancellationToken cancellationToken)
     {
-        const string sql = "UPDATE Marketing.CrossSellOpportunity SET StatusCode=@Status, ModifiedDateUtc=SYSUTCDATETIME() WHERE OpportunityId=@Id AND IsDeleted=0;";
+        if (AuthenticatedRequestContext.GetTenantId(User) is not { } tenantId || tenantId == Guid.Empty) return Forbid();
+        const string sql = "UPDATE Marketing.CrossSellOpportunity SET StatusCode=@Status, ModifiedDateUtc=SYSUTCDATETIME() WHERE OpportunityId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, request.Status }, cancellationToken: cancellationToken));
-        return NoContent();
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, TenantId = tenantId, request.Status }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpPost("cross-sell/{id:guid}/dismiss")]
     public async Task<IActionResult> DismissCrossSell(Guid id, CancellationToken cancellationToken)
     {
-        const string sql = "UPDATE Marketing.CrossSellOpportunity SET StatusCode=N'Dismissed', ModifiedDateUtc=SYSUTCDATETIME() WHERE OpportunityId=@Id AND IsDeleted=0;";
+        if (AuthenticatedRequestContext.GetTenantId(User) is not { } tenantId || tenantId == Guid.Empty) return Forbid();
+        const string sql = "UPDATE Marketing.CrossSellOpportunity SET StatusCode=N'Dismissed', ModifiedDateUtc=SYSUTCDATETIME() WHERE OpportunityId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return NoContent();
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, TenantId = tenantId }, cancellationToken: cancellationToken));
+        return affected == 0 ? NotFound() : NoContent();
     }
 
     [HttpGet("win-back")]
@@ -860,6 +782,7 @@ SELECT @NewId;";
     [HttpGet("analytics")]
     public async Task<IActionResult> SearchAnalytics([FromQuery] Guid tenantId, [FromQuery] string? period, [FromQuery] string? searchTerm, CancellationToken cancellationToken)
     {
+        if (!AuthenticatedRequestContext.HasTenantAccess(User, tenantId)) return Forbid();
         await EnsureMarketingPageDataAsync(tenantId, cancellationToken);
         var periodCode = string.IsNullOrWhiteSpace(period) ? "90" : period;
         const string sql = @"
@@ -944,20 +867,9 @@ SELECT @NewId;";
     }
 
     [HttpPost("analytics/{id:guid}/recalculate")]
-    public async Task<IActionResult> RecalculateAnalyticsMetric(Guid id, CancellationToken cancellationToken)
+    public IActionResult RecalculateAnalyticsMetric(Guid id)
     {
-        const string sql = @"
-UPDATE Marketing.AnalyticsMetric
-SET Reached = CASE WHEN Reached <= 0 THEN 1000 ELSE Reached + ABS(CHECKSUM(NEWID())) % 250 END,
-    OpenRate = CASE WHEN OpenRate >= 48 THEN OpenRate ELSE OpenRate + CAST((ABS(CHECKSUM(NEWID())) % 30) AS DECIMAL(9,2)) / 10 END,
-    ClickRate = CASE WHEN ClickRate >= 14 THEN ClickRate ELSE ClickRate + CAST((ABS(CHECKSUM(NEWID())) % 15) AS DECIMAL(9,2)) / 10 END,
-    Conversions = CASE WHEN Conversions <= 0 THEN 10 ELSE Conversions + ABS(CHECKSUM(NEWID())) % 18 END,
-    Revenue = CASE WHEN Revenue <= 0 THEN 5000 ELSE Revenue + ABS(CHECKSUM(NEWID())) % 12000 END,
-    UpdatedDateUtc=SYSUTCDATETIME(), ModifiedDateUtc=SYSUTCDATETIME()
-WHERE AnalyticsMetricId=@Id AND IsDeleted=0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancellationToken));
-        return NoContent();
+        return Problem("Marketing metric recalculation requires verified attribution data. No metrics were changed.", statusCode: 501);
     }
 
     [HttpPost("analytics/{id:guid}/archive")]

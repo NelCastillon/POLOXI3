@@ -1,5 +1,6 @@
 @page "/tenant/dashboard/branch-performance"
 @page "/dashboard/branch-performance"
+@attribute [Authorize(Policy = Ams.Application.Common.AgencyDashboardAccess.Admin)]
 @namespace Ams.Web.Components.Pages.Tenant.Dashboard
 @using System.Globalization
 @using Ams.Application.Common.Dtos
@@ -7,6 +8,7 @@
 @inject CurrentUserContext CurrentUser
 @inject BreadcrumbService Breadcrumbs
 @inject NavigationManager Nav
+@inject IJSRuntime Js
 
 <PageTitle>Enterprise Branch Performance - AMS</PageTitle>
 
@@ -37,7 +39,8 @@
             <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading" title="Refresh branch performance"><i class="bi @(_loading ? "bi-arrow-repeat bp-spin" : "bi-arrow-clockwise")" aria-hidden="true"></i> Refresh</button>
             <button type="button" class="um-btn um-btn-ghost" @onclick='() => GoTo("/tenant/dashboard")'><i class="bi bi-speedometer2" aria-hidden="true"></i> Dashboard</button>
             <button type="button" class="um-btn um-btn-ghost" @onclick='() => GoTo("/tenant/dashboard/producer-performance")'><i class="bi bi-person-badge" aria-hidden="true"></i> Producers</button>
-            <button type="button" class="um-btn um-btn-primary" @onclick='() => GoTo("/tenant/dashboard/kpis")'><i class="bi bi-bar-chart-line" aria-hidden="true"></i> KPI Detail</button>
+            <button type="button" class="um-btn um-btn-ghost" @onclick='() => GoTo("/tenant/dashboard/kpis")'><i class="bi bi-bar-chart-line" aria-hidden="true"></i> KPI Detail</button>
+            <button type="button" class="um-btn um-btn-primary" @onclick="ExportAsync" disabled="@(_loading || _exporting || FilteredRows.Count == 0)"><i class="bi bi-download" aria-hidden="true"></i> Export filtered branches</button>
         </div>
     </section>
 
@@ -50,16 +53,16 @@
     {
         <section class="bp-loading-state"><i class="bi bi-arrow-repeat bp-spin" aria-hidden="true"></i><strong>Loading enterprise branch performance...</strong><span>Syncing branch premium, policies, producer capacity, claims, leads, and receivables.</span></section>
     }
-    else if (_rows.Count == 0)
+    else if (_loadError is null && _rows.Count == 0)
     {
         <section class="bp-empty-state"><i class="bi bi-diagram-3" aria-hidden="true"></i><strong>No branch data available</strong><span>Sync tenant data or add branch records to activate branch performance analytics.</span><button type="button" class="um-btn um-btn-primary" @onclick="LoadAsync">Retry sync</button></section>
     }
-    else
+    else if (_loadError is null)
     {
         <section class="bp-kpi-strip" aria-label="Branch KPI filters">
             @foreach (var metric in Metrics)
             {
-                <button type="button" class="@MetricCardClass(metric)" title="@metric.Caption" @onclick="@(() => SetFilter(metric.Filter))">
+                <button type="button" class="@MetricCardClass(metric)" title="@metric.Caption" aria-pressed="@(_activeFilter == metric.Filter)" @onclick="@(() => SetFilter(metric.Filter))">
                     <span class="bp-kpi-icon"><i class="bi @metric.Icon" aria-hidden="true"></i></span>
                     <span><span class="bp-kpi-val">@metric.Value</span><span class="bp-kpi-lbl">@metric.Label</span><small>@metric.Caption</small></span>
                 </button>
@@ -69,7 +72,10 @@
         <section class="bp-workflow-strip" aria-label="Branch workflow actions">
             <button type="button" class="bp-workflow-card" @onclick='() => SetFilter("premium")'><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><span><strong>Rank performance</strong><span>Compare premium and policy production.</span></span></button>
             <button type="button" class="bp-workflow-card" @onclick='() => SetFilter("retention")'><i class="bi bi-heart-pulse" aria-hidden="true"></i><span><strong>Protect retention</strong><span>Find branches below retention target.</span></span></button>
-            <button type="button" class="bp-workflow-card" @onclick='() => SetFilter("ar")'><i class="bi bi-receipt" aria-hidden="true"></i><span><strong>Collect receivables</strong><span>Prioritize branches with AR exposure.</span></span></button>
+            @if (HasBranchAr)
+            {
+                <button type="button" class="bp-workflow-card" @onclick='() => SetFilter("ar")'><i class="bi bi-receipt" aria-hidden="true"></i><span><strong>Collect receivables</strong><span>Prioritize branches with AR exposure.</span></span></button>
+            }
             <button type="button" class="bp-workflow-card bp-workflow-danger" @onclick='() => SetFilter("claims")'><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span><strong>Service exceptions</strong><span>Focus open claims pressure.</span></span></button>
         </section>
 
@@ -87,7 +93,10 @@
                     <option value="premium">Premium YTD</option>
                     <option value="retention">Retention</option>
                     <option value="policies">Active policies</option>
-                    <option value="ar">Outstanding AR</option>
+                    @if (HasBranchAr)
+                    {
+                        <option value="ar">Outstanding AR</option>
+                    }
                     <option value="claims">Open claims</option>
                 </select>
             </label>
@@ -103,14 +112,30 @@
             }
         </section>
 
+        <DashboardSavedViews TenantId="_tenantId" DashboardCode="branch-performance" Capture="CaptureView" Apply="ApplyView" />
+
+        <section class="bp-panel bp-queue-panel" aria-label="Administrator work queues">
+            <h2><i class="bi bi-inboxes" aria-hidden="true"></i> Administrator work queues</h2>
+            <p>Open a tenant-wide queue to review records or assign follow-up.</p>
+            <div class="bp-queue-links">
+                <a class="um-btn um-btn-ghost" href="/tenant/dashboard/renewal-pipeline"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Renewal pipeline</a>
+                <a class="um-btn um-btn-ghost" href="/tenant/dashboard/claims-summary"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> Claims review</a>
+                <a class="um-btn um-btn-ghost" href="/tenant/dashboard/billing-summary"><i class="bi bi-receipt" aria-hidden="true"></i> Billing review</a>
+            </div>
+        </section>
+
         <section class="bp-content-layout">
             <main class="bp-main-card">
-                @if (_view == "overview")
+                @if (FilteredRows.Count == 0)
+                {
+                    <div class="bp-empty-state" role="status"><strong>No branches match this view</strong><button type="button" class="um-btn um-btn-ghost" @onclick="ResetFilters">Clear filters</button></div>
+                }
+                else if (_view == "overview")
                 {
                     <div class="bp-section-head"><div><h2>Executive branch overview</h2><p>Most important branch signals by revenue, retention, operating volume, and exception risk.</p></div><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick='() => SetView("table")'><i class="bi bi-table" aria-hidden="true"></i> Table View</button></div>
                     <div class="bp-overview-grid">
                         <section class="bp-spotlight-card"><span><i class="bi bi-trophy" aria-hidden="true"></i> Top producing branch</span><strong>@(TopBranch?.BranchName ?? "?")</strong><p>@((TopBranch?.WrittenPremiumYtd ?? 0).ToString("C0", CultureInfo.CurrentCulture)) YTD premium with @((TopBranch?.ActivePolicies ?? 0).ToString("N0", CultureInfo.CurrentCulture)) active policies.</p><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="SelectTopBranch">Inspect branch</button></section>
-                        <section class="bp-guidance-card"><h3><i class="bi bi-stars" aria-hidden="true"></i> Branch guidance</h3><p>@GuidanceText</p><div class="bp-guidance-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => SetFilter("retention")'>Retention</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => SetFilter("ar")'>AR</button><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => SetFilter("claims")'>Claims</button></div></section>
+                        <section class="bp-guidance-card"><h3><i class="bi bi-stars" aria-hidden="true"></i> Branch guidance</h3><p>@GuidanceText</p><div class="bp-guidance-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => SetFilter("retention")'>Retention</button>@if (HasBranchAr) { <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => SetFilter("ar")'>AR</button> }<button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => SetFilter("claims")'>Claims</button></div></section>
                     </div>
                     @BranchRankPanel
                 }
@@ -129,7 +154,10 @@
                     <div class="bp-section-head"><div><h2>Risk and exception cockpit</h2><p>Branches with retention, claims, lead, and receivables pressure requiring leadership attention.</p></div><button type="button" class="um-btn um-btn-danger um-btn-sm" @onclick='() => GoTo("/tenant/dashboard/alerts")'>Open Alerts</button></div>
                     <div class="bp-risk-grid">
                         @RiskPanel("Retention risk", RetentionRiskRows, "Branches below 80% retention", "bi-heart-pulse", "bp-tone-amber")
-                        @RiskPanel("Receivables exposure", ArRows, "Branches carrying outstanding AR", "bi-receipt", "bp-tone-indigo")
+                        @if (HasBranchAr)
+                        {
+                            @RiskPanel("Receivables exposure", ArRows, "Branches carrying outstanding AR", "bi-receipt", "bp-tone-indigo")
+                        }
                         @RiskPanel("Claims pressure", ClaimRows, "Branches with open claims", "bi-exclamation-circle", "bp-tone-red")
                     </div>
                 }
@@ -156,7 +184,7 @@
                                 @foreach (var branch in FilteredRows)
                                 {
                                     <tr class="@(SelectedId == branch.BranchId ? "bp-row-selected" : string.Empty)" @onclick="@(() => SelectBranch(branch))">
-                                        <td><strong>@branch.BranchName</strong><small>@DisplayCode(branch.BranchCode)</small></td>
+                                        <td><button type="button" class="bp-branch-link" @onclick="() => SelectBranch(branch)" @onclick:stopPropagation="true">@branch.BranchName</button><small>@DisplayCode(branch.BranchCode)</small></td>
                                         <td>@Location(branch)</td>
                                         <td class="bp-num">@branch.WrittenPremiumMtd.ToString("C0", CultureInfo.CurrentCulture)</td>
                                         <td class="bp-num"><strong>@branch.WrittenPremiumYtd.ToString("C0", CultureInfo.CurrentCulture)</strong></td>
@@ -165,7 +193,7 @@
                                         <td class="bp-num"><span class="bp-badge @RetentionTone(branch.RetentionRate)">@branch.RetentionRate.ToString("F1", CultureInfo.CurrentCulture)%</span></td>
                                         <td class="bp-num">@branch.OpenLeads.ToString("N0", CultureInfo.CurrentCulture)</td>
                                         <td class="bp-num"><span class="bp-badge @(branch.OpenClaims > 0 ? "bp-badge-danger" : "bp-badge-muted")">@branch.OpenClaims.ToString("N0", CultureInfo.CurrentCulture)</span></td>
-                                        <td class="bp-num">@branch.OutstandingAr.ToString("C0", CultureInfo.CurrentCulture)</td>
+                                        <td class="bp-num">@FormatBranchAr(branch.OutstandingAr)</td>
                                     </tr>
                                 }
                             </tbody>
@@ -189,7 +217,7 @@
                         <div><span>Producers</span><strong>@_selected.ActiveProducers.ToString("N0", CultureInfo.CurrentCulture)</strong></div>
                         <div><span>Open leads</span><strong>@_selected.OpenLeads.ToString("N0", CultureInfo.CurrentCulture)</strong></div>
                         <div><span>Open claims</span><strong>@_selected.OpenClaims.ToString("N0", CultureInfo.CurrentCulture)</strong></div>
-                        <div><span>Outstanding AR</span><strong>@_selected.OutstandingAr.ToString("C0", CultureInfo.CurrentCulture)</strong></div>
+                        <div><span>Outstanding AR</span><strong>@FormatBranchAr(_selected.OutstandingAr)</strong></div>
                         <div><span>Share of premium</span><strong>@ShareLabel(_selected.WrittenPremiumYtd, TotalPremiumYtd)</strong></div>
                     </div>
                     <div class="bp-detail-actions">
@@ -210,6 +238,7 @@
     private List<BranchPerformanceDto> _rows = [];
     private BranchPerformanceDto? _selected;
     private bool _loading = true;
+    private bool _exporting;
     private bool _toastVisible;
     private string _toastMessage = string.Empty;
     private string _toastKind = "success";
@@ -229,30 +258,31 @@
     private int TotalProducers => _rows.Sum(r => r.ActiveProducers);
     private int TotalLeads => _rows.Sum(r => r.OpenLeads);
     private int TotalClaims => _rows.Sum(r => r.OpenClaims);
-    private decimal TotalAr => _rows.Sum(r => r.OutstandingAr);
+    private bool HasBranchAr => _rows.Any(r => r.OutstandingAr.HasValue);
+    private decimal TotalAr => _rows.Sum(r => r.OutstandingAr ?? 0);
     private decimal AverageRetention => _rows.Count == 0 ? 0 : _rows.Average(r => r.RetentionRate);
     private int RetentionRiskCount => _rows.Count(r => r.RetentionRate > 0 && r.RetentionRate < 80);
     private int ArBranchCount => _rows.Count(r => r.OutstandingAr > 0);
     private int ClaimsBranchCount => _rows.Count(r => r.OpenClaims > 0);
-    private BranchPerformanceDto? TopBranch => _rows.OrderByDescending(r => r.WrittenPremiumYtd).FirstOrDefault();
+    private BranchPerformanceDto? TopBranch => FilteredRows.OrderByDescending(r => r.WrittenPremiumYtd).FirstOrDefault();
     private string GuidanceText => ClaimsBranchCount > 0 ? $"{ClaimsBranchCount} branch(es) have open claims pressure. Review service workload and claims follow-up first." : TotalAr > 0 ? $"Outstanding AR totals {TotalAr.ToString("C0", CultureInfo.CurrentCulture)} across {ArBranchCount} branch(es). Prioritize billing follow-up." : RetentionRiskCount > 0 ? $"{RetentionRiskCount} branch(es) are under the 80% retention watch threshold. Focus renewal coaching and producer support." : "Branch performance is stable. Continue monitoring premium mix, retention, and producer coverage.";
 
     private readonly ViewOption[] _views = [new("overview", "Overview", "bi-speedometer2"), new("performance", "Performance", "bi-graph-up-arrow"), new("risk", "Risk", "bi-shield-exclamation"), new("table", "Table", "bi-table")];
 
-    private IReadOnlyList<BranchMetric> Metrics =>
-    [
+    private IReadOnlyList<BranchMetric> Metrics => new BranchMetric[]
+    {
         new("all", _rows.Count.ToString("N0", CultureInfo.CurrentCulture), "Branches", "All active tenant branches", "bi-diagram-3", "bp-kpi-branches"),
         new("premium", TotalPremiumYtd.ToString("C0", CultureInfo.CurrentCulture), "Premium YTD", $"MTD {TotalPremiumMtd.ToString("C0", CultureInfo.CurrentCulture)}", "bi-cash-coin", "bp-kpi-premium"),
         new("policies", TotalPolicies.ToString("N0", CultureInfo.CurrentCulture), "Policies", $"{TotalProducers:N0} active producer(s)", "bi-shield-check", "bp-kpi-policies"),
         new("retention", AverageRetention.ToString("F1", CultureInfo.CurrentCulture) + "%", "Retention", $"{RetentionRiskCount:N0} branch(es) at risk", "bi-heart-pulse", "bp-kpi-retention"),
         new("claims", TotalClaims.ToString("N0", CultureInfo.CurrentCulture), "Claims", $"{ClaimsBranchCount:N0} branch(es) impacted", "bi-exclamation-circle", "bp-kpi-claims"),
         new("ar", TotalAr.ToString("C0", CultureInfo.CurrentCulture), "Outstanding AR", $"{ArBranchCount:N0} branch(es) with AR", "bi-receipt", "bp-kpi-ar")
-    ];
+    }.Where(metric => metric.Filter != "ar" || HasBranchAr).ToArray();
 
     private IReadOnlyList<BranchPerformanceDto> FilteredRows => SortRows(_rows.Where(MatchesFilters)).ToList();
-    private IReadOnlyList<BranchPerformanceDto> RetentionRiskRows => _rows.Where(r => r.RetentionRate > 0 && r.RetentionRate < 80).OrderBy(r => r.RetentionRate).ToList();
-    private IReadOnlyList<BranchPerformanceDto> ArRows => _rows.Where(r => r.OutstandingAr > 0).OrderByDescending(r => r.OutstandingAr).ToList();
-    private IReadOnlyList<BranchPerformanceDto> ClaimRows => _rows.Where(r => r.OpenClaims > 0).OrderByDescending(r => r.OpenClaims).ToList();
+    private IReadOnlyList<BranchPerformanceDto> RetentionRiskRows => FilteredRows.Where(r => r.RetentionRate > 0 && r.RetentionRate < 80).OrderBy(r => r.RetentionRate).ToList();
+    private IReadOnlyList<BranchPerformanceDto> ArRows => FilteredRows.Where(r => r.OutstandingAr > 0).OrderByDescending(r => r.OutstandingAr).ToList();
+    private IReadOnlyList<BranchPerformanceDto> ClaimRows => FilteredRows.Where(r => r.OpenClaims > 0).OrderByDescending(r => r.OpenClaims).ToList();
 
     protected override async Task OnInitializedAsync()
     {
@@ -268,7 +298,7 @@
         try
         {
             _rows = await Api.GetBranchPerformanceAsync(_tenantId) ?? [];
-            _selected = _rows.FirstOrDefault(r => r.BranchId == SelectedId) ?? FilteredRows.FirstOrDefault();
+            _selected = FilteredRows.FirstOrDefault(r => r.BranchId == SelectedId) ?? FilteredRows.FirstOrDefault();
         }
         catch (Exception ex)
         {
@@ -301,6 +331,32 @@
     private void ShowToast(string message, string kind) { _toastMessage = message; _toastKind = kind; _toastVisible = true; }
     private void HideToast() => _toastVisible = false;
 
+    private SaveDashboardViewRequest CaptureView(string name) => new(name, _activeFilter, _sort, _view, _searchTerm);
+
+    private void ApplyView(DashboardSavedViewDto view)
+    {
+        _activeFilter = view.FilterCode == "ar" && !HasBranchAr ? "all" : view.FilterCode;
+        _sort = view.SortCode == "ar" && !HasBranchAr ? "premium" : view.SortCode;
+        _view = view.LayoutCode;
+        _searchTerm = view.SearchTerm;
+        _selected = FilteredRows.FirstOrDefault();
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_loading || _exporting) return;
+        _exporting = true;
+        try
+        {
+            await WorkbenchCsv.DownloadAsync(Js, "branch-performance.csv", "Branch,Code,City,State or province,Premium MTD,Premium YTD,Active policies,Producers,Retention percent,Open leads,Open claims,Outstanding AR",
+                FilteredRows.Select(branch => new string?[] { branch.BranchName, branch.BranchCode, branch.City, branch.StateProvince,
+                    WorkbenchCsv.Amount(branch.WrittenPremiumMtd), WorkbenchCsv.Amount(branch.WrittenPremiumYtd), WorkbenchCsv.Amount(branch.ActivePolicies),
+                    WorkbenchCsv.Amount(branch.ActiveProducers), WorkbenchCsv.Amount(branch.RetentionRate), WorkbenchCsv.Amount(branch.OpenLeads),
+                    WorkbenchCsv.Amount(branch.OpenClaims), WorkbenchCsv.Amount(branch.OutstandingAr) }), error => ShowToast(error, "danger"));
+        }
+        finally { _exporting = false; }
+    }
+
     private bool MatchesFilters(BranchPerformanceDto branch)
     {
         if (!string.IsNullOrWhiteSpace(_searchTerm) && !MatchesSearch(branch.BranchName, branch.BranchCode, branch.City, branch.StateProvince)) return false;
@@ -324,8 +380,8 @@
         _ => rows.OrderByDescending(r => r.WrittenPremiumYtd)
     };
 
-    private RenderFragment BranchRankPanel => @<section class="bp-panel"><h3><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Premium distribution</h3><div class="bp-rank-stack">@foreach (var branch in _rows.OrderByDescending(r => r.WrittenPremiumYtd).Take(8)) { <button type="button" class="bp-rank-row" @onclick="@(() => SelectBranch(branch))"><span>@branch.BranchName</span><div><i style="width:@WidthPct(branch.WrittenPremiumYtd, TopBranch?.WrittenPremiumYtd ?? 0)"></i></div><strong>@branch.WrittenPremiumYtd.ToString("C0", CultureInfo.CurrentCulture)</strong><small>@ShareLabel(branch.WrittenPremiumYtd, TotalPremiumYtd)</small></button> }</div></section>;
-    private RenderFragment BranchCard(BranchPerformanceDto branch) => @<article class="@BranchCardClass(branch)" @onclick="@(() => SelectBranch(branch))"><div class="bp-branch-top"><span class="bp-branch-avatar">@Initials(branch.BranchName)</span><div><strong>@branch.BranchName</strong><small>@Location(branch)</small></div><button type="button" class="bp-card-open" title="Inspect branch" @onclick="@(() => SelectBranch(branch))" @onclick:stopPropagation="true"><i class="bi bi-search" aria-hidden="true"></i></button></div><div class="bp-branch-metrics"><div><span>Premium YTD</span><strong>@branch.WrittenPremiumYtd.ToString("C0", CultureInfo.CurrentCulture)</strong></div><div><span>Policies</span><strong>@branch.ActivePolicies.ToString("N0", CultureInfo.CurrentCulture)</strong></div><div><span>Producers</span><strong>@branch.ActiveProducers.ToString("N0", CultureInfo.CurrentCulture)</strong></div><div><span>Retention</span><strong>@branch.RetentionRate.ToString("F1", CultureInfo.CurrentCulture)%</strong></div></div><div class="bp-branch-foot"><span class="bp-badge @RetentionTone(branch.RetentionRate)">@RetentionLabel(branch.RetentionRate)</span><span>@branch.OpenLeads.ToString("N0", CultureInfo.CurrentCulture) leads</span><span>@branch.OutstandingAr.ToString("C0", CultureInfo.CurrentCulture) AR</span></div></article>;
+    private RenderFragment BranchRankPanel => @<section class="bp-panel"><h3><i class="bi bi-bar-chart-line" aria-hidden="true"></i> Premium distribution</h3><div class="bp-rank-stack">@foreach (var branch in FilteredRows.OrderByDescending(r => r.WrittenPremiumYtd).Take(8)) { <button type="button" class="bp-rank-row" @onclick="@(() => SelectBranch(branch))"><span>@branch.BranchName</span><div><i style="width:@WidthPct(branch.WrittenPremiumYtd, TopBranch?.WrittenPremiumYtd ?? 0)"></i></div><strong>@branch.WrittenPremiumYtd.ToString("C0", CultureInfo.CurrentCulture)</strong><small>@ShareLabel(branch.WrittenPremiumYtd, TotalPremiumYtd)</small></button> }</div></section>;
+    private RenderFragment BranchCard(BranchPerformanceDto branch) => @<article class="@BranchCardClass(branch)" @onclick="@(() => SelectBranch(branch))"><div class="bp-branch-top"><span class="bp-branch-avatar">@Initials(branch.BranchName)</span><div><strong>@branch.BranchName</strong><small>@Location(branch)</small></div><button type="button" class="bp-card-open" title="Inspect branch" @onclick="@(() => SelectBranch(branch))" @onclick:stopPropagation="true"><i class="bi bi-search" aria-hidden="true"></i></button></div><div class="bp-branch-metrics"><div><span>Premium YTD</span><strong>@branch.WrittenPremiumYtd.ToString("C0", CultureInfo.CurrentCulture)</strong></div><div><span>Policies</span><strong>@branch.ActivePolicies.ToString("N0", CultureInfo.CurrentCulture)</strong></div><div><span>Producers</span><strong>@branch.ActiveProducers.ToString("N0", CultureInfo.CurrentCulture)</strong></div><div><span>Retention</span><strong>@branch.RetentionRate.ToString("F1", CultureInfo.CurrentCulture)%</strong></div></div><div class="bp-branch-foot"><span class="bp-badge @RetentionTone(branch.RetentionRate)">@RetentionLabel(branch.RetentionRate)</span><span>@branch.OpenLeads.ToString("N0", CultureInfo.CurrentCulture) leads</span><span>@FormatBranchAr(branch.OutstandingAr) AR</span></div></article>;
     private RenderFragment RiskPanel(string title, IReadOnlyList<BranchPerformanceDto> rows, string caption, string icon, string tone) => @<section class="bp-risk-panel @tone"><h3><i class="bi @icon" aria-hidden="true"></i> @title</h3><p>@caption</p>@if (rows.Count == 0) { <div class="bp-mini-empty">No branches in this risk bucket.</div> } else { <div class="bp-risk-list">@foreach (var branch in rows.Take(6)) { <button type="button" @onclick="@(() => SelectBranch(branch))"><span><strong>@branch.BranchName</strong><small>@Location(branch)</small></span><em>@RiskValue(title, branch)</em></button> }</div> }</section>;
 
     private string MetricCardClass(BranchMetric metric) => $"bp-kpi-card {metric.Tone} {(metric.Filter == _activeFilter ? "bp-kpi-card-active" : string.Empty)}";
@@ -339,7 +395,8 @@
     private static string RetentionLabel(decimal value) => value >= 85 ? "Healthy retention" : value >= 70 ? "Watch retention" : "Retention risk";
     private static string ShareLabel(decimal value, decimal total) => total <= 0 ? "0%" : (value / total * 100).ToString("F1", CultureInfo.CurrentCulture) + "%";
     private static string WidthPct(decimal value, decimal max) => (max <= 0 ? 4 : Math.Max(4, Math.Min(100, (double)(value / max * 100)))).ToString("F1", CultureInfo.InvariantCulture) + "%";
-    private static string RiskValue(string title, BranchPerformanceDto branch) => title switch { "Retention risk" => branch.RetentionRate.ToString("F1", CultureInfo.CurrentCulture) + "%", "Receivables exposure" => branch.OutstandingAr.ToString("C0", CultureInfo.CurrentCulture), _ => branch.OpenClaims.ToString("N0", CultureInfo.CurrentCulture) };
+    private static string FormatBranchAr(decimal? amount) => amount?.ToString("C0", CultureInfo.CurrentCulture) ?? "Unavailable";
+    private static string RiskValue(string title, BranchPerformanceDto branch) => title switch { "Retention risk" => branch.RetentionRate.ToString("F1", CultureInfo.CurrentCulture) + "%", "Receivables exposure" => FormatBranchAr(branch.OutstandingAr), _ => branch.OpenClaims.ToString("N0", CultureInfo.CurrentCulture) };
     private static string Initials(string value) => string.Concat(value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(part => char.ToUpperInvariant(part[0])));
 
     private sealed record ViewOption(string Id, string Label, string Icon);

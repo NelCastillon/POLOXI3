@@ -210,7 +210,7 @@ OR EXISTS
             "CRM.Lead l",
             "l.LeadId, l.TenantId, l.LeadNumber, l.AccountName, COALESCE(l.LeadTypeCode, N'Personal') AS LeadTypeCode, l.FirstName, l.LastName, l.Email, l.Phone, l.InterestedService, l.AnnualRevenue, l.Score, l.PriorityCode, l.SourceCode, l.NurturingStageCode, l.QualifiedDate, l.StatusCodeId AS StatusCode, l.AccountId, l.AssignedToUserId, l.CreatedDateUtc, l.ModifiedDateUtc, (SELECT sc.StatusName FROM Master.StatusCode sc JOIN Master.StatusCategory category ON category.StatusCategoryId = sc.StatusCategoryId WHERE sc.StatusCodeId = l.StatusCodeId AND category.CategoryCode = N'LEAD') AS StatusName, (SELECT SUM(line.EstPremium) FROM CRM.LeadInterestLine line WHERE line.LeadId = l.LeadId AND line.TenantId = l.TenantId AND line.IsDeleted = 0) AS EstimatedPremium, " + ConversionStateColumns,
             searchPredicate,
-            "CreatedDateUtc DESC",
+            "CreatedDateUtc DESC, LeadId DESC",
             true);
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
@@ -322,22 +322,6 @@ OR EXISTS
     public async Task<IReadOnlyList<LeadEngagementOptionDto>> GetEngagementOptionsAsync(Guid tenantId, string? optionType = null, CancellationToken cancellationToken = default)
     {
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(@"
-MERGE CRM.LeadEngagementOption AS target
-USING (VALUES
-    (@TenantId, N'LeadPriority', N'Hot', N'Hot', N'Highest priority lead requiring immediate action.', 10),
-    (@TenantId, N'LeadPriority', N'High', N'High', N'High priority lead or interest line.', 20),
-    (@TenantId, N'LeadPriority', N'Warm', N'Warm', N'Engaged lead with active nurture signals.', 30),
-    (@TenantId, N'LeadPriority', N'Medium', N'Medium', N'Medium priority lead or interest line.', 40),
-    (@TenantId, N'LeadPriority', N'Normal', N'Normal', N'Standard priority lead or interest line.', 50),
-    (@TenantId, N'LeadPriority', N'Cold', N'Cold', N'Low urgency lead with limited engagement.', 60),
-    (@TenantId, N'LeadPriority', N'Low', N'Low', N'Low priority lead or interest line.', 70)
-) AS source(TenantId, OptionType, Code, Label, Description, SortOrder)
-ON target.TenantId = source.TenantId AND target.OptionType = source.OptionType AND target.Code = source.Code AND target.IsDeleted = 0
-WHEN MATCHED AND target.IsActive = 0 THEN UPDATE SET IsActive = 1, Label = source.Label, Description = source.Description, SortOrder = source.SortOrder, ModifiedDateUtc = SYSUTCDATETIME()
-WHEN NOT MATCHED THEN INSERT (OptionId, TenantId, OptionType, Code, Label, Description, SortOrder, IsActive, CreatedDateUtc, IsDeleted)
-VALUES (NEWID(), source.TenantId, source.OptionType, source.Code, source.Label, source.Description, source.SortOrder, 1, SYSUTCDATETIME(), 0);", new { TenantId = tenantId }, cancellationToken: cancellationToken));
-
         return (await cn.QueryAsync<LeadEngagementOptionDto>(new CommandDefinition(@"
 SELECT OptionId, TenantId, OptionType, Code, Label, Description, SortOrder, IsActive
 FROM CRM.LeadEngagementOption
@@ -372,6 +356,17 @@ ORDER BY CASE WHEN Status = N'Active' THEN 0 WHEN Status = N'Scheduled' THEN 1 E
     public async Task UpdateAsync(UpdateLeadRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+DECLARE @oldOwner uniqueidentifier, @oldStatus int;
+SELECT @oldOwner=AssignedToUserId,@oldStatus=StatusCodeId FROM CRM.Lead WITH (UPDLOCK,HOLDLOCK)
+WHERE LeadId=@LeadId AND TenantId=@TenantId AND IsDeleted=0;
+IF @oldStatus IS NULL THROW 53420,'Lead is no longer available.',1;
+IF @AssignedToUserId IS NOT NULL AND (@oldOwner IS NULL OR @oldOwner<>@AssignedToUserId)
+ AND NOT EXISTS(SELECT 1 FROM IAM.[User] WHERE TenantId=@TenantId AND UserId=@AssignedToUserId AND IsDeleted=0 AND IsActive=1)
+ THROW 53421,'Select an active lead owner in this tenant.',1;
+IF @AccountId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Client.Account WHERE TenantId=@TenantId AND AccountId=@AccountId AND IsDeleted=0)
+ THROW 53422,'Select an account in this tenant.',1;
+IF @AccountId IS NOT NULL AND EXISTS(SELECT 1 FROM CRM.Opportunity WHERE TenantId=@TenantId AND LeadId=@LeadId AND IsDeleted=0 AND AccountId<>@AccountId)
+ THROW 53423,'Account conflicts with the linked opportunity.',1;
 UPDATE CRM.Lead
 SET AccountName = COALESCE(@AccountName, AccountName),
     LeadTypeCode = COALESCE(@LeadTypeCode, LeadTypeCode),
@@ -391,7 +386,13 @@ SET AccountName = COALESCE(@AccountName, AccountName),
     AssignedToUserId = @AssignedToUserId,
     ModifiedByUserId = @UpdatedByUserId,
     ModifiedDateUtc = SYSUTCDATETIME()
-WHERE LeadId = @LeadId AND IsDeleted = 0;";
+WHERE TenantId=@TenantId AND LeadId = @LeadId AND IsDeleted = 0;
+IF @StatusCode IS NOT NULL AND @StatusCode<>@oldStatus
+ INSERT CRM.LeadStatusHistory(LeadStatusHistoryId,LeadId,OldStatusCodeId,NewStatusCodeId,ChangedByUserId,ChangedDateUtc)
+ VALUES(NEWID(),@LeadId,@oldStatus,@StatusCode,@UpdatedByUserId,SYSUTCDATETIME());
+IF @AssignedToUserId IS NOT NULL AND (@oldOwner IS NULL OR @oldOwner<>@AssignedToUserId)
+ INSERT CRM.LeadAssignmentHistory(Id,TenantId,LeadId,AssignedToUserId,AssignmentDateUtc,CreatedByUserId,Notes)
+ VALUES(NEWID(),@TenantId,@LeadId,@AssignedToUserId,SYSUTCDATETIME(),@UpdatedByUserId,@AssignmentNotes);";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await EnsureLeadContextColumnsAsync(cn, cancellationToken);
@@ -436,8 +437,10 @@ SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM Master.StatusCode WHERE StatusCodeId
             ? request.Score
             : await CalculateLeadScoreAsync(cn, merged, request.Score ?? current.Score, cancellationToken);
 
+        using var tx = cn.BeginTransaction();
         await cn.ExecuteAsync(new CommandDefinition(sql, new
         {
+            current.TenantId,
             request.LeadId,
             request.AccountName,
             request.LeadTypeCode,
@@ -455,14 +458,15 @@ SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM Master.StatusCode WHERE StatusCodeId
             StatusCode = statusCodeId,
             request.AccountId,
             request.AssignedToUserId,
+            AssignmentNotes = EmptyToNull(request.AssignmentNotes),
             request.UpdatedByUserId
-        }, cancellationToken: cancellationToken));
+        }, transaction: tx, cancellationToken: cancellationToken));
 
         if (current is not null)
         {
             await SyncPrimaryLeadContactAsync(
                 cn,
-                null,
+                tx,
                 current.TenantId,
                 request.LeadId,
                 request.FirstName ?? current.FirstName,
@@ -471,13 +475,14 @@ SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM Master.StatusCode WHERE StatusCodeId
                 request.Phone,
                 request.UpdatedByUserId,
                 cancellationToken);
-            await SyncPhoneComplianceLinkAsync(cn, null, current.TenantId, request.LeadId, null, "Lead", request.LeadId, request.Phone, true, request.UpdatedByUserId, cancellationToken);
-            var primaryContactId = await GetPrimaryLeadContactIdAsync(cn, null, current.TenantId, request.LeadId, cancellationToken);
+            await SyncPhoneComplianceLinkAsync(cn, tx, current.TenantId, request.LeadId, null, "Lead", request.LeadId, request.Phone, true, request.UpdatedByUserId, cancellationToken);
+            var primaryContactId = await GetPrimaryLeadContactIdAsync(cn, tx, current.TenantId, request.LeadId, cancellationToken);
             if (primaryContactId.HasValue)
             {
-                await SyncPhoneComplianceLinkAsync(cn, null, current.TenantId, request.LeadId, primaryContactId, "LeadContact", primaryContactId.Value, request.Phone, true, request.UpdatedByUserId, cancellationToken);
+                await SyncPhoneComplianceLinkAsync(cn, tx, current.TenantId, request.LeadId, primaryContactId, "LeadContact", primaryContactId.Value, request.Phone, true, request.UpdatedByUserId, cancellationToken);
             }
         }
+        tx.Commit();
     }
 
     public async Task<LeadConversionResultDto> ConvertAsync(ConvertLeadRequest request, CancellationToken cancellationToken = default)

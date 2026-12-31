@@ -39,43 +39,40 @@
                         <div class="um-field um-field--full cc-dlg-section">Policy & Account</div>
                         <div class="um-field">
                             <label>Policy Number <span class="text-danger">*</span></label>
-                            <InputText class="form-control" @bind-Value="_form.PolicyNumber" />
+                            @if (_form.CancellationId == Guid.Empty)
+                            {
+                                <InputSelect class="form-select" @bind-Value="_form.PolicyId" @bind-Value:after="SelectPolicy">
+                                    <option value="">Select policy</option>
+                                    @foreach (var policy in _policies)
+                                    {
+                                        <option value="@policy.PolicyId">@policy.PolicyNumber · @policy.AccountName · @policy.ExpirationDate.ToShortDateString()</option>
+                                    }
+                                </InputSelect>
+                            }
+                            else { <span class="form-control">@_form.PolicyNumber</span> }
                             <ValidationMessage For="() => _form.PolicyNumber" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>Account <span class="text-danger">*</span></label>
-                            <InputText class="form-control" @bind-Value="_form.AccountName" />
+                            <InputText class="form-control" @bind-Value="_form.AccountName" readonly />
                             <ValidationMessage For="() => _form.AccountName" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>Line of Business <span class="text-danger">*</span></label>
-                            <InputSelect class="form-select" @bind-Value="_form.LineOfBusiness">
-                                <option value="">Select LOB</option>
-                                @foreach (var lob in LinesOfBusiness)
-                                {
-                                    <option value="@lob">@lob</option>
-                                }
-                            </InputSelect>
+                            <InputText class="form-control" @bind-Value="_form.LineOfBusiness" readonly />
                             <ValidationMessage For="() => _form.LineOfBusiness" class="text-danger" />
                         </div>
                         <div class="um-field">
                             <label>Carrier <span class="text-danger">*</span></label>
-                            <InputSelect class="form-select" @bind-Value="_form.Carrier">
-                                <option value="">Select carrier</option>
-                                @foreach (var carrier in Carriers)
-                                {
-                                    <option value="@carrier">@carrier</option>
-                                }
-                            </InputSelect>
+                            <InputText class="form-control" @bind-Value="_form.Carrier" readonly />
                             <ValidationMessage For="() => _form.Carrier" class="text-danger" />
                         </div>
 
                         <div class="um-field um-field--full cc-dlg-section">Workflow Detail</div>
                         <div class="um-field">
                             <label>Request Type</label>
-                            <InputSelect class="form-select" @bind-Value="_form.RequestType">
-                                <option value="Cancellation">Cancellation</option>
-                                <option value="Reinstatement">Reinstatement</option>
+                            <InputSelect class="form-select" @bind-Value="_form.RequestType" disabled="@(_form.CancellationId != Guid.Empty)">
+                                @foreach (var type in Values("CancellationRequestType")) { <option>@type</option> }
                             </InputSelect>
                             <ValidationMessage For="() => _form.RequestType" class="text-danger" />
                         </div>
@@ -257,8 +254,7 @@
         </div>
         <select class="cc-filter-select" aria-label="Request type filter" @bind="_requestTypeFilter" @bind:after="OnFilterChanged">
             <option value="">All request types</option>
-            <option value="Cancellation">Cancellations</option>
-            <option value="Reinstatement">Reinstatements</option>
+            @foreach (var type in _rows.Select(x => x.RequestType).Distinct().Order()) { <option>@type</option> }
         </select>
         <select class="cc-filter-select" aria-label="Priority filter" @bind="_priorityFilter" @bind:after="OnFilterChanged">
             <option value="">All priorities</option>
@@ -495,11 +491,13 @@
     readonly List<PolicyCancellationDto> _rows = [];
     readonly List<PolicyCancellationActivityDto> _activities = [];
 
-    static readonly string[] LinesOfBusiness = ["Commercial Auto", "Commercial Property", "General Liability", "Workers Comp", "Professional Liability", "Umbrella", "Cyber", "Directors & Officers", "Personal Auto", "Homeowners", "Life", "Health", "Flood"];
-    static readonly string[] Carriers = ["Travelers", "Hartford", "CNA", "Liberty Mutual", "Zurich", "AIG", "Nationwide", "Cincinnati", "Chubb", "Berkshire Hathaway"];
-    static readonly string[] CancellationReasons = ["Non-Payment", "Underwriting", "Insured Request", "Fraud", "Material Misrepresentation", "Risk Ineligible", "Business Closed", "Payment Received"];
-    static readonly string[] CancellationTypes = ["Flat", "Pro-Rata", "Short Rate"];
-    static readonly string[] Priorities = ["Low", "Normal", "High", "Critical"];
+    IReadOnlyList<PolicyRegisterDto> _policies = [];
+    IReadOnlyList<PolicyLifecycleOptionDto> _options = [];
+    IReadOnlyList<string> CancellationReasons = [];
+    IEnumerable<string> Values(string group) => _options.Where(x => x.OptionGroupCode == group).OrderBy(x => x.SortOrder).Select(x => x.OptionCode);
+    IEnumerable<string> CancellationTypes => Values("CancellationType");
+    IEnumerable<string> Priorities => Values("CancellationPriority");
+    string DefaultOption(string group) => _options.FirstOrDefault(x => x.OptionGroupCode == group && x.IsDefault)?.OptionCode ?? string.Empty;
 
     readonly TabDef[] _tabs =
     [
@@ -592,7 +590,10 @@
         _loadError = null;
         try
         {
-            var center = await Api.GetPolicyCancellationCenterAsync(_tenantId);
+            var center = await Api.GetPolicyCancellationCenterAsync(_tenantId) ?? throw new InvalidOperationException("Cancellation data was not returned.");
+            _policies = (await Api.LoadPolicyRegisterAsync(_tenantId)).OrderBy(x => x.PolicyNumber).ToList();
+            _options = await Api.GetPolicyLifecycleOptionsAsync(_tenantId) ?? [];
+            CancellationReasons = (await Api.LoadCancellationReasonsAsync(_tenantId)).Where(x => x.IsActive).OrderBy(x => x.SortOrder).Select(x => x.ReasonName).ToList();
             _rows.Clear();
             _activities.Clear();
             _rows.AddRange(center?.Cancellations ?? []);
@@ -655,8 +656,24 @@
 
     void OpenNew(string requestType)
     {
-        _form = new CancellationForm { RequestType = requestType, CancellationReason = requestType == "Reinstatement" ? "Payment Received" : string.Empty, EffectiveDate = DateTime.Today, DueDate = DateTime.Today.AddDays(5), RequestedByName = "Current User", AssignedToName = "Service Team", Priority = "Normal" };
+        if (!Values("CancellationRequestType").Contains(requestType) || !CancellationTypes.Any() || !Priorities.Any() || CancellationReasons.Count == 0)
+        {
+            ShowToast("Configure active workflow options and cancellation reasons before creating a request.", "danger");
+            return;
+        }
+        _form = new CancellationForm { RequestType = requestType, RequestedByName = _tenantAdminUserId.ToString(), Priority = DefaultOption("CancellationPriority"), CancellationType = DefaultOption("CancellationType") };
         _showForm = true;
+    }
+
+    void SelectPolicy()
+    {
+        var policy = _policies.FirstOrDefault(x => x.PolicyId == _form.PolicyId);
+        _form.AccountId = policy?.AccountId;
+        _form.PolicyNumber = policy?.PolicyNumber ?? string.Empty;
+        _form.AccountName = policy?.AccountName ?? string.Empty;
+        _form.Carrier = policy?.CarrierName ?? string.Empty;
+        _form.LineOfBusiness = policy?.LineOfBusiness ?? string.Empty;
+        _form.AssignedToName = policy?.CsrName ?? string.Empty;
     }
 
     void OpenEdit(PolicyCancellationDto row) { _selected = row; _form = CancellationForm.From(row); _showForm = true; }
@@ -739,7 +756,7 @@
             switch (_pendingAction)
             {
                 case "Add Note":
-                    await Api.AddPolicyCancellationActivityAsync(new AddPolicyCancellationActivityRequest { CancellationId = _selected.CancellationId, ActivityType = "Note", Subject = "Workflow note added", Notes = _actionForm.Notes, CreatedByName = "Current User", CreatedByUserId = _tenantAdminUserId });
+                    await Api.AddPolicyCancellationActivityAsync(new AddPolicyCancellationActivityRequest { CancellationId = _selected.CancellationId, ActivityType = "Note", Subject = "Workflow note added", Notes = _actionForm.Notes, CreatedByName = _tenantAdminUserId.ToString(), CreatedByUserId = _tenantAdminUserId });
                     ShowToast("Note added.");
                     break;
                 case "Archive":
@@ -780,7 +797,7 @@
 
     async Task UpdateStatusAsync(PolicyCancellationDto row, string status, string? notes = null)
     {
-        await Api.UpdatePolicyCancellationStatusAsync(row.CancellationId, new UpdatePolicyCancellationStatusRequest { Status = status, Notes = notes, CreatedByName = "Current User", ModifiedByUserId = _tenantAdminUserId });
+        await Api.UpdatePolicyCancellationStatusAsync(row.CancellationId, new UpdatePolicyCancellationStatusRequest { Status = status, Notes = notes, CreatedByName = _tenantAdminUserId.ToString(), ModifiedByUserId = _tenantAdminUserId });
         ShowToast($"Workflow {status.ToLowerInvariant()}.");
     }
 
@@ -882,13 +899,13 @@
         [Required, StringLength(100)] public string LineOfBusiness { get; set; } = string.Empty;
         [Required, StringLength(160)] public string Carrier { get; set; } = string.Empty;
         [Required, StringLength(100)] public string CancellationReason { get; set; } = string.Empty;
-        [Required, StringLength(40)] public string CancellationType { get; set; } = "Pro-Rata";
-        [Required, StringLength(40)] public string RequestType { get; set; } = "Cancellation";
+        [Required, StringLength(40)] public string CancellationType { get; set; } = string.Empty;
+        [Required, StringLength(40)] public string RequestType { get; set; } = string.Empty;
         [Required] public DateTime EffectiveDate { get; set; } = DateTime.Today;
         [Range(-10000000, 10000000)] public decimal ReturnPremium { get; set; }
         [Range(0, 10000000)] public decimal PremiumDue { get; set; }
-        [Required, StringLength(40)] public string Priority { get; set; } = "Normal";
-        [Required, StringLength(160)] public string RequestedByName { get; set; } = "Current User";
+        [Required, StringLength(40)] public string Priority { get; set; } = string.Empty;
+        [Required, StringLength(160)] public string RequestedByName { get; set; } = string.Empty;
         [Required, StringLength(160)] public string AssignedToName { get; set; } = string.Empty;
         [StringLength(1000)] public string? Notes { get; set; }
         public DateTime? DueDate { get; set; }

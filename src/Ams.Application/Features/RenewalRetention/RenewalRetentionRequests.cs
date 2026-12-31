@@ -78,6 +78,9 @@ public sealed class CreateRenewalRetentionCaseRequest
 
 public sealed class UpdateRenewalRetentionStageRequest
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid TenantId { get; set; }
+
     [Required, StringLength(40)]
     public string Stage { get; set; } = string.Empty;
 
@@ -99,6 +102,9 @@ public sealed class UpdateRenewalRetentionStageRequest
 
 public sealed class CreateRenewalRetentionActivityRequest
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid TenantId { get; set; }
+
     [Required]
     public Guid RetentionCaseId { get; set; }
 
@@ -125,6 +131,9 @@ public sealed class CreateRenewalRetentionActivityRequest
 
 public sealed class CreateRenewalRetentionOfferRequest
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid TenantId { get; set; }
+
     [Required]
     public Guid RetentionCaseId { get; set; }
 
@@ -151,6 +160,9 @@ public sealed class CreateRenewalRetentionOfferRequest
 
 public sealed class UpdateRenewalRetentionOfferStatusRequest
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid TenantId { get; set; }
+
     [Required, StringLength(40)]
     public string Status { get; set; } = string.Empty;
 

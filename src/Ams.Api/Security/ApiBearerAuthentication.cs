@@ -12,20 +12,20 @@ namespace Ams.Api.Security;
 public sealed class ApiAccessTokenService(IDataProtectionProvider protection, TimeProvider clock)
 {
     public const string Scheme = "AmsBearer";
-    private readonly ITimeLimitedDataProtector _protector = protection.CreateProtector("AMS.Api.AccessToken.v1").ToTimeLimitedDataProtector();
-    public string Issue(AuthenticatedUserDto user, out DateTimeOffset expires)
+    private readonly ITimeLimitedDataProtector _protector = protection.CreateProtector("AMS.Api.AccessToken.v2").ToTimeLimitedDataProtector();
+    public string Issue(AuthenticatedUserDto user, Guid sessionId, out DateTimeOffset expires)
     {
         expires = clock.GetUtcNow().AddMinutes(30);
-        return _protector.Protect(JsonSerializer.Serialize(new Identity(user.UserId, user.TenantId, user.UserName)), expires);
+        return _protector.Protect(JsonSerializer.Serialize(new Identity(user.UserId, user.TenantId, user.UserName, sessionId)), expires);
     }
     public Identity Read(string token) => JsonSerializer.Deserialize<Identity>(_protector.Unprotect(token, out _))
         ?? throw new InvalidOperationException("Invalid access token.");
-    public sealed record Identity(Guid UserId, Guid TenantId, string UserName);
+    public sealed record Identity(Guid UserId, Guid TenantId, string UserName, Guid SessionId);
 }
 
 public sealed class ApiBearerAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder,
-    ApiAccessTokenService tokens, IAuthRepository auth, ITenantRepository tenants)
+    ApiAccessTokenService tokens, IAuthRepository auth, ITenantRepository tenants, IUserSessionRepository sessions)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -38,7 +38,9 @@ public sealed class ApiBearerAuthenticationHandler(
         try { identity = tokens.Read(authorization[7..].Trim()); }
         catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or JsonException or InvalidOperationException or FormatException)
         { return AuthenticateResult.Fail("Invalid or expired access token."); }
-        if (identity.UserId == Guid.Empty || identity.TenantId == Guid.Empty) return AuthenticateResult.Fail("Invalid identity.");
+        if (identity.UserId == Guid.Empty || identity.TenantId == Guid.Empty || identity.SessionId == Guid.Empty) return AuthenticateResult.Fail("Invalid identity.");
+        if (!await sessions.IsActiveApiSessionAsync(identity.SessionId, identity.TenantId, identity.UserId, Context.RequestAborted))
+            return AuthenticateResult.Fail("Session is unavailable.");
         var tenant = await tenants.GetByIdAsync(identity.TenantId, Context.RequestAborted);
         if (tenant is null || !tenant.IsActive || !string.Equals(tenant.StatusCode, "Active", StringComparison.OrdinalIgnoreCase))
             return AuthenticateResult.Fail("Organization is unavailable.");

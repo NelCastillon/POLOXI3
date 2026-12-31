@@ -125,22 +125,30 @@ ELSE
     INSERT INTO IAM.BundleRole (BundleRoleId, BundleId, RoleId, AssignedDateUtc, IsDeleted)
     VALUES (NEWID(), @BundleId, @RoleId, GETUTCDATE(), 0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(deleteSql, new { request.BundleId }, cancellationToken: cancellationToken));
-        foreach (var roleId in request.RoleIds)
+        using var transaction = cn.BeginTransaction();
+        await cn.ExecuteAsync(new CommandDefinition(deleteSql, new { request.BundleId }, transaction, cancellationToken: cancellationToken));
+        foreach (var roleId in request.RoleIds.Distinct())
             await cn.ExecuteAsync(new CommandDefinition(upsertSql,
-                new { request.BundleId, RoleId = roleId }, cancellationToken: cancellationToken));
+                new { request.BundleId, RoleId = roleId }, transaction, cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 
     public async Task AssignToUsersAsync(AssignBundleToUsersRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
-IF NOT EXISTS (SELECT 1 FROM IAM.BundleUser WHERE BundleId = @BundleId AND UserId = @UserId AND IsDeleted = 0)
+IF NOT EXISTS (SELECT 1 FROM IAM.RoleBundle WHERE BundleId = @BundleId AND TenantId = @TenantId AND IsActive = 1 AND IsDeleted = 0 AND IsSystemBundle = 0)
+   OR NOT EXISTS (SELECT 1 FROM IAM.[User] WHERE UserId = @UserId AND TenantId = @TenantId AND IsDeleted = 0)
+    THROW 51064, N'The bundle or user is not available for this tenant.', 1;
+
+IF NOT EXISTS (SELECT 1 FROM IAM.BundleUser WITH (UPDLOCK, HOLDLOCK) WHERE BundleId = @BundleId AND UserId = @UserId AND IsDeleted = 0)
     INSERT INTO IAM.BundleUser (BundleUserId, BundleId, UserId, AssignedByUserId, AssignedDateUtc, IsDeleted)
     VALUES (NEWID(), @BundleId, @UserId, @AssignedByUserId, GETUTCDATE(), 0);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        foreach (var userId in request.UserIds)
+        using var transaction = cn.BeginTransaction();
+        foreach (var userId in request.UserIds.Distinct())
             await cn.ExecuteAsync(new CommandDefinition(sql,
-                new { request.BundleId, UserId = userId, request.AssignedByUserId },
+                new { request.TenantId, request.BundleId, UserId = userId, request.AssignedByUserId }, transaction,
                 cancellationToken: cancellationToken));
+        transaction.Commit();
     }
 }

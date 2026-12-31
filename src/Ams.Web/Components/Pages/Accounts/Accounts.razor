@@ -275,7 +275,7 @@
                                     </div>
                                 </td>
                                 <td><span class="acc-money">@((account.AnnualRevenue ?? 0).ToString("C0"))</span></td>
-                                <td><span class="acc-mono">@Temporal.Format(account.ModifiedDateUtc ?? account.CreatedDateUtc, "MMM d, yyyy")</span></td>
+                                <td><span class="acc-mono">@Temporal.Format(LastTouched(account), "MMM d, yyyy")</span></td>
                                 <td>
                                     <div class="acc-row-actions" @onclick:stopPropagation="true" @ondblclick:stopPropagation="true">
                                         <button type="button" class="acc-icon-btn" @onclick="() => OpenAccount(account)"><i class="bi bi-person-vcard" aria-hidden="true"></i></button>
@@ -345,7 +345,7 @@
 
 @if (_showEditor && _editingAccount is not null)
 {
-    <div class="acc-modal-backdrop" role="presentation" @onclick="CloseEditor">
+    <div class="acc-modal-backdrop" role="presentation">
         <div class="acc-modal" role="dialog" aria-modal="true" aria-labelledby="acc-editor-title" @onclick:stopPropagation="true">
             <div class="acc-modal-header">
                 <div>
@@ -443,7 +443,7 @@
 
 @if (_confirmDeleteAccount is not null)
 {
-    <div class="acc-modal-backdrop" role="presentation" @onclick="CancelDelete">
+    <div class="acc-modal-backdrop" role="presentation">
         <div class="acc-confirm" role="dialog" aria-modal="true" aria-labelledby="acc-delete-title" @onclick:stopPropagation="true">
             <div class="acc-confirm-icon"><i class="bi bi-trash3-fill" aria-hidden="true"></i></div>
             <h2 id="acc-delete-title">Delete account?</h2>
@@ -513,7 +513,7 @@
         "risk" => _accounts.Where(IsAtRisk),
         "pipeline" => _accounts.Where(IsPipeline),
         "contact" => _accounts.Where(HasContactGap),
-        "recent" => _accounts.OrderByDescending(LastTouched).Take(25),
+        "revenue" => _accounts.Where(a => a.AnnualRevenue.HasValue),
         _ => _accounts
     };
 
@@ -522,7 +522,7 @@
         .Where(a => string.IsNullOrWhiteSpace(_statusFilter) || a.StatusCode == _statusFilter)
         .Where(a => string.IsNullOrWhiteSpace(_typeFilter) || a.AccountTypeCode == _typeFilter)
         .Where(a => string.IsNullOrWhiteSpace(_segmentFilter) || a.SegmentCode == _segmentFilter)
-        .OrderByDescending(PriorityScore)
+        .OrderByDescending(a => _activeTab == "recent" ? LastTouched(a).Ticks : PriorityScore(a))
         .ThenBy(a => a.AccountName);
 
     private IEnumerable<AccountDto> PagedAccounts => FilteredAccounts.Skip((_page - 1) * PageSize).Take(PageSize);
@@ -547,13 +547,12 @@
         _tenantId = context.TenantId;
         _currentUserId = context.UserId;
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Accounts", "/accounts"), new("Command Center", "/accounts"));
-        await LoadReferenceDataAsync();
         await LoadAsync();
     }
 
     private async Task LoadReferenceDataAsync()
     {
-        var accountTypes = await Api.SearchAccountTypesAsync(_tenantId, pageSize: 200);
+        var accountTypes = await Api.LoadCrmAccountTypesAsync(_tenantId);
         _typeOptions = accountTypes?.Items
             .Where(t => t.IsActive)
             .OrderBy(t => t.SortOrder)
@@ -575,7 +574,8 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchAccountsAsync(_tenantId, pageSize: 500);
+            await LoadReferenceDataAsync();
+            var result = await Api.LoadAccountRegisterAsync(_tenantId);
             _accounts = result?.Items.ToList() ?? [];
             if (_selectedAccountId is null && _accounts.Count > 0)
             {
@@ -734,7 +734,7 @@
             "risk" => "risk",
             "pipeline" => "pipeline",
             "contact" => "contact",
-            "revenue" => "strategic",
+            "revenue" => "revenue",
             _ => "all"
         };
 
@@ -840,7 +840,7 @@
     private static bool IsAtRisk(AccountDto account) => account.StatusCode is "Suspended" or "Inactive" || account.LifecycleStageCode == "At Risk";
     private static bool IsPipeline(AccountDto account) => account.StatusCode == "Prospect" || account.LifecycleStageCode is "Lead" or "Prospect";
     private static bool HasContactGap(AccountDto account) => string.IsNullOrWhiteSpace(account.MainEmail) && string.IsNullOrWhiteSpace(account.MainPhone);
-    private static DateTime LastTouched(AccountDto account) => account.ModifiedDateUtc ?? account.CreatedDateUtc;
+    private static DateTime LastTouched(AccountDto account) => account.LastActivityDate ?? account.ModifiedDateUtc ?? account.CreatedDateUtc;
 
     private static int PriorityScore(AccountDto account)
     {
@@ -953,7 +953,7 @@
             "risk" => _activeTab == "risk",
             "pipeline" => _activeTab == "pipeline",
             "contact" => _activeTab == "contact",
-            "revenue" => _activeTab == "strategic",
+            "revenue" => _activeTab == "revenue",
             _ => _activeTab == "all" && string.IsNullOrWhiteSpace(_statusFilter) && string.IsNullOrWhiteSpace(_typeFilter) && string.IsNullOrWhiteSpace(_segmentFilter) && string.IsNullOrWhiteSpace(_search)
         };
         return active ? "acc-kpi-card acc-kpi-card-active" : "acc-kpi-card";

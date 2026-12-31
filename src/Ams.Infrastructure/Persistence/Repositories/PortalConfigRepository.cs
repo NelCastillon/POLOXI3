@@ -13,10 +13,10 @@ public sealed class PortalConfigRepository : IPortalConfigRepository
 
     private const string Cols = "PortalConfigItemId, TenantId, Kind, Code, Name, Category, Description, ConfigurationJson, IsActive, SortOrder, CreatedDateUtc";
 
-    public async Task<PortalConfigItemDto?> GetByIdAsync(Guid id, CancellationToken ct = default)
+    public async Task<PortalConfigItemDto?> GetByIdAsync(Guid tenantId, Guid id, CancellationToken ct = default)
     {
         using var cn = await _cf.CreateOpenConnectionAsync(ct);
-        return await cn.QuerySingleOrDefaultAsync<PortalConfigItemDto>(new CommandDefinition($"SELECT {Cols} FROM Portal.PortalConfigItem WHERE PortalConfigItemId=@Id AND IsDeleted=0;", new { Id = id }, cancellationToken: ct));
+        return await cn.QuerySingleOrDefaultAsync<PortalConfigItemDto>(new CommandDefinition($"SELECT {Cols} FROM Portal.PortalConfigItem WHERE PortalConfigItemId=@Id AND TenantId=@TenantId AND IsDeleted=0;", new { Id = id, TenantId = tenantId }, cancellationToken: ct));
     }
 
     public async Task<PagedResult<PortalConfigItemDto>> SearchAsync(Guid tenantId, string kind, string? searchTerm, int pageNumber = 1, int pageSize = 50, CancellationToken ct = default)
@@ -47,16 +47,16 @@ WHERE TenantId=@TenantId AND Kind=@Kind AND IsDeleted=0
         return id;
     }
 
-    public async Task UpdateAsync(Guid id, UpdatePortalConfigItemRequest r, CancellationToken ct = default)
+    public async Task<bool> UpdateAsync(Guid tenantId, Guid id, UpdatePortalConfigItemRequest r, CancellationToken ct = default)
     {
-        const string sql = @"UPDATE Portal.PortalConfigItem SET Code=@Code,Name=@Name,Category=@Category,Description=@Description,ConfigurationJson=@ConfigurationJson,IsActive=@IsActive,SortOrder=@SortOrder,ModifiedDateUtc=GETUTCDATE() WHERE PortalConfigItemId=@Id AND IsDeleted=0;";
+        const string sql = @"UPDATE Portal.PortalConfigItem SET Code=@Code,Name=@Name,Category=@Category,Description=@Description,ConfigurationJson=@ConfigurationJson,IsActive=@IsActive,SortOrder=@SortOrder,ModifiedDateUtc=SYSUTCDATETIME() WHERE PortalConfigItemId=@Id AND TenantId=@TenantId AND IsDeleted=0;";
         using var cn = await _cf.CreateOpenConnectionAsync(ct);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, r.Code, r.Name, r.Category, r.Description, r.ConfigurationJson, r.IsActive, r.SortOrder }, cancellationToken: ct));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, TenantId = tenantId, r.Code, r.Name, r.Category, r.Description, r.ConfigurationJson, r.IsActive, r.SortOrder }, cancellationToken: ct)) == 1;
     }
 
-    public async Task DeleteAsync(Guid id, CancellationToken ct = default)
+    public async Task<bool> DeleteAsync(Guid tenantId, Guid id, CancellationToken ct = default)
     {
         using var cn = await _cf.CreateOpenConnectionAsync(ct);
-        await cn.ExecuteAsync(new CommandDefinition("UPDATE Portal.PortalConfigItem SET IsDeleted=1 WHERE PortalConfigItemId=@Id;", new { Id = id }, cancellationToken: ct));
+        return await cn.ExecuteAsync(new CommandDefinition("UPDATE Portal.PortalConfigItem SET IsDeleted=1, ModifiedDateUtc=SYSUTCDATETIME() WHERE PortalConfigItemId=@Id AND TenantId=@TenantId AND IsDeleted=0;", new { Id = id, TenantId = tenantId }, cancellationToken: ct)) == 1;
     }
 }

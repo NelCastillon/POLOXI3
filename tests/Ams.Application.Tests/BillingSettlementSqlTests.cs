@@ -37,6 +37,11 @@ public sealed class BillingSettlementSqlTests
             await cn.ExecuteAsync(migrationSql);
             await cn.ExecuteAsync(migrationSql);
             const string seed = """
+IF @@TRANCOUNT=0 THROW 52800,'Expected the rollback transaction.',1;
+DECLARE @PostingDate date=CONVERT(date,SYSUTCDATETIME());
+IF NOT EXISTS(SELECT 1 FROM Finance.AccountingPeriod WHERE TenantId=@TenantId AND IsDeleted=0 AND @PostingDate BETWEEN StartDate AND EndDate)
+    INSERT Finance.AccountingPeriod(AccountingPeriodId,TenantId,PeriodCode,PeriodName,StartDate,EndDate,StatusCode,IsDeleted,CreatedDateUtc)
+    VALUES(NEWID(),@TenantId,N'TEST-AR',N'Rollback settlement',@PostingDate,@PostingDate,N'Open',0,SYSUTCDATETIME());
 DECLARE @Account UNIQUEIDENTIFIER,@Currency NVARCHAR(3),@Method NVARCHAR(30),@PaymentStatus INT,@InvoiceStatus INT;
 SELECT TOP(1) @Account=AccountId,@Currency=CurrencyCode,@Method=PaymentMethodCode,@PaymentStatus=PaymentStatusCodeId FROM Billing.Payment WHERE TenantId=@TenantId AND IsDeleted=0 AND StatusCode=N'Applied' ORDER BY PaymentId;
 SELECT @InvoiceStatus=s.StatusCodeId FROM Master.StatusCode s JOIN Master.StatusCategory c ON c.StatusCategoryId=s.StatusCategoryId WHERE c.CategoryCode=N'INVOICE' AND s.StatusCode=N'FINALIZED' AND s.IsActive=1;
@@ -61,6 +66,7 @@ VALUES(@ReceivableId,@TenantId,CONCAT(N'TEST-',REPLACE(CONVERT(NVARCHAR(36),@Rec
             var reversal = new ReverseAgencyBillPaymentAllocationRequest(tenantId, allocationId, "Rollback-only reversal", null);
             var reversalId = await repository.ReverseAllocationAsync(reversal);
             Assert.Equal(reversalId, await repository.ReverseAllocationAsync(reversal));
+            Assert.Equal(2, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Finance.JournalControl WHERE TenantId=@tenantId AND SourceEventId IN (@allocationId,@reversalId) AND ControlStatus=N'GL verified'", new { tenantId, allocationId, reversalId }));
             Assert.Equal(100m, await cn.ExecuteScalarAsync<decimal>("SELECT BalanceAmount FROM Billing.Invoice WHERE InvoiceId=@invoiceId", new { invoiceId }));
             Assert.Equal(0, await cn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Finance.JournalEntry j WHERE j.SourceEventId IN(@allocationId,@reversalId) AND (j.TotalDebit<>j.TotalCredit OR j.TotalDebit<>(SELECT SUM(DebitAmount) FROM Finance.JournalEntryLine l WHERE l.JournalEntryId=j.JournalEntryId) OR j.TotalCredit<>(SELECT SUM(CreditAmount) FROM Finance.JournalEntryLine l WHERE l.JournalEntryId=j.JournalEntryId))", new { allocationId, reversalId }));
 

@@ -16,6 +16,18 @@ public sealed class AcordFormRepository : IAcordFormRepository
 
     public AcordFormRepository(ISqlConnectionFactory connectionFactory) => _connectionFactory = connectionFactory;
 
+    public async Task<IReadOnlyList<string>> GetActiveLinesOfBusinessAsync(Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT DISTINCT LobName FROM Agency.LineOfBusiness
+            WHERE TenantId = @TenantId AND IsActive = 1 AND IsDeleted = 0
+              AND LEN(LTRIM(RTRIM(LobName))) BETWEEN 1 AND 100
+            ORDER BY LobName;
+            """;
+        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        return (await cn.QueryAsync<string>(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken))).AsList();
+    }
+
     public async Task<IReadOnlyList<AcordFormDto>> GetByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {
         const string sql = $@"
@@ -28,14 +40,14 @@ ORDER BY FormNumber, FormName;";
         return result.AsList();
     }
 
-    public async Task<AcordFormDto?> GetByIdAsync(Guid acordFormId, CancellationToken cancellationToken = default)
+    public async Task<AcordFormDto?> GetByIdAsync(Guid tenantId, Guid acordFormId, CancellationToken cancellationToken = default)
     {
         const string sql = $@"
 SELECT {SelectColumns}
 FROM DMS.AcordForm
-WHERE AcordFormId = @AcordFormId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND AcordFormId = @AcordFormId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        return await cn.QuerySingleOrDefaultAsync<AcordFormDto>(new CommandDefinition(sql, new { AcordFormId = acordFormId }, cancellationToken: cancellationToken));
+        return await cn.QuerySingleOrDefaultAsync<AcordFormDto>(new CommandDefinition(sql, new { TenantId = tenantId, AcordFormId = acordFormId }, cancellationToken: cancellationToken));
     }
 
     public async Task<Guid> CreateAsync(CreateAcordFormRequest request, CancellationToken cancellationToken = default)
@@ -67,7 +79,7 @@ VALUES
         return id;
     }
 
-    public async Task UpdateStatusAsync(UpdateAcordFormStatusRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> UpdateStatusAsync(Guid tenantId, UpdateAcordFormStatusRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
 UPDATE DMS.AcordForm
@@ -75,25 +87,8 @@ SET Status = @Status,
     LastModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @ModifiedByUserId
-WHERE AcordFormId = @AcordFormId AND IsDeleted = 0;";
+WHERE TenantId = @TenantId AND AcordFormId = @AcordFormId AND IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
-    }
-
-    public async Task PrefillAsync(PrefillAcordFormRequest request, CancellationToken cancellationToken = default)
-    {
-        const string sql = @"
-UPDATE DMS.AcordForm
-SET PolicyNumber = COALESCE(@PolicyNumber, PolicyNumber),
-    AiPrefilled = 1,
-    PrefillFieldCount = @PrefillFieldCount,
-    PrefillConfidence = @PrefillConfidence,
-    Status = CASE WHEN Status = N'Blank' THEN N'In Progress' ELSE Status END,
-    LastModifiedDateUtc = SYSUTCDATETIME(),
-    ModifiedDateUtc = SYSUTCDATETIME(),
-    ModifiedByUserId = @ModifiedByUserId
-WHERE AcordFormId = @AcordFormId AND IsDeleted = 0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, request.AcordFormId, request.Status, request.ModifiedByUserId }, cancellationToken: cancellationToken)) > 0;
     }
 }

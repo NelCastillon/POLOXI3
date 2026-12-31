@@ -13,10 +13,10 @@
         <button class="um-btn um-btn-ghost" type="button" @onclick="LoadAsync" disabled="@_busy">
             <i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh
         </button>
-        <button class="um-btn um-btn-ghost" type="button" @onclick="() => _showPublishConfirm = true" disabled="@(_busy || _form.TenantId == Guid.Empty)">
+        <button class="um-btn um-btn-ghost" type="button" @onclick="() => _showPublishConfirm = true" disabled="@(_busy || _loading || _configuration is null)">
             <i class="bi bi-cloud-upload" aria-hidden="true"></i> Publish
         </button>
-        <button class="um-btn um-btn-primary" type="button" @onclick="SaveAsync" disabled="@_busy">
+        <button class="um-btn um-btn-primary" type="button" @onclick="SaveAsync" disabled="@(_busy || _loading || _configuration is null)">
             <i class="bi bi-check-lg" aria-hidden="true"></i> Save configuration
         </button>
     </Actions>
@@ -32,6 +32,20 @@
 }
 
 <div class="pwl-page">
+    @if (_loading)
+    {
+        <div class="pwl-loading" role="status">Loading configuration...</div>
+    }
+    else if (_loadError is not null)
+    {
+        <div class="alert alert-danger pwl-load-error" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+    }
+    else if (_configuration is null)
+    {
+        <div class="alert alert-info" role="status">No white-label configuration is saved for this tenant.</div>
+    }
+    else
+    {
     <section class="pwl-hero" style="--pwl-primary:@_form.PrimaryColor; --pwl-accent:@_form.AccentColor; --pwl-nav:@_form.NavBackgroundColor; --pwl-nav-text:@_form.NavTextColor">
         <div class="pwl-hero-main">
             <div class="pwl-eyebrow"><i class="bi bi-broadcast-pin" aria-hidden="true"></i> Live enterprise experience</div>
@@ -54,8 +68,8 @@
                 <div class="pwl-preview-body">
                     <div>
                         <small>Welcome back</small>
-                        <strong>@_account.AgencyName Client Portal</strong>
-                        <p>Manage policies, request certificates, upload documents, and chat with support.</p>
+                        <strong>@_form.DisplayName</strong>
+                        <p>@_form.WelcomeMessage</p>
                     </div>
                     <div class="pwl-preview-card"><i class="bi bi-file-earmark-text"></i><span>Request certificate</span></div>
                     <div class="pwl-preview-card"><i class="bi bi-cloud-arrow-up"></i><span>Upload documents</span></div>
@@ -75,14 +89,6 @@
             </button>
         }
     </section>
-
-    @if (!string.IsNullOrWhiteSpace(_loadError))
-    {
-        <div class="alert alert-danger pwl-load-error" role="alert">
-            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-            @_loadError
-        </div>
-    }
 
     <section class="pwl-command-bar">
         <div>
@@ -138,7 +144,6 @@
                             @foreach (var cap in Capabilities)
                             {
                                 <label class="pwl-toggle-card @(cap.Enabled ? "pwl-toggle-card--on" : null)">
-                                    <input type="checkbox" checked="@cap.Enabled" @onchange="() => cap.Enabled = !cap.Enabled" />
                                     <i class="bi @cap.Icon"></i>
                                     <span>@cap.Name</span>
                                     <small>@(cap.Enabled ? "Active" : "Off")</small>
@@ -231,6 +236,7 @@
             }
         </EditForm>
     }
+    }
 </div>
 
 @if (_showPublishConfirm)
@@ -265,7 +271,6 @@
     private string _toastClass = "pwl-toast--success";
     private string _activeTab = "overview";
     private string _activeKpi = "all";
-    private PortalMyAccountDto _account = new();
     private PortalWhiteLabelConfigurationDto? _configuration;
     private UpdatePortalWhiteLabelConfigurationRequest _form = new();
 
@@ -278,17 +283,7 @@
         new("access", "Access & SSO", "bi-shield-lock")
     ];
 
-    private List<CapabilityItem> Capabilities { get; } =
-    [
-        new("Certificate requests", "bi-file-earmark-text", true),
-        new("Policy changes", "bi-pencil-square", true),
-        new("Document upload", "bi-cloud-arrow-up", true),
-        new("Invoice payment", "bi-credit-card", true),
-        new("ID card download", "bi-person-vcard", true),
-        new("Secure messaging", "bi-chat-lock", true),
-        new("Renewal questionnaires", "bi-clipboard-check", true),
-        new("Claim intake", "bi-exclamation-circle", false)
-    ];
+    private IReadOnlyList<PortalCapabilityDto> Capabilities { get; set; } = [];
 
     private IEnumerable<KpiItem> Kpis =>
     [
@@ -320,18 +315,18 @@
 
     private int SecurityScore => (_form.SsoEnabled ? 25 : 0) + (_form.MfaRequired ? 25 : 0) + (_form.RequireUppercase ? 15 : 0) + (_form.RequireSpecialCharacter ? 15 : 0) + (_form.PasswordMinLength >= 10 ? 10 : 0) + (_form.MaxFailedLoginAttempts <= 5 ? 10 : 0);
     private int ReadinessScore => (ReadinessItems.Sum(x => x.Score) / Math.Max(1, ReadinessItems.Count()));
-    private int ActivePortalUsers => _configuration?.ActivePortalUsers ?? _account.ActivePortalUsers;
-    private int PendingInvites => _configuration?.PendingInvites ?? _account.PendingInvites;
-    private int MobileInstalls => _configuration?.MobileInstalls ?? _account.MobileInstalls;
-    private int ChatSessions30d => _configuration?.ChatSessions30d ?? _account.ChatSessions30d;
-    private int OpenRequests => _configuration?.OpenRequests ?? _account.OpenRequests;
-    private int UrgentRequests => _configuration?.UrgentRequests ?? _account.UrgentRequests;
-    private int SharedDocuments => _configuration?.SharedDocuments ?? _account.SharedDocuments;
-    private int ApiCalls30d => _configuration?.ApiCalls30d ?? _account.ApiCalls30d;
-    private decimal CsATScore => _configuration?.CsATScore ?? 4.60m;
-    private int AiResolutionRate => _configuration?.AiResolutionRate ?? 74;
-    private int LiveHandoffs30d => _configuration?.LiveHandoffs30d ?? 18;
-    private int AverageResponseSeconds => _configuration?.AverageResponseSeconds ?? 108;
+    private int ActivePortalUsers => _configuration!.ActivePortalUsers;
+    private int PendingInvites => _configuration!.PendingInvites;
+    private int MobileInstalls => _configuration!.MobileInstalls;
+    private int ChatSessions30d => _configuration!.ChatSessions30d;
+    private int OpenRequests => _configuration!.OpenRequests;
+    private int UrgentRequests => _configuration!.UrgentRequests;
+    private int SharedDocuments => _configuration!.SharedDocuments;
+    private int ApiCalls30d => _configuration!.ApiCalls30d;
+    private decimal CsATScore => _configuration!.CsATScore;
+    private int AiResolutionRate => _configuration!.AiResolutionRate;
+    private int LiveHandoffs30d => _configuration!.LiveHandoffs30d;
+    private int AverageResponseSeconds => _configuration!.AverageResponseSeconds;
     private string Initials => string.Join(string.Empty, (_form.DisplayName.Length == 0 ? "AMS" : _form.DisplayName).Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(x => x[0])).ToUpperInvariant();
     private string LastPublishedText => _configuration?.LastPublishedDateUtc is DateTime value ? Temporal.Format(value) : "Not published";
     private string WorkflowSummary => _activeKpi switch { "portal" => "Portal adoption and invite workflow selected.", "mobile" => "Mobile app publishing and device readiness selected.", "chat" => "AI assistant and live handoff workflow selected.", "risk" => "Service risk and urgent requests selected.", _ => "Full launch readiness workflow selected." };
@@ -349,11 +344,15 @@
     {
         _loading = true;
         _loadError = null;
+        _configuration = null;
+        _showPublishConfirm = false;
         try
         {
-            _account = await Api.GetPortalMyAccountAsync(_tenantId) ?? new PortalMyAccountDto();
-            _configuration = await Api.GetPortalWhiteLabelConfigurationAsync(_tenantId);
-            _form = ToRequest(_configuration, _account);
+            var configuration = await Api.GetPortalWhiteLabelConfigurationAsync(_tenantId);
+            if (configuration is null) return;
+            Capabilities = (await Api.GetPortalCapabilitiesAsync(_tenantId))?.Items.ToList() ?? [];
+            _form = ToRequest(configuration);
+            _configuration = configuration;
         }
         catch (Exception ex)
         {
@@ -368,12 +367,12 @@
 
     private async Task SaveAsync()
     {
+        if (_configuration is null || _loading) return;
         _busy = true;
         try
         {
             await Api.UpdatePortalWhiteLabelConfigurationAsync(_form);
-            _configuration = await Api.GetPortalWhiteLabelConfigurationAsync(_tenantId);
-            _form = ToRequest(_configuration, _account);
+            await LoadAsync();
             ShowToast("White-label configuration saved.");
         }
         catch (Exception ex)
@@ -444,71 +443,70 @@
         _ => "White-label action completed."
     };
 
-    private static UpdatePortalWhiteLabelConfigurationRequest ToRequest(PortalWhiteLabelConfigurationDto? dto, PortalMyAccountDto account)
+    private static UpdatePortalWhiteLabelConfigurationRequest ToRequest(PortalWhiteLabelConfigurationDto dto)
     {
-        var agency = string.IsNullOrWhiteSpace(account.AgencyName) ? "Agency" : account.AgencyName;
         return new()
         {
-            TenantId = dto?.TenantId == Guid.Empty || dto is null ? account.TenantId : dto.TenantId,
-            DisplayName = dto?.DisplayName ?? $"{agency} Client Portal",
-            PortalDomain = dto?.PortalDomain ?? account.PortalDomain,
-            DomainStatus = dto?.DomainStatus ?? "Pending DNS",
-            PublishStatus = dto?.PublishStatus ?? "Draft",
-            PrimaryColor = dto?.PrimaryColor ?? "#1d4ed8",
-            AccentColor = dto?.AccentColor ?? "#059669",
-            NavBackgroundColor = dto?.NavBackgroundColor ?? "#1e293b",
-            NavTextColor = dto?.NavTextColor ?? "#f8fafc",
-            LogoUrl = dto?.LogoUrl ?? string.Empty,
-            FaviconUrl = dto?.FaviconUrl ?? string.Empty,
-            WelcomeMessage = dto?.WelcomeMessage ?? $"Manage policies, request certificates, upload documents, and message {agency} in one secure place.",
-            SupportEmail = dto?.SupportEmail ?? account.SupportEmail,
-            SupportPhone = dto?.SupportPhone ?? account.SupportPhone,
-            ShowAgencyLogo = dto?.ShowAgencyLogo ?? true,
-            HidePoweredBy = dto?.HidePoweredBy ?? false,
-            ShowNewsWidget = dto?.ShowNewsWidget ?? true,
-            ShowSupportChat = dto?.ShowSupportChat ?? true,
-            EnableAnnouncements = dto?.EnableAnnouncements ?? true,
-            EnableCrossSellWidget = dto?.EnableCrossSellWidget ?? true,
-            MobileAppName = dto?.MobileAppName ?? $"{agency} Mobile",
-            MobileBundleId = dto?.MobileBundleId ?? string.Empty,
-            IosStoreUrl = dto?.IosStoreUrl ?? string.Empty,
-            AndroidStoreUrl = dto?.AndroidStoreUrl ?? string.Empty,
-            MobileVersion = dto?.MobileVersion ?? "2.4.1",
-            MinimumMobileVersion = dto?.MinimumMobileVersion ?? "2.0.0",
-            MobilePublished = dto?.MobilePublished ?? account.MobileAppPublished,
-            BiometricLogin = dto?.BiometricLogin ?? true,
-            PushNotifications = dto?.PushNotifications ?? true,
-            OfflinePolicyView = dto?.OfflinePolicyView ?? true,
-            ForceMobileUpdate = dto?.ForceMobileUpdate ?? false,
-            RequireMfaOnMobile = dto?.RequireMfaOnMobile ?? true,
-            AssistantName = dto?.AssistantName ?? "Aria",
-            AssistantWelcomeMessage = dto?.AssistantWelcomeMessage ?? $"Hi there! I'm Aria, your {agency} assistant. I can help with COI requests, policy questions, payments, and more.",
-            ChatWidgetColor = dto?.ChatWidgetColor ?? "#1d4ed8",
-            ChatPosition = dto?.ChatPosition ?? "bottom-right",
-            ChatEscalationEmail = dto?.ChatEscalationEmail ?? account.SupportEmail,
-            OfficeHours = dto?.OfficeHours ?? "Mon-Fri, 8am-5pm CT",
-            ChatEnabled = dto?.ChatEnabled ?? account.ChatEnabled,
-            AiResponsesEnabled = dto?.AiResponsesEnabled ?? true,
-            LiveHandoffEnabled = dto?.LiveHandoffEnabled ?? true,
-            ShowChatOnMobile = dto?.ShowChatOnMobile ?? true,
-            AllowFileAttachments = dto?.AllowFileAttachments ?? true,
-            TranscriptEmailEnabled = dto?.TranscriptEmailEnabled ?? true,
-            IdentityProvider = dto?.IdentityProvider ?? "none",
-            SsoClientId = dto?.SsoClientId ?? string.Empty,
-            SsoMetadataUrl = dto?.SsoMetadataUrl ?? string.Empty,
-            RedirectUris = dto?.RedirectUris ?? string.Empty,
-            SsoEnabled = dto?.SsoEnabled ?? account.SsoEnabled,
-            MfaRequired = dto?.MfaRequired ?? account.MfaEnabled,
-            AllowSocialLogin = dto?.AllowSocialLogin ?? true,
-            AutoProvisionUsers = dto?.AutoProvisionUsers ?? false,
-            PasswordMinLength = dto?.PasswordMinLength > 0 ? dto.PasswordMinLength : 10,
-            SessionTimeoutMinutes = dto?.SessionTimeoutMinutes > 0 ? dto.SessionTimeoutMinutes : 30,
-            MaxFailedLoginAttempts = dto?.MaxFailedLoginAttempts > 0 ? dto.MaxFailedLoginAttempts : 5,
-            LockoutMinutes = dto?.LockoutMinutes > 0 ? dto.LockoutMinutes : 15,
-            RequireUppercase = dto?.RequireUppercase ?? true,
-            RequireSpecialCharacter = dto?.RequireSpecialCharacter ?? true,
-            IpWhitelistEnabled = dto?.IpWhitelistEnabled ?? false,
-            ConfigurationJson = dto?.ConfigurationJson ?? "{}"
+            TenantId = dto.TenantId,
+            DisplayName = dto.DisplayName,
+            PortalDomain = dto.PortalDomain,
+            DomainStatus = dto.DomainStatus,
+            PublishStatus = dto.PublishStatus,
+            PrimaryColor = dto.PrimaryColor,
+            AccentColor = dto.AccentColor,
+            NavBackgroundColor = dto.NavBackgroundColor,
+            NavTextColor = dto.NavTextColor,
+            LogoUrl = dto.LogoUrl,
+            FaviconUrl = dto.FaviconUrl,
+            WelcomeMessage = dto.WelcomeMessage,
+            SupportEmail = dto.SupportEmail,
+            SupportPhone = dto.SupportPhone,
+            ShowAgencyLogo = dto.ShowAgencyLogo,
+            HidePoweredBy = dto.HidePoweredBy,
+            ShowNewsWidget = dto.ShowNewsWidget,
+            ShowSupportChat = dto.ShowSupportChat,
+            EnableAnnouncements = dto.EnableAnnouncements,
+            EnableCrossSellWidget = dto.EnableCrossSellWidget,
+            MobileAppName = dto.MobileAppName,
+            MobileBundleId = dto.MobileBundleId,
+            IosStoreUrl = dto.IosStoreUrl,
+            AndroidStoreUrl = dto.AndroidStoreUrl,
+            MobileVersion = dto.MobileVersion,
+            MinimumMobileVersion = dto.MinimumMobileVersion,
+            MobilePublished = dto.MobilePublished,
+            BiometricLogin = dto.BiometricLogin,
+            PushNotifications = dto.PushNotifications,
+            OfflinePolicyView = dto.OfflinePolicyView,
+            ForceMobileUpdate = dto.ForceMobileUpdate,
+            RequireMfaOnMobile = dto.RequireMfaOnMobile,
+            AssistantName = dto.AssistantName,
+            AssistantWelcomeMessage = dto.AssistantWelcomeMessage,
+            ChatWidgetColor = dto.ChatWidgetColor,
+            ChatPosition = dto.ChatPosition,
+            ChatEscalationEmail = dto.ChatEscalationEmail,
+            OfficeHours = dto.OfficeHours,
+            ChatEnabled = dto.ChatEnabled,
+            AiResponsesEnabled = dto.AiResponsesEnabled,
+            LiveHandoffEnabled = dto.LiveHandoffEnabled,
+            ShowChatOnMobile = dto.ShowChatOnMobile,
+            AllowFileAttachments = dto.AllowFileAttachments,
+            TranscriptEmailEnabled = dto.TranscriptEmailEnabled,
+            IdentityProvider = dto.IdentityProvider,
+            SsoClientId = dto.SsoClientId,
+            SsoMetadataUrl = dto.SsoMetadataUrl,
+            RedirectUris = dto.RedirectUris,
+            SsoEnabled = dto.SsoEnabled,
+            MfaRequired = dto.MfaRequired,
+            AllowSocialLogin = dto.AllowSocialLogin,
+            AutoProvisionUsers = dto.AutoProvisionUsers,
+            PasswordMinLength = dto.PasswordMinLength,
+            SessionTimeoutMinutes = dto.SessionTimeoutMinutes,
+            MaxFailedLoginAttempts = dto.MaxFailedLoginAttempts,
+            LockoutMinutes = dto.LockoutMinutes,
+            RequireUppercase = dto.RequireUppercase,
+            RequireSpecialCharacter = dto.RequireSpecialCharacter,
+            IpWhitelistEnabled = dto.IpWhitelistEnabled,
+            ConfigurationJson = dto.ConfigurationJson
         };
     }
 

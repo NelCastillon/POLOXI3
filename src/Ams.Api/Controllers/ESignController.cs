@@ -30,24 +30,31 @@ public sealed class ESignController : ControllerBase
     public async Task<IActionResult> Send([FromBody] SendESignRequest request, CancellationToken cancellationToken)
     {
         if (!AuthenticatedRequestContext.CanManagePolicy(User, request.TenantId)) return Forbid();
-        var id = await _service.SendAsync(request with { RequestedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken);
-        return Ok(new { Id = id });
+        try
+        {
+            var id = await _service.SendAsync(request with { RequestedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken);
+            return Ok(new { Id = id });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails { Detail = ex.Message });
+        }
     }
 
     [HttpPost("{id:guid}/void")]
     public async Task<IActionResult> Void(Guid id, [FromBody] VoidESignRequest request, CancellationToken cancellationToken)
     {
         if (!AuthenticatedRequestContext.CanManagePolicy(User, request.TenantId)) return Forbid();
-        await _service.VoidAsync(request with { ESignRequestId = id, ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken);
-        return NoContent();
+        if (await _service.VoidAsync(request with { ESignRequestId = id, ModifiedByUserId = AuthenticatedRequestContext.GetUserId(User) }, cancellationToken))
+            return NoContent();
+        return Conflict(new ProblemDetails { Detail = "Only requests that have not started dispatch can be canceled here. Refresh the queue before retrying." });
     }
 
     [HttpPost("{id:guid}/remind")]
-    public async Task<IActionResult> Remind(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
+    public IActionResult Remind(Guid id, [FromQuery] Guid tenantId)
     {
         if (!AuthenticatedRequestContext.CanManagePolicy(User, tenantId)) return Forbid();
-        await _service.RemindAsync(tenantId, id, AuthenticatedRequestContext.GetUserId(User), cancellationToken);
-        return NoContent();
+        return StatusCode(501, new ProblemDetails { Detail = "Provider reminder delivery is not implemented." });
     }
 
     [AllowAnonymous]

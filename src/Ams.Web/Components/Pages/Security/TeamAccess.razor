@@ -1,4 +1,5 @@
 @page "/tenant/security/teams"
+@attribute [Authorize(Policy = Ams.Web.Security.UsersAccessPolicies.Teams)]
 @namespace Ams.Web.Components.Pages.SecurityAdmin
 @using System.ComponentModel.DataAnnotations
 @using Ams.Application.Common.Dtos
@@ -477,15 +478,31 @@
 
     private async Task SaveAccessAsync()
     {
-        if (_accessEditContext?.Validate() != true) return;
+        if (_saving || _accessEditContext?.Validate() != true) return;
         _saving = true;
         try
         {
-            if (_accessForm.AccessId != Guid.Empty) await Api.RevokeUserScopeAsync(_accessForm.AccessId, _tenantAdminUserId);
-            await Api.AssignUserScopeAsync(new AssignUserScopeRequest { TenantId = _tenantId, UserId = _accessForm.UserId, ScopeTypeCode = "Team", ScopeValue = $"{_accessForm.TeamName}|{_accessForm.AccessLevel}", ExpiresDateUtc = _accessForm.ExpiresDateUtc, GrantedByUserId = _tenantAdminUserId });
+            var id = await Api.AssignUserScopeAsync(new AssignUserScopeRequest
+            {
+                TenantId = _tenantId,
+                UserId = _accessForm.UserId,
+                ReplacesUserScopeId = _accessForm.AccessId == Guid.Empty ? null : _accessForm.AccessId,
+                ScopeTypeCode = "Team",
+                ScopeValue = $"{_accessForm.TeamName}|{_accessForm.AccessLevel}",
+                ExpiresDateUtc = _accessForm.ExpiresDateUtc
+            });
             _showAccessForm = false;
             await LoadAsync();
-            ShowToast("Team access rule saved.");
+            if (_loadError is null)
+            {
+                var saved = _allEntries.FirstOrDefault(entry => entry.AccessId == id);
+                if (saved is not null) SelectAccess(saved);
+                ShowToast("Team access rule saved.");
+            }
+            else
+            {
+                ShowToast($"Team access rule saved, but the workspace could not refresh. {_loadError}", danger: true);
+            }
         }
         catch (Exception ex) { ShowToast($"Save failed: {ex.Message}", danger: true); }
         finally { _saving = false; }

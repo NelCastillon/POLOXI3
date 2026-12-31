@@ -446,15 +446,18 @@
     private OfferForm _offerForm = new();
     private readonly List<RenewalToast> _toasts = [];
 
-    private readonly string[] _tabs = ["Worklist", "Intake", "In Progress", "Quoted", "Negotiation", "Saved", "Lost", "Offers", "Activity"];
-    private readonly string[] _stageChoices = ["Intake", "In Progress", "Quoted", "Negotiation", "Saved", "Lost", "Non-Renewed"];
-    private readonly string[] _priorityChoices = ["Low", "Normal", "High", "Critical"];
-    private readonly string[] _outreachChoices = ["Not Started", "Client Contacted", "Producer Follow-Up", "Marketed", "Offer Presented", "Completed"];
-    private readonly string[] _sentimentChoices = ["Positive", "Neutral", "Concerned", "At Risk", "Negative"];
-    private readonly string[] _activityTypes = ["Call", "Email", "Meeting", "Note", "Task", "Carrier Update"];
-    private readonly string[] _outcomeChoices = ["Completed", "Left Message", "Client Responded", "Needs Follow-Up", "Escalated"];
-    private readonly string[] _offerTypes = ["Coverage Strategy", "Premium Adjustment", "Carrier Option", "Payment Plan", "Deductible Option", "Service Commitment"];
-    private readonly string[] _offerStatuses = ["Draft", "Presented", "Accepted", "Rejected"];
+    private IReadOnlyList<RenewalWorkflowOptionDto> _workflowOptions = [];
+    private IEnumerable<string> OptionValues(string group) => _workflowOptions.Where(o => o.OptionGroupCode == group).OrderByDescending(o => o.IsDefault).ThenBy(o => o.SortOrder).Select(o => o.OptionCode);
+    private string DefaultValue(string group) => OptionValues(group).FirstOrDefault() ?? string.Empty;
+    private string[] _tabs => ["Worklist", .. StageOptions, "Offers", "Activity"];
+    private IEnumerable<string> _stageChoices => OptionValues("Stage");
+    private IEnumerable<string> _priorityChoices => OptionValues("Priority");
+    private IEnumerable<string> _outreachChoices => OptionValues("OutreachStatus");
+    private IEnumerable<string> _sentimentChoices => OptionValues("Sentiment");
+    private IEnumerable<string> _activityTypes => OptionValues("ActivityType");
+    private IEnumerable<string> _outcomeChoices => OptionValues("ActivityOutcome");
+    private IEnumerable<string> _offerTypes => OptionValues("OfferType");
+    private IEnumerable<string> _offerStatuses => OptionValues("OfferStatus");
 
     private List<RenewalRetentionCaseDto> FilteredCases => _cases
         .Where(c => string.IsNullOrWhiteSpace(_search)
@@ -468,7 +471,7 @@
         .Where(c => string.IsNullOrWhiteSpace(_priorityFilter) || string.Equals(c.Priority, _priorityFilter, StringComparison.OrdinalIgnoreCase))
         .Where(c => string.IsNullOrWhiteSpace(_producerFilter) || string.Equals(c.Producer, _producerFilter, StringComparison.OrdinalIgnoreCase))
         .Where(c => _daysFilter == 0 || c.DaysToExpiration <= _daysFilter)
-        .Where(c => !_riskOnly || c.IsAtRisk || c.RiskScore >= 70)
+        .Where(c => !_riskOnly || c.IsAtRisk)
         .Where(c => !_escalatedOnly || c.IsEscalated)
         .Where(c => !_savedOnly || c.IsSaved || string.Equals(c.Stage, "Saved", StringComparison.OrdinalIgnoreCase))
         .OrderByDescending(c => c.IsEscalated)
@@ -482,7 +485,7 @@
     private IEnumerable<string> PriorityOptions => _cases.Select(c => c.Priority).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
     private IEnumerable<string> ProducerOptions => _cases.Select(c => c.Producer).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s);
 
-    private int AtRiskCount => _cases.Count(c => c.IsAtRisk || c.RiskScore >= 70);
+    private int AtRiskCount => _cases.Count(c => c.IsAtRisk);
     private int EscalatedCount => _cases.Count(c => c.IsEscalated);
     private int Due30Count => _cases.Count(c => c.DaysToExpiration is >= 0 and <= 30 && !c.IsSaved);
     private int SavedCount => _cases.Count(c => c.IsSaved || string.Equals(c.Stage, "Saved", StringComparison.OrdinalIgnoreCase));
@@ -505,7 +508,8 @@
         try
         {
             _userContext ??= await CurrentUser.RequireAsync();
-            var center = await Api.GetRenewalRetentionCenterAsync(_userContext.TenantId);
+            var center = await Api.GetRenewalRetentionCenterAsync(_userContext.TenantId) ?? throw new InvalidOperationException("Renewal data was not returned.");
+            _workflowOptions = center.Options;
             _cases = center?.Cases?.ToList() ?? [];
             _activities = center?.Activities?.ToList() ?? [];
             _offers = center?.Offers?.ToList() ?? [];
@@ -560,7 +564,7 @@
 
     private void OpenCreateCase()
     {
-        _caseForm = new CaseForm { ExpirationDate = DateTime.UtcNow.Date.AddDays(60), Priority = "Normal", Stage = "Intake", OutreachStatus = "Not Started", Sentiment = "Neutral", RetentionProbability = 50 };
+        _caseForm = new CaseForm { Priority = DefaultValue("Priority"), Stage = DefaultValue("Stage"), OutreachStatus = DefaultValue("OutreachStatus"), Sentiment = DefaultValue("Sentiment") };
         _showCreateCase = true;
     }
 
@@ -675,7 +679,7 @@
     private void OpenActivity(RenewalRetentionCaseDto item)
     {
         _activityCase = item;
-        _activityForm = new ActivityForm { ActivityType = "Call", Outcome = "Completed", ActivityDateUtc = DateTime.UtcNow, Subject = $"Renewal outreach - {item.AccountName}" };
+        _activityForm = new ActivityForm { ActivityType = DefaultValue("ActivityType"), Outcome = DefaultValue("ActivityOutcome"), ActivityDateUtc = DateTime.UtcNow, Subject = $"Renewal outreach - {item.AccountName}" };
         _showActivity = true;
     }
 
@@ -719,7 +723,7 @@
     private void OpenOffer(RenewalRetentionCaseDto item)
     {
         _offerCase = item;
-        _offerForm = new OfferForm { OfferName = "Retention strategy", OfferType = "Coverage Strategy", Status = "Draft", RetentionLift = 5 };
+        _offerForm = new OfferForm { OfferType = DefaultValue("OfferType"), Status = DefaultValue("OfferStatus"), RetentionLift = 0 };
         _showOffer = true;
     }
 

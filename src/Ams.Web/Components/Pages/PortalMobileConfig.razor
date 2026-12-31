@@ -22,7 +22,7 @@
 
 @if (_showPreview)
 {
-    <div class="pm-modal-backdrop" role="presentation" @onclick="ClosePreview">
+    <div class="pm-modal-backdrop" role="presentation">
         <div class="pm-preview-modal" role="dialog" aria-modal="true" aria-labelledby="pm-preview-title" @onclick:stopPropagation="true">
             <div class="pm-modal-header">
                 <i class="bi bi-phone" aria-hidden="true"></i>
@@ -61,9 +61,14 @@
                 <button type="button" class="pm-btn pm-btn--light" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise @(_loading ? "pm-spin" : null)" aria-hidden="true"></i> Refresh</button>
                 <button type="button" class="pm-btn pm-btn--light" @onclick="OpenPreview"><i class="bi bi-phone" aria-hidden="true"></i> Preview</button>
                 <button type="button" class="pm-btn pm-btn--light" @onclick="OpenInstalls"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i> Installs</button>
-                <button type="submit" class="pm-btn pm-btn--primary" disabled="@_saving"><i class="bi bi-check-lg" aria-hidden="true"></i> Save</button>
+                <button type="submit" class="pm-btn pm-btn--primary" disabled="@(_saving || _loading || _loadError is not null)"><i class="bi bi-check-lg" aria-hidden="true"></i> Save</button>
             </div>
         </section>
+
+        @if (!_loading && _loadError is null && _recordId == Guid.Empty)
+        {
+            <div class="alert alert-info" role="status">No mobile configuration is saved. Enter the settings to create one.</div>
+        }
 
         <section class="pm-kpi-strip" aria-label="Mobile KPIs">
             @KpiCard("all", "Readiness", ReadinessScore.ToString(), "Security and launch posture", "bi-shield-check", "pm-kpi--blue")
@@ -167,10 +172,10 @@
                             @foreach (var install in FilteredInstalls)
                             {
                                 <article class="pm-install-row" @onclick="() => SelectInstall(install)">
-                                    <div class="pm-install-platform"><i class="bi @(install.Category == "iOS" ? "bi-apple" : "bi-android2")" aria-hidden="true"></i></div>
-                                    <div><strong>@install.Name</strong><span>@install.Owner - @install.Detail</span></div>
+                                    <div class="pm-install-platform"><i class="bi @(install.Platform == "iOS" ? "bi-apple" : "bi-phone")" aria-hidden="true"></i></div>
+                                    <div><strong>@install.DeviceModel</strong><span>@install.UserName - @install.AccountName</span></div>
                                     <span class="pm-status pm-status--@CssSafe(install.Status)">@install.Status</span>
-                                    <strong>@install.Count.ToString("N0")</strong>
+                                    <strong>@install.AppVersion</strong>
                                 </article>
                             }
                         </div>
@@ -202,7 +207,7 @@
                     }
                     else
                     {
-                        <div class="pm-selected-install"><strong>@_selectedInstall.Name</strong><span>@_selectedInstall.Owner</span><span>@_selectedInstall.Category - @_selectedInstall.Detail</span><small>@Temporal.Format(_selectedInstall.EventDateUtc)</small></div>
+                        <div class="pm-selected-install"><strong>@_selectedInstall.DeviceModel</strong><span>@_selectedInstall.UserName</span><span>@_selectedInstall.Platform - @_selectedInstall.AccountName</span><small>@Temporal.Format(_selectedInstall.InstalledDateUtc)</small></div>
                     }
                 </section>
             </aside>
@@ -226,24 +231,24 @@
     private MobileForm _form = new();
     private readonly List<MobileToggleModel> _notifications = [];
     private readonly List<MobileFeatureModel> _features = [];
-    private readonly List<PortalMetricRecordDto> _installs = [];
-    private PortalMetricRecordDto? _selectedInstall;
+    private readonly List<PortalMobileInstallDto> _installs = [];
+    private PortalMobileInstallDto? _selectedInstall;
 
     private TabDef[] Tabs => [new("all", "All", "bi-stack"), new("identity", "Identity", "bi-phone"), new("security", "Security", "bi-shield-lock"), new("features", "Features", "bi-grid-3x3-gap"), new("notifications", "Push", "bi-bell"), new("adoption", "Adoption", "bi-graph-up-arrow")];
     private int EnabledFeatureCount => _features.Count(f => f.Enabled);
     private int EnabledNotificationCount => _notifications.Count(n => n.Enabled);
     private int SecurityControlCount => (_form.BiometricLogin ? 1 : 0) + (_form.ForceAppLock ? 1 : 0) + (_form.RequireMfaOnMobile ? 1 : 0);
-    private int TotalInstalls => _installs.Sum(i => i.Count);
-    private int IosInstalls => _installs.Where(i => i.Category == "iOS").Sum(i => i.Count);
-    private int AndroidInstalls => _installs.Where(i => i.Category == "Android").Sum(i => i.Count);
+    private int TotalInstalls => _installs.Count;
+    private int IosInstalls => _installs.Count(i => i.Platform == "iOS");
+    private int AndroidInstalls => _installs.Count(i => i.Platform == "Android");
     private int ReadinessScore => Math.Clamp(40 + EnabledFeatureCount * 7 + EnabledNotificationCount * 5 + SecurityControlCount * 10 - (_form.LockTimeoutMinutes > 30 ? 8 : 0), 0, 100);
     private IEnumerable<Signal> ImportanceSignals => BuildImportanceSignals();
     private IEnumerable<MobileFeatureModel> FilteredFeatures => _kpiFilter == "features" || _kpiFilter is null || _kpiFilter == "all" ? _features.OrderByDescending(f => f.Enabled).ThenBy(f => f.Name) : _features.Where(f => f.Enabled).OrderBy(f => f.Name);
     private IEnumerable<MobileToggleModel> FilteredNotifications => _kpiFilter == "notifications" || _kpiFilter is null || _kpiFilter == "all" ? _notifications.OrderByDescending(n => n.Enabled).ThenBy(n => n.Name) : _notifications.Where(n => n.Enabled).OrderBy(n => n.Name);
-    private IEnumerable<PortalMetricRecordDto> FilteredInstalls => _kpiFilter switch
+    private IEnumerable<PortalMobileInstallDto> FilteredInstalls => _kpiFilter switch
     {
-        "ios" => _installs.Where(i => i.Category == "iOS"),
-        "android" => _installs.Where(i => i.Category == "Android"),
+        "ios" => _installs.Where(i => i.Platform == "iOS"),
+        "android" => _installs.Where(i => i.Platform == "Android"),
         _ => _installs
     };
 
@@ -261,18 +266,20 @@
         _loadError = null;
         try
         {
-            var settings = await Api.GetPortalMobileSettingsAsync(_tenantId) ?? new PortalMobileSettingsDto();
-            var records = await Api.SearchPortalAdminRecordsAsync(_tenantId, "PortalMobile");
-            var installs = await Api.SearchPortalMetricRecordsAsync(_tenantId, "PortalMobileInstall");
-            _recordId = records?.Items.FirstOrDefault(r => r.Code == "mobile")?.PortalAdminRecordId ?? records?.Items.FirstOrDefault()?.PortalAdminRecordId ?? Guid.Empty;
-            _form = MobileForm.FromDto(settings);
+            var settings = await Api.GetPortalMobileSettingsAsync(_tenantId);
+            var records = settings is null ? null : await Api.SearchPortalAdminRecordsAsync(_tenantId, "PortalMobile");
+            var installs = await Api.SearchPortalMobileInstallsAsync(_tenantId);
+            _recordId = records?.Items.FirstOrDefault(r => r.Code == "mobile")?.PortalAdminRecordId ?? Guid.Empty;
+            if (settings is not null && _recordId == Guid.Empty)
+                throw new InvalidOperationException("The saved mobile configuration could not be identified.");
+            _form = settings is null ? new MobileForm() : MobileForm.FromDto(settings);
             _notifications.Clear();
-            _notifications.AddRange(settings.Notifications.Select(MobileToggleModel.FromDto));
+            if (settings is not null) _notifications.AddRange(settings.Notifications.Select(MobileToggleModel.FromDto));
             _features.Clear();
-            _features.AddRange(settings.Features.Select(MobileFeatureModel.FromDto));
+            if (settings is not null) _features.AddRange(settings.Features.Select(MobileFeatureModel.FromDto));
             _installs.Clear();
             _installs.AddRange(installs?.Items ?? []);
-            _selectedInstall = _installs.FirstOrDefault(i => i.Id == _selectedInstall?.Id) ?? _installs.OrderByDescending(i => i.EventDateUtc).FirstOrDefault();
+            _selectedInstall = _installs.FirstOrDefault(i => i.Id == _selectedInstall?.Id) ?? _installs.OrderByDescending(i => i.InstalledDateUtc).FirstOrDefault();
         }
         catch (Exception ex)
         {
@@ -287,6 +294,7 @@
 
     private async Task SaveAsync()
     {
+        if (_loading || _saving || _loadError is not null) return;
         _saving = true;
         try
         {
@@ -334,7 +342,7 @@
     private void SetKpiFilter(string key) { _kpiFilter = key == "all" || _kpiFilter == key ? null : key; if (key is "features" or "notifications" or "security") _activeTab = key; if (key is "ios" or "android") _activeTab = "adoption"; }
     private string TabCount(string key) => key switch { "all" => (_features.Count + _notifications.Count).ToString(), "identity" => "5", "security" => SecurityControlCount.ToString(), "features" => EnabledFeatureCount.ToString(), "notifications" => EnabledNotificationCount.ToString(), "adoption" => TotalInstalls.ToString("N0"), _ => string.Empty };
     private void ToggleFeature(MobileFeatureModel feature) => feature.Enabled = !feature.Enabled;
-    private void SelectInstall(PortalMetricRecordDto install) => _selectedInstall = install;
+    private void SelectInstall(PortalMobileInstallDto install) => _selectedInstall = install;
     private void OpenPreview() => _showPreview = true;
     private void ClosePreview() => _showPreview = false;
     private void OpenInstalls() => Nav.NavigateTo("/portal/mobile-installs");
@@ -399,7 +407,6 @@
                         <div class="pm-phone-card"><i class="bi @feature.Icon" aria-hidden="true"></i><span>@feature.Name</span></div>
                     }
                 </div>
-                <div class="pm-phone-policy-card"><strong>Active Policies</strong><span><i class="bi bi-house"></i> Homeowners - Expires Jan 2026</span><span><i class="bi bi-car-front"></i> Auto - Expires Mar 2026</span></div>
                 @if (_form.BiometricLogin)
                 {
                     <div class="pm-phone-badge"><i class="bi bi-fingerprint" aria-hidden="true"></i> Biometric login active</div>

@@ -18,16 +18,16 @@ public sealed class AlertService : IAlertService
     public Task<AlertDto?> GetByIdAsync(Guid alertId, CancellationToken cancellationToken = default)
         => _repository.GetByIdAsync(alertId, cancellationToken);
 
-    public Task AcknowledgeAsync(Guid alertId, AcknowledgeAlertRequest request, CancellationToken cancellationToken = default)
+    public Task<bool> AcknowledgeAsync(Guid alertId, AcknowledgeAlertRequest request, CancellationToken cancellationToken = default)
         => _repository.AcknowledgeAsync(alertId, request, cancellationToken);
 
-    public Task ResolveAsync(Guid alertId, ResolveAlertRequest request, CancellationToken cancellationToken = default)
+    public Task<bool> ResolveAsync(Guid alertId, ResolveAlertRequest request, CancellationToken cancellationToken = default)
         => _repository.ResolveAsync(alertId, request, cancellationToken);
 
-    public Task AssignAsync(Guid alertId, AssignAlertRequest request, CancellationToken cancellationToken = default)
+    public Task<bool> AssignAsync(Guid alertId, AssignAlertRequest request, CancellationToken cancellationToken = default)
         => _repository.AssignAsync(alertId, request, cancellationToken);
 
-    public Task EscalateAsync(Guid alertId, EscalateAlertRequest request, CancellationToken cancellationToken = default)
+    public Task<bool> EscalateAsync(Guid alertId, EscalateAlertRequest request, CancellationToken cancellationToken = default)
         => _repository.EscalateAsync(alertId, request, cancellationToken);
 
     public Task<int> GetOpenCountAsync(CancellationToken cancellationToken = default)

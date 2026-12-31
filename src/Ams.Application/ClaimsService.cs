@@ -61,11 +61,11 @@ public sealed class ClaimsService : IClaimsService
     public Task<CatastrophePageDto> GetCatastrophePageAsync(Guid tenantId, Guid? catEventId, CancellationToken cancellationToken = default)
         => _repository.GetCatastrophePageAsync(tenantId, catEventId, cancellationToken);
 
-    public Task MarkAffectedInsuredContactedAsync(Guid affectedInsuredId, CancellationToken cancellationToken = default)
-        => _repository.MarkAffectedInsuredContactedAsync(affectedInsuredId, cancellationToken);
+    public Task<bool> MarkAffectedInsuredContactedAsync(Guid tenantId, Guid affectedInsuredId, CancellationToken cancellationToken = default)
+        => _repository.MarkAffectedInsuredContactedAsync(tenantId, affectedInsuredId, cancellationToken);
 
-    public Task<int> ApplyGeoTagAsync(Guid catEventId, string? states, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default)
-        => _repository.ApplyGeoTagAsync(catEventId, states, counties, zips, lob, minTiv, cancellationToken);
+    public Task<int?> ApplyGeoTagAsync(Guid tenantId, Guid catEventId, string? counties, string? zips, string? lob, decimal? minTiv, CancellationToken cancellationToken = default)
+        => _repository.ApplyGeoTagAsync(tenantId, catEventId, counties, zips, lob, minTiv, cancellationToken);
 
     public Task<int> SendCatBlastAsync(CatBlastRequest request, CancellationToken cancellationToken = default)
         => _repository.SendCatBlastAsync(request, cancellationToken);
@@ -87,4 +87,5 @@ public sealed class ClaimsService : IClaimsService
     public Task<Guid> LinkDocumentAsync(LinkClaimDocumentRequest request, CancellationToken cancellationToken = default) => _repository.LinkDocumentAsync(request, cancellationToken);
     public Task<LossRunImportResultDto> ImportLossRunAsync(ImportLossRunRequest request, CancellationToken cancellationToken = default) => _repository.ImportLossRunAsync(request, cancellationToken);
     public Task<IReadOnlyList<LossRunDto>> GetLossRunsAsync(Guid tenantId, Guid? accountId, CancellationToken cancellationToken = default) => _repository.GetLossRunsAsync(tenantId, accountId, cancellationToken);
+    public Task<IReadOnlyList<LossRunLineDto>?> GetLossRunLinesAsync(Guid tenantId, Guid lossRunId, CancellationToken cancellationToken = default) => _repository.GetLossRunLinesAsync(tenantId, lossRunId, cancellationToken);
 }

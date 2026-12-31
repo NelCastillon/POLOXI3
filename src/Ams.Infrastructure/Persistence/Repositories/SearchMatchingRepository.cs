@@ -31,6 +31,8 @@ SELECT
  (SELECT MAX(StartedDateUtc) FROM Search.MatchExecution WHERE TenantId=@TenantId AND IsDeleted=0) LastExecutionDateUtc,
  (SELECT MAX(CreatedDateUtc) FROM Search.SemanticQueryEvidence WHERE TenantId=@TenantId AND IsDeleted=0) LastSemanticEvidenceDateUtc,
  (SELECT MAX(CreatedDateUtc) FROM Search.MatchReviewDecision WHERE TenantId=@TenantId AND IsDeleted=0) LastReviewDecisionDateUtc;
+SELECT KindCode FROM Search.SettingKind WHERE TenantId IS NULL AND GroupCode=N'ALGORITHM' AND IsDeleted=0 ORDER BY SortOrder, KindCode;
+SELECT KindCode FROM Search.SettingKind WHERE TenantId IS NULL AND GroupCode=N'NORMALIZATION' AND IsDeleted=0 ORDER BY SortOrder, KindCode;
 """;
         using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         using var multi = await connection.QueryMultipleAsync(new CommandDefinition(sql, new { TenantId = tenantId }, cancellationToken: cancellationToken));
@@ -40,7 +42,13 @@ SELECT
         var terms = (await multi.ReadAsync<NormalizationTermSetting>()).AsList();
         var capabilities = (await multi.ReadAsync<SearchCapabilitySetting>()).AsList();
         var telemetry = await multi.ReadSingleAsync<SearchMatchingOperationalTelemetry>();
-        return new(profiles.Select(profile => new MatchProfileSetting(profile.MatchProfileId, profile.IsInherited, profile.ProfileCode, profile.EntityTypeCode, profile.DisplayName, profile.Description, profile.ExactThreshold, profile.StrongThreshold, profile.PossibleThreshold, profile.MaximumCandidates, profile.SemanticMaximumConcepts, profile.RequiresReview, profile.IsActive, profile.RowVersion, rules.Where(rule => rule.MatchProfileId == profile.MatchProfileId).ToList())).ToList(), algorithms, terms, capabilities, telemetry);
+        var algorithmKinds = (await multi.ReadAsync<string>()).AsList();
+        var normalizationKinds = (await multi.ReadAsync<string>()).AsList();
+        return new(profiles.Select(profile => new MatchProfileSetting(profile.MatchProfileId, profile.IsInherited, profile.ProfileCode, profile.EntityTypeCode, profile.DisplayName, profile.Description, profile.ExactThreshold, profile.StrongThreshold, profile.PossibleThreshold, profile.MaximumCandidates, profile.SemanticMaximumConcepts, profile.RequiresReview, profile.IsActive, profile.RowVersion, rules.Where(rule => rule.MatchProfileId == profile.MatchProfileId).ToList())).ToList(), algorithms, terms, capabilities, telemetry)
+        {
+            AlgorithmKinds = algorithmKinds,
+            NormalizationKinds = normalizationKinds
+        };
     }
 
     public async Task<SemanticPreprocessingSettings> GetSemanticPreprocessingSettingsAsync(Guid tenantId, CancellationToken cancellationToken = default)

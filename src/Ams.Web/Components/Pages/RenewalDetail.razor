@@ -27,6 +27,11 @@
             <span>Syncing policy, retention, quote, risk, and task workflow.</span>
         </section>
     }
+    else if (_loadError is not null)
+    {
+        <div class="alert alert-danger rdf-error-banner" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div>
+        <button type="button" class="um-btn um-btn-ghost" @onclick="Refresh">Retry</button>
+    }
     else if (_renewal is null)
     {
         <section class="rdf-empty-state">
@@ -102,7 +107,15 @@
                 @if (_tab == "snapshot")
                 {
                     <section class="rdf-tab-body">
-                        <div class="rdf-section-head"><div><h2>Policy snapshot</h2><p>Most important identity, premium, team, term, and coverage information for renewal execution.</p></div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo($"/policies/{_renewal.PolicyId}")'>Open Policy</button></div>
+                        <div class="rdf-section-head"><div><h2>Policy snapshot</h2><p>Recorded policy, premium, and assignment details.</p></div><button type="button" class="um-btn um-btn-ghost um-btn-sm" disabled="@(_renewal.PolicyId == Guid.Empty)" @onclick='() => Nav.NavigateTo($"/policies/{_renewal.PolicyId}")'>Open Policy</button></div>
+                        <section class="rdf-info-card">
+                            <h3>Retention offers</h3>
+                            @if (_offers.Count == 0) { <p>No offers recorded for this case.</p> }
+                            @foreach (var offer in _offers)
+                            {
+                                <div class="rdf-field-row" @key="offer.RetentionOfferId"><span>@offer.OfferName · @offer.OfferType</span><strong>@offer.Status · @SignedMoney(offer.PremiumImpact)</strong></div>
+                            }
+                        </section>
                         <div class="rdf-summary-grid">
                             @InfoCard("Policy Identity", "bi-clipboard-data", new[] { Field("Policy Number", _renewal.PolicyNumber), Field("Line of Business", _renewal.Lob), Field("Carrier", _renewal.Carrier), Field("Program", _renewal.Program), Field("Policy Status", _renewal.PolicyStatus), Field("Policy Type", _renewal.PolicyType) })
                             @InfoCard("Term Dates", "bi-calendar-range", new[] { Field("Effective Date", DateText(_renewal.EffDate)), Field("Expiration Date", DateText(_renewal.ExpiryDate)), Field("Days Remaining", DaysLabel(_renewal.DaysToExpiry)), Field("Term Length", $"{_renewal.TermMonths} months"), Field("Renewal Notice", _renewal.RenewalNoticeDate?.ToString("MM/dd/yyyy", CultureInfo.CurrentCulture) ?? "Not sent"), Field("Quote Due", _renewal.QuoteDueDate?.ToString("MM/dd/yyyy", CultureInfo.CurrentCulture) ?? "Not set") })
@@ -170,14 +183,14 @@
                 else if (_tab == "communications")
                 {
                     <section class="rdf-tab-body">
-                        <div class="rdf-section-head"><div><h2>Communication log</h2><p>@_comms.Count client, carrier, and internal renewal touchpoint(s).</p></div><div class="rdf-head-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NewMessage">New Message</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="LogCall">Log Call</button></div></div>
-                        <div class="rdf-timeline">@foreach (var c in _comms.OrderByDescending(c => c.SentAt)) { <article class="rdf-timeline-item"><span class="rdf-timeline-dot rdf-comm-@Slug(c.Channel)"><i class="bi @CommIcon(c.Channel)" aria-hidden="true"></i></span><div><header><strong>@c.Subject</strong><span>@Temporal.Format(c.SentAt)</span></header><p><span class="rdf-status rdf-status-@Slug(c.Channel)">@c.Channel</span> <span class="rdf-status rdf-status-@Slug(c.Direction)">@c.Direction</span> <span class="rdf-status rdf-status-@Slug(c.Status)">@c.Status</span></p><small>From @c.From to @c.To - by @c.CreatedBy</small>@if (!string.IsNullOrWhiteSpace(c.Notes)) { <p>@c.Notes</p> }</div></article> }</div>
+                        <div class="rdf-section-head"><div><h2>Renewal activity log</h2><p>@_comms.Count recorded activities.</p></div><div class="rdf-head-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="NewMessage">New Message</button><a class="um-btn um-btn-primary um-btn-sm" href="/renewals/activities">Activities</a></div></div>
+                        <div class="rdf-timeline">@foreach (var c in _comms.OrderByDescending(c => c.SentAt)) { <article class="rdf-timeline-item"><span class="rdf-timeline-dot rdf-comm-@Slug(c.Channel)"><i class="bi @CommIcon(c.Channel)" aria-hidden="true"></i></span><div><header><strong>@c.Subject</strong><span>@Temporal.Format(c.SentAt)</span></header><p><span class="rdf-status rdf-status-@Slug(c.Channel)">@c.Channel</span> <span class="rdf-status rdf-status-@Slug(c.Status)">@c.Status</span></p><small>Recorded by @c.CreatedBy</small>@if (!string.IsNullOrWhiteSpace(c.Notes)) { <p>@c.Notes</p> }</div></article> }</div>
                     </section>
                 }
                 else
                 {
                     <section class="rdf-tab-body">
-                        <div class="rdf-section-head"><div><h2>Quote options</h2><p>@_quotes.Count(q => q.Status == "Quoted") quote(s) received. Select the best option for proposal or binding.</p></div><div class="rdf-head-actions"><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick='() => Nav.NavigateTo($"/quotes/proposal/{_renewal.PolicyId}")'>Build Proposal</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick='() => Nav.NavigateTo("/quotes/bind")'>Bind</button></div></div>
+                        <div class="rdf-section-head"><div><h2>Quote options</h2><p>Review pricing and proposal actions on the linked renewal submission.</p></div><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick="OpenLinkedQuotes">Review submission quotes</button></div>
                         <div class="rdf-quote-grid">@foreach (var q in _quotes) { <article class="rdf-quote-card @(q.IsRecommended ? "rdf-quote-rec" : string.Empty) @(q.IsSelected ? "rdf-quote-selected" : string.Empty)">@if (q.IsRecommended) { <span class="rdf-rec-badge"><i class="bi bi-trophy-fill" aria-hidden="true"></i> Recommended</span> }<header><strong>@q.Carrier</strong><span class="rdf-status rdf-status-@Slug(q.Status)">@q.Status</span></header><div class="rdf-quote-prem">@(q.QuotedPremium.HasValue ? Money(q.QuotedPremium.Value) : "Pending")</div>@if (q.QuotedPremium.HasValue) { var d = q.QuotedPremium.Value - _renewal.CurrentPremium; <p class="@DeltaClass(d)">@SignedMoney(d) vs current (@SignedPct(d / _renewal.CurrentPremium * 100m))</p> }<div class="rdf-quote-meta">@if (!string.IsNullOrWhiteSpace(q.QuoteNumber)) { <span>@q.QuoteNumber</span> }@if (q.ExpiryDate.HasValue) { <span>Exp @q.ExpiryDate.Value.ToString("MM/dd/yy", CultureInfo.CurrentCulture)</span> }</div><div class="rdf-chip-row">@foreach (var feat in q.Features) { <span>@feat</span> }</div><p>@q.Notes</p><footer><button type="button" class="um-btn @(q.IsSelected ? "um-btn-success" : "um-btn-ghost") um-btn-sm" @onclick="() => SelectRenewalQuote(q)"><i class="bi @(q.IsSelected ? "bi-check-circle-fill" : "bi-circle")" aria-hidden="true"></i> @(q.IsSelected ? "Selected" : "Select")</button><button type="button" class="um-btn um-btn-primary um-btn-sm" @onclick='() => Nav.NavigateTo("/quotes/bind")'>Bind</button></footer></article> }</div>
                     </section>
                 }
@@ -239,6 +252,8 @@
     private readonly List<RetentionAction> _retentionActions = [];
     private readonly List<RenewalTask> _tasks = [];
     private readonly List<CommRow> _comms = [];
+    private IReadOnlyList<RenewalRetentionOfferDto> _offers = [];
+    private int _loadVersion;
     private readonly List<QuoteOption> _quotes = [];
     private readonly List<CovHighlight> _policyCoverages = [];
 
@@ -246,7 +261,7 @@
     private readonly string[] _stageOptions = ["Not Started", "In Progress", "Quoted", "Renewed", "Lost", "Non-Renewed"];
     private RenewalRetentionCaseDto? _case;
 
-    private int RetentionProb => _renewal is null ? 0 : Math.Clamp(100 - _renewal.RetentionRiskScore, 0, 100);
+    private int RetentionProb => _case?.RetentionProbability ?? 0;
     private int OpenTaskCount => _tasks.Count(t => !t.Complete);
     private int CompletedTaskCount => _tasks.Count(t => t.Complete);
     private int OverdueTaskCount => _tasks.Count(t => t.IsDue);
@@ -254,7 +269,7 @@
     private string ToastIcon => _toastKind switch { "danger" => "bi-exclamation-triangle-fill", "warning" => "bi-exclamation-circle-fill", _ => "bi-check-circle-fill" };
     private string LastTouchLabel => _comms.Count == 0 ? "none" : Temporal.Format(_comms.Max(c => c.SentAt), "MMM d");
     private string PremiumDelta => _renewal?.ProjectedPremium.HasValue == true ? SignedMoney(_renewal.ProjectedPremium.Value - _renewal.CurrentPremium) : "-";
-    private string NextBestAction => OverdueTaskCount > 0 ? "Clear overdue renewal tasks before proposal delivery." : _renewal?.RetentionRiskScore >= 70 ? "Schedule executive retention outreach and compare competitive coverage." : _quotes.Any(q => q.IsRecommended) ? "Review the recommended quote and build the client proposal." : "Continue monitoring carrier responses and client sentiment.";
+    private string NextBestAction => string.IsNullOrWhiteSpace(_case?.NextBestAction) ? "No next action recorded." : _case.NextBestAction;
 
     private IReadOnlyList<Metric> Metrics => _renewal is null ? [] :
     [
@@ -281,14 +296,20 @@
 
     private async Task LoadAsync()
     {
+        var version = ++_loadVersion;
+        var id = RenewalId;
+        _renewal = null;
+        _case = null;
+        _offers = [];
+        ClearDetailCollections();
         _loading = true;
         _loadError = null;
         try
         {
             await Temporal.InitializeAsync();
-            ClearDetailCollections();
-            var detail = await Api.GetRenewalRetentionDetailAsync(RenewalId);
-            if (detail is not null && detail.Case.RetentionCaseId != Guid.Empty)
+            var detail = await Api.GetRenewalRetentionDetailAsync(id);
+            if (version != _loadVersion) return;
+            if (detail is not null && detail.Case.RetentionCaseId == id && detail.Case.TenantId == _tenantId)
             {
                 ApplyRetentionDetail(detail);
                 ShowToast("Renewal retention workflow synced successfully.", "success");
@@ -300,12 +321,13 @@
         }
         catch (Exception ex)
         {
+            if (version != _loadVersion) return;
             _loadError = $"Failed to sync renewal workflow: {ex.Message}";
             ShowToast($"Renewal detail sync failed: {ex.Message}", "danger");
         }
         finally
         {
-            _loading = false;
+            if (version == _loadVersion) _loading = false;
         }
     }
 
@@ -313,6 +335,7 @@
     {
         var c = detail.Case;
         _case = c;
+        _offers = detail.Offers;
         _renewal ??= new RenewalModel();
         _renewal.RenewalId = c.RetentionCaseId;
         _renewal.PolicyId = c.PolicyId ?? Guid.Empty;
@@ -332,10 +355,7 @@
 
         foreach (var activity in detail.Activities.OrderByDescending(a => a.ActivityDateUtc))
         {
-            if (_comms.All(x => x.Subject != activity.Subject))
-            {
-            _comms.Add(new CommRow { Channel = activity.ActivityType, Direction = "Internal", Subject = activity.Subject, From = activity.CreatedByName, To = c.AccountName, Status = activity.Outcome, SentAt = activity.ActivityDateUtc, CreatedBy = activity.CreatedByName, Notes = activity.Notes ?? string.Empty });
-            }
+            _comms.Add(new CommRow { Channel = activity.ActivityType, Subject = activity.Subject, Status = activity.Outcome, SentAt = activity.ActivityDateUtc, CreatedBy = activity.CreatedByName, Notes = activity.Notes ?? string.Empty });
         }
 
     }

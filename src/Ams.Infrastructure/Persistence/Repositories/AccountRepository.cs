@@ -165,8 +165,10 @@ WHERE AccountId = @Id AND IsDeleted = 0;";
            OR MainEmail LIKE '%' + @SearchTerm + '%'
           )
 )
-SELECT * FROM Paged
-ORDER BY CreatedDateUtc DESC
+SELECT p.*, (SELECT MAX(a.OccurredAtUtc) FROM Client.AccountActivity a
+             WHERE a.TenantId=p.TenantId AND a.AccountId=p.AccountId AND a.IsDeleted=0) AS LastActivityDate
+FROM Paged p
+ORDER BY CreatedDateUtc DESC, AccountId DESC
 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 SELECT COUNT(*) FROM Client.Account
 WHERE TenantId = @TenantId AND IsDeleted = 0
@@ -340,12 +342,20 @@ WHERE AccountId = @Id AND TenantId = @TenantId AND IsDeleted = 0;";
     public async Task DeleteAsync(Guid id, Guid? userId = null, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+DECLARE @TenantId uniqueidentifier=(SELECT TenantId FROM Client.Account WITH(UPDLOCK,HOLDLOCK) WHERE AccountId=@Id AND IsDeleted=0);
+IF @TenantId IS NULL THROW 53440,'Account is no longer available.',1;
+DECLARE @Targets TABLE(Id uniqueidentifier PRIMARY KEY);
+INSERT @Targets VALUES(@Id);
+" + CrmRelationshipGuards.Account + @"
 UPDATE Client.Account
 SET IsDeleted = 1,
     StatusCode = 'Inactive',
     ModifiedDateUtc = SYSUTCDATETIME(),
     ModifiedByUserId = @UserId
-WHERE AccountId = @Id AND IsDeleted = 0;";
+WHERE AccountId = @Id AND TenantId=@TenantId AND IsDeleted = 0;
+COMMIT;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await cn.ExecuteAsync(new CommandDefinition(sql, new { Id = id, UserId = userId }, cancellationToken: cancellationToken));

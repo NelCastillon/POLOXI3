@@ -22,6 +22,7 @@ public sealed class DuplicateSearchRequest
 
 public sealed class DuplicateScanRequest
 {
+    public string? EntityType { get; set; }
     [Required]
     public Guid TenantId { get; set; }
 
@@ -32,6 +33,7 @@ public sealed record DuplicateScanSource(Guid EntityId, string EntityTypeCode, I
 
 public sealed class DuplicateSetPrimaryRequest
 {
+    public Guid TenantId { get; set; }
     [Required]
     public Guid PrimaryRecordId { get; set; }
 
@@ -40,6 +42,8 @@ public sealed class DuplicateSetPrimaryRequest
 
 public sealed class DuplicateResolveRequest
 {
+    public Guid TenantId { get; set; }
+    public Guid? ExpectedPrimaryRecordId { get; set; }
     public Guid? ResolvedByUserId { get; set; }
 
     [StringLength(500)]

@@ -795,7 +795,7 @@ public sealed class UpsertPolicyRegisterRequest
     public DateTime ExpirationDate { get; set; }
 
     [Range(0, 999999999999)]
-    public decimal WrittenPremium { get; set; }
+    public decimal? WrittenPremium { get; set; }
 
     [Range(0, 999999999999)]
     public decimal AnnualPremium { get; set; }

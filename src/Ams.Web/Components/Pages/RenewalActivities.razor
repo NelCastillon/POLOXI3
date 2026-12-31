@@ -320,8 +320,10 @@
     private readonly List<ActivityToast> _toasts = [];
 
     private readonly TabDef[] _tabs = [new("feed", "Activity Feed", "bi-lightning"), new("worklist", "Worklist", "bi-table"), new("tasks", "Open Tasks", "bi-check2-square"), new("analytics", "Analytics", "bi-bar-chart")];
-    private readonly string[] _activityTypes = ["Call", "Email", "Meeting", "Task", "Note", "Remarket", "Escalation", "Offer", "Bind"];
-    private readonly string[] _outcomes = ["Completed", "Left Message", "Client Responded", "Needs Follow-Up", "Escalated", "Scheduled", "Sent", "No Response"];
+    private IReadOnlyList<RenewalWorkflowOptionDto> _options = [];
+    private IEnumerable<string> Values(string group) => _options.Where(x => x.OptionGroupCode == group).OrderByDescending(x => x.IsDefault).ThenBy(x => x.SortOrder).Select(x => x.OptionCode);
+    private IEnumerable<string> _activityTypes => Values("ActivityType");
+    private IEnumerable<string> _outcomes => Values("ActivityOutcome");
 
     private List<ActivityRow> Rows => _activities.Select(MapActivity).ToList();
     private List<ActivityRow> Filtered => Rows.Where(r =>
@@ -367,7 +369,8 @@
         try
         {
             _userContext ??= await CurrentUser.RequireAsync();
-            var data = await Api.GetRenewalRetentionCenterAsync(_userContext.TenantId) ?? new RenewalRetentionCenterDto();
+            var data = await Api.GetRenewalRetentionCenterAsync(_userContext.TenantId) ?? throw new InvalidOperationException("Renewal data was not returned.");
+            _options = data.Options;
             _cases = data.Cases.ToList();
             _activities = data.Activities.ToList();
             _offers = data.Offers.ToList();
@@ -424,14 +427,14 @@
             return;
         }
 
-        _activityForm = new ActivityForm { RetentionCaseId = _selected?.RetentionCaseId ?? _cases.OrderBy(c => c.ExpirationDate).First().RetentionCaseId, ActivityDateUtc = DateTime.UtcNow, ActivityType = "Call", Outcome = "Completed", Subject = string.Empty };
+        _activityForm = new ActivityForm { RetentionCaseId = _selected?.RetentionCaseId ?? _cases.OrderBy(c => c.ExpirationDate).First().RetentionCaseId, ActivityDateUtc = DateTime.UtcNow, ActivityType = _activityTypes.FirstOrDefault() ?? string.Empty, Outcome = _outcomes.FirstOrDefault() ?? string.Empty, Subject = string.Empty };
         _showActivityDialog = true;
     }
 
     private void OpenFollowUp(ActivityRow row)
     {
         _selected = row;
-        _activityForm = new ActivityForm { RetentionCaseId = row.RetentionCaseId, ActivityType = row.ActivityType == "Task" ? "Call" : "Task", Outcome = "Needs Follow-Up", Subject = $"Follow-up: {row.Subject}", Notes = row.AccountName, ActivityDateUtc = DateTime.UtcNow };
+        _activityForm = new ActivityForm { RetentionCaseId = row.RetentionCaseId, ActivityType = _activityTypes.FirstOrDefault(x => x == "Task") ?? _activityTypes.FirstOrDefault() ?? string.Empty, Outcome = _outcomes.FirstOrDefault(x => x == "Needs Follow-Up") ?? string.Empty, Subject = $"Follow-up: {row.Subject}", Notes = row.AccountName, ActivityDateUtc = DateTime.UtcNow };
         _showActivityDialog = true;
     }
 

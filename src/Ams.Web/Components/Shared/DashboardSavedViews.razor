@@ -1,0 +1,78 @@
+@namespace Ams.Web.Components.Shared
+@inject ApiClient Api
+
+<section class="dashboard-view-tools" aria-label="Personal saved views">
+    <label>Saved view
+        <select class="form-select" disabled="@(_busy || _views.Count == 0)" @bind="_selected">
+            <option value="">Choose a saved view</option>
+            @foreach (var view in _views)
+            {
+                <option value="@view.ViewName">@view.ViewName</option>
+            }
+        </select>
+    </label>
+    <button type="button" class="um-btn um-btn-ghost" disabled="@(_busy || _selected.Length == 0)" @onclick="ApplyAsync">Apply view</button>
+    <label>Save or update by name
+        <input class="form-control" maxlength="80" @bind="_name" @bind:event="oninput" placeholder="Personal view name" />
+    </label>
+    <button type="button" class="um-btn um-btn-primary" disabled="@(_busy || string.IsNullOrWhiteSpace(_name))" @onclick="SaveAsync">Save current view</button>
+    @if (_error is not null)
+    {
+        <p class="text-danger mb-0" role="alert">@_error</p>
+    }
+    else if (_message is not null)
+    {
+        <p class="text-body-secondary mb-0" role="status">@_message</p>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid TenantId { get; set; }
+    [Parameter, EditorRequired] public string DashboardCode { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public Func<string, SaveDashboardViewRequest> Capture { get; set; } = default!;
+    [Parameter, EditorRequired] public EventCallback<DashboardSavedViewDto> Apply { get; set; }
+
+    private List<DashboardSavedViewDto> _views = [];
+    private string _name = string.Empty;
+    private string _selected = string.Empty;
+    private string? _message;
+    private string? _error;
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _busy = true;
+        try { await ReloadAsync(); }
+        catch (Exception ex) { _error = $"Unable to load saved views: {ex.Message}"; }
+        finally { _busy = false; }
+    }
+
+    private async Task ReloadAsync() => _views = await Api.GetDashboardSavedViewsAsync(TenantId, DashboardCode) ?? [];
+
+    private async Task ApplyAsync()
+    {
+        if (_views.FirstOrDefault(view => view.ViewName == _selected) is not { } view) return;
+        await Apply.InvokeAsync(view);
+        _name = view.ViewName;
+        _error = null;
+        _message = $"Applied {view.ViewName}.";
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_name)) return;
+        _busy = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            var name = _name.Trim();
+            await Api.SaveDashboardViewAsync(TenantId, DashboardCode, Capture(name));
+            _message = $"Saved {name}.";
+            await ReloadAsync();
+            _selected = _views.FirstOrDefault(view => string.Equals(view.ViewName, name, StringComparison.OrdinalIgnoreCase))?.ViewName ?? string.Empty;
+        }
+        catch (Exception ex) { _error = _message is null ? $"Unable to save the view: {ex.Message}" : $"View saved, but the list could not refresh: {ex.Message}"; }
+        finally { _busy = false; }
+    }
+}

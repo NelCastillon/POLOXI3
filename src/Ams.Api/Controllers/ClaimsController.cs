@@ -133,6 +133,14 @@ public sealed class ClaimsController : ControllerBase
     public async Task<IActionResult> GetLossRuns([FromQuery] Guid tenantId, [FromQuery] Guid? accountId, CancellationToken cancellationToken)
         => TryTenant(tenantId, out var denied) ? Ok(await _service.GetLossRunsAsync(tenantId, accountId, cancellationToken)) : denied;
 
+    [HttpGet("loss-runs/{id:guid}/lines")]
+    public async Task<IActionResult> GetLossRunLines(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
+    {
+        if (!TryTenant(tenantId, out var denied)) return denied;
+        var lines = await _service.GetLossRunLinesAsync(tenantId, id, cancellationToken);
+        return lines is null ? NotFound() : Ok(lines);
+    }
+
     [HttpPost("loss-runs/import")]
     public async Task<IActionResult> ImportLossRun([FromBody] ImportLossRunRequest request, CancellationToken cancellationToken)
     {
@@ -156,23 +164,27 @@ public sealed class ClaimsController : ControllerBase
         => TryTenant(tenantId, out var denied) ? Ok(await _service.GetCatastrophePageAsync(tenantId, catEventId, cancellationToken)) : denied;
 
     [HttpPatch("cat/affected/{id:guid}/contacted")]
-    public async Task<IActionResult> MarkAffectedInsuredContacted(Guid id, CancellationToken cancellationToken)
+    public async Task<IActionResult> MarkAffectedInsuredContacted(Guid id, [FromQuery] Guid tenantId, CancellationToken cancellationToken)
     {
-        await _service.MarkAffectedInsuredContactedAsync(id, cancellationToken);
-        return NoContent();
+        if (!TryTenant(tenantId, out var denied)) return denied;
+        return await _service.MarkAffectedInsuredContactedAsync(tenantId, id, cancellationToken) ? NoContent() : NotFound();
     }
 
     [HttpPost("cat/events/{id:guid}/geo-tag")]
-    public async Task<IActionResult> ApplyGeoTag(Guid id, [FromBody] GeoTagRequest request, CancellationToken cancellationToken)
-        => Ok(new { Count = await _service.ApplyGeoTagAsync(id, request.States, request.Counties, request.Zips, request.Lob, request.MinTiv, cancellationToken) });
+    public async Task<IActionResult> ApplyGeoTag(Guid id, [FromQuery] Guid tenantId, [FromBody] GeoTagRequest request, CancellationToken cancellationToken)
+    {
+        if (!TryTenant(tenantId, out var denied)) return denied;
+        if (!string.IsNullOrWhiteSpace(request.States)) return BadRequest("Affected-insured records do not support state filtering. Use county or ZIP code.");
+        if (request.MinTiv < 0) return BadRequest("Minimum insured value cannot be negative.");
+        var count = await _service.ApplyGeoTagAsync(tenantId, id, request.Counties, request.Zips, request.Lob, request.MinTiv, cancellationToken);
+        return count.HasValue ? Ok(new { Count = count.Value }) : NotFound();
+    }
 
     [HttpPost("cat/events/{id:guid}/blast")]
-    public async Task<IActionResult> SendCatBlast(Guid id, [FromBody] CatBlastRequest request, CancellationToken cancellationToken)
+    public IActionResult SendCatBlast(Guid id, [FromBody] CatBlastRequest request)
     {
         if (!TryTenant(request.TenantId, out var denied)) return denied;
-        request.CatEventId = id;
-        request.SentBy = GetUserName();
-        return Ok(new { Count = await _service.SendCatBlastAsync(request, cancellationToken) });
+        return Problem(statusCode: StatusCodes.Status501NotImplemented, detail: "Catastrophe campaign delivery is not configured. No messages were sent.");
     }
 
     [HttpPost("cat/events/{id:guid}/fast-fnol")]

@@ -153,7 +153,7 @@
                             {
                                 <article class="bc-workflow-card @(_selected?.RowId == row.RowId ? "bc-workflow-card--selected" : null)" @onclick="() => SelectRow(row)">
                                     <div><strong>@Display(row.AccountName)</strong><span>@Display(row.QuoteNumber)</span></div>
-                                    <div><span>@Display(row.CarrierName)</span><span>@(row.AnnualPremium.ToString("C0"))</span></div>
+                            <div><span>@row.CarrierLabel</span><span>@(row.AnnualPremium.ToString("C0"))</span></div>
                                     <small>@Display(row.LineOfBusiness) - @(row.EffectiveDate.ToString("MMM d, yyyy"))</small>
                                 </article>
                             }
@@ -192,7 +192,7 @@
                                     <td>
                                         <div class="bc-qno">@Display(row.QuoteNumber)</div>
                                     </td>
-                                    <td>@Display(row.CarrierName)</td>
+                                <td>@row.CarrierLabel</td>
                                     <td>@LobChip(row.LineOfBusiness)</td>
                                     <td class="bc-num">@row.AnnualPremium.ToString("C0")</td>
                                     <td>@DateCell(row.EffectiveDate)</td>
@@ -227,7 +227,7 @@
                     <h3 class="bc-drawer-sec-head">Bind Details</h3>
                     @DrawRow("Submission", Display(_selected.SubmissionNumber))
                     @DrawRow("Quote", Display(_selected.QuoteNumber))
-                    @DrawRow("Carrier", Display(_selected.CarrierName))
+                        @DrawRow("Carrier", _selected.CarrierLabel)
                     @DrawRow("Line of Business", Display(_selected.LineOfBusiness))
                     @DrawRow("Annual Premium", _selected.AnnualPremium.ToString("C0"))
                     @DrawRow("Effective", _selected.EffectiveDate.ToString("MM/dd/yyyy"))
@@ -355,7 +355,7 @@
                     }
 
                     <div class="bc-drawer-actions">
-                        <button type="button" class="bc-btn bc-btn--primary" @onclick="() => OpenBindDialogAsync(_selected)" disabled="@(_selected.BindTransaction is not null || IsBound(_selected))">
+                        <button type="button" class="bc-btn bc-btn--primary" @onclick="() => OpenBindDialogAsync(_selected)" disabled="@(_selected.BindTransaction is not null || IsBound(_selected) || !_selected.HasCarrier)">
                             <i class="bi bi-shield-check" aria-hidden="true"></i> Create Bind Request
                         </button>
                         @if (_selected.BindTransaction is not null)
@@ -940,6 +940,12 @@
             return;
         }
 
+        if (!row.HasCarrier)
+        {
+            await ShowToastAsync("Carrier unresolved", "Verify the quote's carrier before requesting bind.", "enterprise-toast-danger");
+            return;
+        }
+
         acceptance ??= (await Api.GetClientAcceptancesAsync(row.SubmissionId, _currentUser.TenantId) ?? [])
             .Where(item => item.QuoteId == row.QuoteId && item.StatusCode == "Accepted" && !item.PolicyBindTransactionId.HasValue)
             .OrderByDescending(item => item.CreatedDateUtc)
@@ -1114,6 +1120,8 @@
         public Guid QuoteId { get; set; }
         public Guid CarrierId { get; set; }
         public string CarrierName { get; set; } = string.Empty;
+        public bool HasCarrier => CarrierId != Guid.Empty && !string.IsNullOrWhiteSpace(CarrierName);
+        public string CarrierLabel => HasCarrier ? CarrierName : "Carrier unresolved";
         public string QuoteNumber { get; set; } = string.Empty;
         public string QuoteStatus { get; set; } = string.Empty;
         public decimal AnnualPremium { get; set; }

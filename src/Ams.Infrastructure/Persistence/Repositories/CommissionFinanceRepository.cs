@@ -50,6 +50,7 @@ public sealed class CommissionFinanceRepository(ISqlConnectionFactory connection
     {
         const string sql = """
 SELECT OptionGroupCode GroupCode,OptionCode Code,DisplayName Label FROM Commission.CommissionAccountingOption WHERE TenantId=@TenantId AND IsDeleted=0 AND IsActive=1
+UNION ALL SELECT N'PayoutBatchStatus',s.StatusName,s.StatusName FROM Master.StatusCode s JOIN Master.StatusCategory c ON c.StatusCategoryId=s.StatusCategoryId WHERE c.CategoryCode=N'COMMISSION_PAYOUT' AND s.IsActive=1
 UNION ALL SELECT N'Currency',CurrencyCode,CurrencyName FROM Master.Currency WHERE IsActive=1;
 """;
         using var cn = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);

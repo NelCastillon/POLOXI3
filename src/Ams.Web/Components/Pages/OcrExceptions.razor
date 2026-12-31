@@ -7,6 +7,7 @@
 @inject CurrentUserContext CurrentUser
 @inject NavigationManager Nav
 @inject BreadcrumbService Breadcrumbs
+@inject IJSRuntime JS
 
 <PageTitle>OCR / Indexing Exceptions - AMS</PageTitle>
 
@@ -36,9 +37,6 @@
             </button>
             <button class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading">
                 <i class="bi bi-arrow-clockwise @(_loading ? "oe-spin" : null)" aria-hidden="true"></i> Refresh
-            </button>
-            <button class="um-btn um-btn-ghost" @onclick="RunBatchAiAsync" disabled="@_saving">
-                <i class="bi bi-stars" aria-hidden="true"></i> AI Batch Classify
             </button>
             <button class="um-btn um-btn-primary" @onclick="OpenCreate">
                 <i class="bi bi-plus-lg" aria-hidden="true"></i> Add Exception
@@ -104,7 +102,7 @@
         @WorkflowCard("Capture", "Intake", "Files enter the indexing exception queue", "bi-inbox", string.Empty)
         @WorkflowCard("Analyze", "AI Review", "Document intelligence suggests metadata", "bi-stars", "confident")
         @WorkflowCard("Classify", "Manual Indexing", "Staff resolves category and entity gaps", "bi-tags", "review")
-        @WorkflowCard("Reprocess", "OCR Retry", "Low-quality documents are queued for OCR retry", "bi-arrow-repeat", "reprocess")
+        @WorkflowCard("Reprocess", "Recorded Status", "Historical retry flags, not queued OCR jobs", "bi-arrow-repeat", "reprocess")
         @WorkflowCard("Resolve", "Indexed", "Documents move back into the document library", "bi-check2-circle", "resolved")
     </section>
 
@@ -115,8 +113,7 @@
                 <span>@_filtered.Count of @_items.Count exceptions</span>
             </div>
             <div class="oe-toolbar-actions">
-                <button class="um-btn um-btn-ghost um-btn-sm" @onclick="ExportAsync"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
-                <button class="um-btn um-btn-ghost um-btn-sm" @onclick="OpenReprocessAllConfirm" disabled="@(!_items.Any(i => !i.IsResolved) || _saving)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Reprocess All</button>
+                <button class="um-btn um-btn-ghost um-btn-sm" @onclick="ExportAsync" disabled="@(_loading || _loadError is not null || _filtered.Count == 0)"><i class="bi bi-download" aria-hidden="true"></i> Export</button>
                 <button class="um-btn um-btn-primary um-btn-sm" @onclick="OpenSelectedClassify" disabled="@(_selected is null || _selected.IsResolved)"><i class="bi bi-tag" aria-hidden="true"></i> Classify Selected</button>
             </div>
         </div>
@@ -178,7 +175,6 @@
     <div class="oe-context-menu" style="left:@_contextLeft;top:@_contextTop" @onclick:stopPropagation="true">
         <button @onclick="() => OpenDrawer(_contextItem)"><i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i> Open Details</button>
         <button @onclick="() => OpenClassify(_contextItem)" disabled="@_contextItem.IsResolved"><i class="bi bi-tag" aria-hidden="true"></i> Classify / Index</button>
-        <button @onclick="() => ReprocessAsync(_contextItem)"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Reprocess OCR</button>
         <button @onclick="() => MarkNeedsReviewAsync(_contextItem)"><i class="bi bi-question-circle" aria-hidden="true"></i> Send to Review</button>
         <button @onclick="() => OpenDismissConfirm(_contextItem)"><i class="bi bi-x-octagon" aria-hidden="true"></i> Dismiss Exception</button>
     </div>
@@ -225,7 +221,6 @@
             </section>
             <div class="oe-drawer-actions">
                 <button class="um-btn um-btn-primary" @onclick="OpenSelectedClassify" disabled="@_selected.IsResolved"><i class="bi bi-tag" aria-hidden="true"></i> Classify / Index</button>
-                <button class="um-btn um-btn-ghost" @onclick="ReprocessSelectedAsync"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Reprocess</button>
                 <button class="um-btn um-btn-ghost" @onclick="MarkSelectedNeedsReviewAsync"><i class="bi bi-question-circle" aria-hidden="true"></i> Needs Review</button>
                 <button class="um-btn um-btn-ghost" @onclick="OpenSelectedDismissConfirm"><i class="bi bi-x-octagon" aria-hidden="true"></i> Dismiss</button>
                 @if (_selected.DocumentId.HasValue)
@@ -246,11 +241,11 @@
                 <DataAnnotationsValidator />
                 <div class="um-modal-body oe-classify-body">
                     <div class="oe-classify-file"><i class="bi bi-file-earmark" aria-hidden="true"></i><div><strong>@_classifyTarget.FileName</strong><span>@_classifyTarget.ExceptionReason</span></div></div>
-                    <div class="oe-ai-suggestion"><i class="bi bi-stars" aria-hidden="true"></i><div><strong>AI Suggestion</strong><span>Likely @_classifyTarget.AiSuggestion with @_classifyTarget.AiConfidence% confidence.</span></div><button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ApplyAiSuggestion">Apply</button></div>
+                    <div class="oe-ai-suggestion"><i class="bi bi-tags" aria-hidden="true"></i><div><strong>Recorded suggestion</strong><span>@_classifyTarget.AiSuggestion (@_classifyTarget.AiConfidence%). Saving resolves the exception record only; it does not change or reprocess the source file.</span></div></div>
                     <div class="um-form-grid">
-                        <div class="um-field"><label>Category</label><InputSelect class="form-select" @bind-Value="_classifyForm.CategoryCode"><option value="">Select category...</option>@foreach (var category in _categories) { <option value="@category">@category</option> }</InputSelect></div>
-                        <div class="um-field"><label>Document Type</label><InputText class="form-control" @bind-Value="_classifyForm.DocumentTypeCode" /></div>
-                        <div class="um-field"><label>Linked Entity / Policy</label><InputText class="form-control" @bind-Value="_classifyForm.LinkedEntity" /></div>
+                        <div class="um-field"><label>Category</label><InputSelect class="form-select" @bind-Value="_classifyForm.CategoryCode"><option value="">Select category...</option>@foreach (var category in _categories) { <option value="@category.Code">@category.Name</option> }</InputSelect></div>
+                        <div class="um-field"><label>Document Group</label><InputSelect class="form-select" @bind-Value="_classifyForm.DocumentTypeCode"><option value="">Select document group...</option>@foreach (var group in _documentGroups) { <option value="@group.Code">@group.Name</option> }</InputSelect></div>
+                        <div class="um-field"><label>Entity reference (notes only)</label><InputText class="form-control" @bind-Value="_classifyForm.LinkedEntity" /></div>
                         <div class="um-field"><label>Tags</label><InputText class="form-control" @bind-Value="_classifyForm.Tags" /></div>
                         <div class="um-field um-field-wide"><label>Notes</label><InputTextArea class="form-control" @bind-Value="_classifyForm.Notes" /></div>
                     </div>
@@ -305,7 +300,8 @@
     private readonly List<DocumentExceptionDto> _items = [];
     private List<DocumentExceptionDto> _filtered = [];
     private readonly string[] _exceptionTypes = ["Classification", "Missing Metadata", "Unreadable OCR", "Duplicate Candidate", "Workflow Routing"];
-    private readonly string[] _categories = ["Policy", "Certificate", "Endorsement", "Declaration", "Binder", "Claims", "Billing", "Correspondence", "Other"];
+    private List<DocumentConfigItemDto> _categories = [];
+    private List<DocumentConfigItemDto> _documentGroups = [];
     private readonly Tab[] _tabs = [new("", "All", "bi-grid"), new("review", "Needs Review", "bi-question-circle"), new("ocr", "OCR", "bi-file-earmark-x"), new("metadata", "Metadata", "bi-tags"), new("reprocess", "Reprocess", "bi-arrow-repeat"), new("resolved", "Resolved", "bi-check-circle")];
     private string _search = string.Empty;
     private string _typeFilter = string.Empty;
@@ -333,8 +329,8 @@
     {
         Breadcrumbs.SetCrumbs(new("Home", "/"), new("Documents", "/documents"), new("OCR Exceptions", ""));
         var user = await CurrentUser.RequireAsync();
-        _tenantId = user.TenantId == Guid.Empty ? Guid.Parse("00000000-0000-0000-0000-000000000001") : user.TenantId;
-        _userId = user.UserId == Guid.Empty ? Guid.Parse("00000000-0000-0000-0000-000000000002") : user.UserId;
+        _tenantId = user.TenantId;
+        _userId = user.UserId;
         await LoadAsync();
     }
 
@@ -347,10 +343,14 @@
             _items.Clear();
             var items = await Api.GetDocumentExceptionsAsync(_tenantId) ?? [];
             _items.AddRange(items);
+            if (_selected is { } selected)
+                _selected = _items.FirstOrDefault(x => x.DocumentExceptionId == selected.DocumentExceptionId);
             ApplyFilters();
         }
         catch (Exception ex)
         {
+            _filtered = [];
+            _selected = null;
             _loadError = $"Unable to load OCR exceptions: {ex.Message}";
             ShowToast($"Load failed: {ex.Message}", "danger");
         }
@@ -406,20 +406,41 @@
     private void OpenDrawer(DocumentExceptionDto item) { _selected = item; _showDrawer = true; _contextItem = null; }
     private void CloseDrawer() => _showDrawer = false;
     private void OpenCreate() { _createForm = new(); _showCreate = true; }
-    private void OpenSelectedClassify() { if (_selected is not null) OpenClassify(_selected); }
+    private Task OpenSelectedClassify() => _selected is null ? Task.CompletedTask : OpenClassify(_selected);
     private void OpenSelectedDocument() { if (_selected?.DocumentId is Guid documentId) Nav.NavigateTo($"/documents/{documentId}"); }
-    private Task ReprocessSelectedAsync() => _selected is null ? Task.CompletedTask : ReprocessAsync(_selected);
     private Task MarkSelectedNeedsReviewAsync() => _selected is null ? Task.CompletedTask : MarkNeedsReviewAsync(_selected);
     private void OpenSelectedDismissConfirm() { if (_selected is not null) OpenDismissConfirm(_selected); }
     private void OpenContextMenu(MouseEventArgs args, DocumentExceptionDto item) { _contextItem = item; _contextLeft = $"{Math.Max(12, args.ClientX - 220)}px"; _contextTop = $"{Math.Max(12, args.ClientY + 8)}px"; }
 
-    private void OpenClassify(DocumentExceptionDto item)
+    private async Task OpenClassify(DocumentExceptionDto item)
     {
+        if (_saving || item.IsResolved) return;
+        _saving = true;
+        _contextItem = null;
+        try
+        {
+            var categoriesTask = Api.SearchDocumentConfigItemsAsync(_tenantId, "DocumentCategory", pageSize: 1000);
+            var groupsTask = Api.SearchDocumentGroupsAsync(_tenantId, pageSize: 1000);
+            await Task.WhenAll(categoriesTask, groupsTask);
+            _categories = (await categoriesTask)?.Items.Where(x => x.IsActive).ToList() ?? [];
+            _documentGroups = (await groupsTask)?.Items.Where(x => x.IsActive).ToList() ?? [];
+            if (_categories.Count == 0 || _documentGroups.Count == 0)
+            {
+                ShowToast("Configure document categories and groups before resolving exceptions.", "danger");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Could not load classification options: {ex.Message}", "danger");
+            return;
+        }
+        finally { _saving = false; }
         _classifyTarget = item;
         _classifyForm = new()
         {
-            CategoryCode = SuggestCategory(item.AiSuggestion),
-            DocumentTypeCode = item.DocumentTypeCode ?? item.AiSuggestion,
+            CategoryCode = _categories.FirstOrDefault(x => x.Code == item.CategoryCode)?.Code ?? string.Empty,
+            DocumentTypeCode = _documentGroups.FirstOrDefault(x => x.Code == item.DocumentTypeCode)?.Code ?? string.Empty,
             LinkedEntity = item.LinkedEntity,
             Tags = item.Tags,
             Notes = item.Notes
@@ -430,22 +451,15 @@
 
     private void CloseClassify() => _showClassify = false;
 
-    private void ApplyAiSuggestion()
-    {
-        if (_classifyTarget is null) return;
-        _classifyForm.CategoryCode = SuggestCategory(_classifyTarget.AiSuggestion);
-        _classifyForm.DocumentTypeCode = _classifyTarget.AiSuggestion;
-    }
-
     private async Task SaveClassificationAsync()
     {
-        if (_classifyTarget is null) return;
+        if (_saving || _classifyTarget is null) return;
         try
         {
             _saving = true;
             await Api.ClassifyDocumentExceptionAsync(new ClassifyDocumentExceptionRequest(_classifyTarget.DocumentExceptionId, _classifyForm.CategoryCode, _classifyForm.DocumentTypeCode.Trim(), string.IsNullOrWhiteSpace(_classifyForm.LinkedEntity) ? null : _classifyForm.LinkedEntity.Trim(), string.IsNullOrWhiteSpace(_classifyForm.Tags) ? null : _classifyForm.Tags.Trim(), string.IsNullOrWhiteSpace(_classifyForm.Notes) ? null : _classifyForm.Notes.Trim(), _userId));
             _showClassify = false;
-            ShowToast($"{_classifyTarget.FileName} classified and indexed.");
+            ShowToast("Exception classification saved.");
             await LoadAsync();
             _selected = _items.FirstOrDefault(i => i.DocumentExceptionId == _classifyTarget.DocumentExceptionId) ?? _selected;
         }
@@ -458,10 +472,11 @@
 
     private async Task CreateExceptionAsync()
     {
+        if (_saving || _createForm.FileSizeBytes is not long fileSize || _createForm.AiConfidence is not int confidence) return;
         try
         {
             _saving = true;
-            await Api.CreateDocumentExceptionAsync(new CreateDocumentExceptionRequest(_tenantId, null, _createForm.FileName.Trim(), _createForm.ContentType.Trim(), _createForm.FileSizeBytes, _createForm.ExceptionType, _createForm.ExceptionReason.Trim(), "Needs Review", _createForm.AiSuggestion.Trim(), _createForm.AiConfidence, string.IsNullOrWhiteSpace(_createForm.AssignedToName) ? null : _createForm.AssignedToName.Trim(), _userId));
+            await Api.CreateDocumentExceptionAsync(new CreateDocumentExceptionRequest(_tenantId, null, _createForm.FileName.Trim(), _createForm.ContentType.Trim(), fileSize, _createForm.ExceptionType, _createForm.ExceptionReason.Trim(), "Needs Review", _createForm.AiSuggestion.Trim(), confidence, string.IsNullOrWhiteSpace(_createForm.AssignedToName) ? null : _createForm.AssignedToName.Trim(), _userId));
             _showCreate = false;
             ShowToast("OCR exception added.");
             await LoadAsync();
@@ -473,10 +488,8 @@
         finally { _saving = false; }
     }
 
-    private Task ReprocessAsync(DocumentExceptionDto item) => UpdateStatusAsync(item, "Reprocess", "Queued for OCR reprocessing.", $"{item.FileName} queued for OCR reprocessing.");
     private Task MarkNeedsReviewAsync(DocumentExceptionDto item) => UpdateStatusAsync(item, "Needs Review", "Returned to manual indexing review.", $"{item.FileName} returned to review.");
     private void OpenDismissConfirm(DocumentExceptionDto item) => _confirmAction = new("Dismiss exception", $"Dismiss the OCR exception for {item.FileName}? The record will be removed from the active work queue.", "Dismiss", "bi-x-octagon", () => UpdateStatusAsync(item, "Dismissed", "Dismissed from OCR exception queue.", "Exception dismissed."));
-    private void OpenReprocessAllConfirm() => _confirmAction = new("Reprocess all exceptions", $"Queue all unresolved OCR exceptions for reprocessing?", "Reprocess All", "bi-arrow-repeat", ReprocessAllAsync);
 
     private async Task UpdateStatusAsync(DocumentExceptionDto item, string status, string notes, string toast)
     {
@@ -496,55 +509,28 @@
         finally { _saving = false; }
     }
 
-    private async Task RunBatchAiAsync()
-    {
-        var candidates = _items.Where(i => i.AiConfidence >= 80 && !i.IsResolved).ToList();
-        if (candidates.Count == 0)
-        {
-            ShowToast("No high-confidence exceptions are ready for AI classification.", "warning");
-            return;
-        }
-
-        try
-        {
-            _saving = true;
-            foreach (var item in candidates)
-            {
-                await Api.ClassifyDocumentExceptionAsync(new ClassifyDocumentExceptionRequest(item.DocumentExceptionId, SuggestCategory(item.AiSuggestion), item.AiSuggestion, item.LinkedEntity, item.Tags, $"Auto-classified by AI at {item.AiConfidence}% confidence.", _userId));
-            }
-            ShowToast($"AI classified {candidates.Count} high-confidence exceptions.");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"AI batch classify failed: {ex.Message}", "danger");
-        }
-        finally { _saving = false; }
-    }
-
-    private async Task ReprocessAllAsync()
-    {
-        var targets = _items.Where(i => !i.IsResolved).ToList();
-        try
-        {
-            _saving = true;
-            foreach (var item in targets)
-            {
-                await Api.UpdateDocumentExceptionStatusAsync(new UpdateDocumentExceptionStatusRequest(item.DocumentExceptionId, "Reprocess", "Queued by bulk OCR reprocess action.", _userId));
-            }
-            ShowToast($"Queued {targets.Count} exceptions for OCR reprocessing.");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowToast($"Reprocess failed: {ex.Message}", "danger");
-        }
-    }
-
     private async Task ExportAsync()
     {
-        await Task.Delay(150);
-        ShowToast($"Export prepared for {_filtered.Count} OCR exceptions.");
+        if (_loading || _loadError is not null) return;
+        try
+        {
+            var csv = new System.Text.StringBuilder("File,Exception Type,Status,Reason,Received UTC\r\n");
+            foreach (var item in _filtered)
+                csv.AppendLine(string.Join(',', Csv(item.FileName), Csv(item.ExceptionType), Csv(item.Status), Csv(item.ExceptionReason), Csv(item.ReceivedDateUtc.ToString("O"))));
+            await JS.InvokeVoidAsync("amsDownloadFile", Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(csv.ToString())), "ocr-exceptions.csv", "text/csv;charset=utf-8");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"Export failed: {ex.Message}", "danger");
+        }
+    }
+
+    private static string Csv(string value)
+    {
+        var trimmed = value.TrimStart();
+        if ((trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@') || (value.Length > 0 && value[0] is '\t' or '\r' or '\n'))
+            value = "'" + value;
+        return $"\"{value.Replace("\"", "\"\"")}\"";
     }
 
     private async Task ExecuteConfirmAsync()
@@ -564,7 +550,6 @@
     private void ClearToast() => _toastMessage = null;
     private static int StatusOrder(string status) => status switch { "Needs Review" => 0, "Reprocess" => 1, "Dismissed" => 8, "Resolved" => 9, _ => 2 };
     private static string FilterLabel(string key) => key switch { "review" => "Needs Review", "ocr" => "OCR Issues", "metadata" => "Metadata Gaps", "confident" => "AI Confident", "reprocess" => "Reprocess", "resolved" => "Resolved", _ => "All" };
-    private static string SuggestCategory(string suggestion) => suggestion.Contains("Certificate", StringComparison.OrdinalIgnoreCase) || suggestion.Contains("Evidence", StringComparison.OrdinalIgnoreCase) ? "Certificate" : suggestion.Contains("Endorsement", StringComparison.OrdinalIgnoreCase) ? "Endorsement" : suggestion.Contains("Binder", StringComparison.OrdinalIgnoreCase) ? "Binder" : suggestion.Contains("Cancellation", StringComparison.OrdinalIgnoreCase) ? "Policy" : suggestion.Contains("Supplement", StringComparison.OrdinalIgnoreCase) ? "Claims" : "Other";
     private static string StatusCss(string status) => $"oe-st-{status.ToLowerInvariant().Replace(" ", "-")}";
     private static string StatusBannerCss(string status) => $"oe-drawer-banner--{status.ToLowerInvariant().Replace(" ", "-")}";
     private static string ExceptionCss(string exceptionType) => $"oe-ex-{exceptionType.ToLowerInvariant().Replace(" ", "-")}";
@@ -589,12 +574,12 @@
     private sealed class CreateModel
     {
         [Required, StringLength(260)] public string FileName { get; set; } = string.Empty;
-        [Required, StringLength(200)] public string ContentType { get; set; } = "application/pdf";
-        [Range(0, long.MaxValue)] public long FileSizeBytes { get; set; } = 100000;
+        [Required, StringLength(200)] public string ContentType { get; set; } = string.Empty;
+        [Required, Range(0, long.MaxValue)] public long? FileSizeBytes { get; set; }
         [Required, StringLength(80)] public string ExceptionType { get; set; } = "Missing Metadata";
         [Required, StringLength(1000)] public string ExceptionReason { get; set; } = string.Empty;
-        [Required, StringLength(160)] public string AiSuggestion { get; set; } = "Other";
-        [Range(0, 100)] public int AiConfidence { get; set; } = 50;
+        [Required, StringLength(160)] public string AiSuggestion { get; set; } = string.Empty;
+        [Required, Range(0, 100)] public int? AiConfidence { get; set; }
         [StringLength(160)] public string? AssignedToName { get; set; }
     }
 }

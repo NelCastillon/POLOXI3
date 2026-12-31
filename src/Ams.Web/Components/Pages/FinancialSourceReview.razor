@@ -1,0 +1,120 @@
+@namespace Ams.Web.Components.Pages
+@using Ams.Application.Common.Dtos
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+
+@if (_allowed || _loadError is not null)
+{
+    <section class="card p-3 mb-3" aria-label="Financial reconciliation">
+        <div class="d-flex align-items-center flex-wrap gap-2 mb-2">
+            <h2 class="h5 mb-0">Source to general ledger</h2>
+            <AuthorizeView Policy="FinancialIntegrity">
+                <a href="/finance/integrity" class="um-btn um-btn-ghost">Financial Integrity Center</a>
+            </AuthorizeView>
+            <a href="/finance/trial-balance" class="um-btn um-btn-ghost ms-auto">Trial balance</a>
+            <button class="um-btn um-btn-ghost" disabled="@_loading" @onclick="LoadAsync">Refresh</button>
+        </div>
+        <p>Amounts describe different stages of the same transaction. Do not add them together. GL verification checks journal lines, not payment receipt.</p>
+        <div class="pc-kpi-strip">
+            @foreach (var key in Enum.GetValues<Scope>())
+            {
+                <button type="button" class="pc-kpi-card @(_filter == key ? "pc-kpi-card--active" : null)" aria-pressed="@(_filter == key)" @onclick="() => { _filter = key; _page = 1; }">
+                    <strong>@_rows.Count(x => Matches(x, key))</strong> @(key switch { Scope.Review => "Needs review", Scope.Verified => "Verified journals", _ => "Source records" })
+                </button>
+            }
+        </div>
+        <div class="d-flex flex-wrap gap-2 my-2">
+            <input class="form-control flex-fill w-auto" placeholder="Search policy, journal, status or reference" aria-label="Search financial sources" @bind="_search" @bind:event="oninput" @bind:after="ResetPage" />
+            <select class="form-select w-auto" aria-label="Source type" @bind="_kind" @bind:after="ResetPage">
+                <option value="">All sources</option>
+                @foreach (var kind in _rows.Select(x => x.SourceKind).Distinct().Order()) { <option>@kind</option> }
+            </select>
+        </div>
+        @if (_loadError is not null)
+        {
+            <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+        }
+        else if (_loading) { <p role="status">Loading financial sources…</p> }
+        else
+        {
+            var filtered = Visible.ToList();
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead><tr><th>Source</th><th>Policy</th><th>Status</th><th class="text-end">Amount</th><th class="text-end">Related amount</th><th>Journal</th><th>GL check / review</th></tr></thead>
+                    <tbody>
+                    @foreach (var row in filtered.Skip((_page - 1) * Size).Take(Size))
+                    {
+                        <tr @onclick="() => _selected = row" class="@(_selected == row ? "table-active" : null)">
+                            <td><button type="button" class="um-btn um-btn-ghost" @onclick="() => _selected = row" @onclick:stopPropagation="true">@row.SourceKind</button></td>
+                            <td>@if (row.PolicyId is Guid policy) { <a href="/policies/@policy" @onclick:stopPropagation="true">@(row.PolicyNumber ?? policy.ToString())</a> } else { <span>Not linked</span> }</td>
+                            <td>@row.SourceStatus</td><td class="text-end">@Amount(row.Amount, row.CurrencyCode)</td>
+                            <td class="text-end">@if (row.RelatedAmount.HasValue) { <small>@RelatedLabel(row.SourceKind) </small>@Amount(row.RelatedAmount, row.CurrencyCode) }</td>
+                            <td>@if (row.JournalEntryId is Guid journal) { <a href="/finance/journal-entry-lines?journalEntryId=@journal" @onclick:stopPropagation="true">@row.EntryNumber</a> } else { <span>Not linked</span> }</td>
+                            <td>@row.ControlStatus<div>@row.Review</div><small>@(row.LinkedDocumentCount == 0 ? "No direct source document" : $"{row.LinkedDocumentCount} linked · contents not verified")</small></td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+            @if (_selected is not null && filtered.Contains(_selected))
+            {
+                <small>Source reference: @_selected.SourceId</small>
+                @if (_selected.PolicyBindTransactionId.HasValue)
+                {
+                    <small class="d-block">Payment @_selected.PaymentId · Original invoice from binding @_selected.PolicyBindTransactionId. This link does not establish down-payment fulfillment.</small>
+                }
+            }
+            <div class="d-flex gap-2 align-items-center"><span class="me-auto">@filtered.Count matches · Page @_page</span>
+                <button class="um-btn um-btn-ghost" disabled="@(_page <= 1)" @onclick="() => _page--">Previous</button>
+                <button class="um-btn um-btn-ghost" disabled="@(_page * Size >= filtered.Count)" @onclick="() => _page++">Next</button>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    private enum Scope { All, Review, Verified }
+    private Scope _filter;
+    private const int Size = 10;
+    private int _page = 1;
+    private bool _allowed, _loading;
+    private string _search = "", _kind = "";
+    private string? _loadError;
+    private List<FinancialSourceDto> _rows = [];
+    private FinancialSourceDto? _selected;
+    private void ResetPage() => _page = 1;
+    private IEnumerable<FinancialSourceDto> Visible => _rows.Where(x => Matches(x, _filter) && (_kind.Length == 0 || x.SourceKind == _kind)
+        && $"{x.PolicyNumber} {x.SourceKind} {x.SourceStatus} {x.EntryNumber} {x.ControlStatus} {x.Review} {x.SourceId}".Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+    private static bool Matches(FinancialSourceDto row, Scope filter) => filter switch
+    {
+        Scope.Verified => row.SourceKind == "Journal" && row.ControlStatus == "GL verified",
+        Scope.Review => row.Review is not null || row.ControlStatus is "Unbalanced journal" or "Missing journal lines" or "GL mismatch" || row.JournalEntryId is null,
+        _ => true
+    };
+    private static string RelatedLabel(string kind) => kind switch
+    {
+        "Binding" => "Requested down payment", "Invoice" => "Balance", "Journal" => "Credit", "Carrier payable" => "Paid",
+        "Commission receivable" => "Received", "Commission accrual" => "Reversed", "Commission payout" => "Linked commissions",
+        "Payment" => "Net applied", _ => "Premium change"
+    };
+    private static string Amount(decimal? value, string? currency) => value.HasValue ? $"{currency} {value:N2}" : "Not recorded";
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        _rows = [];
+        _selected = null;
+        ResetPage();
+        try
+        {
+            var user = await CurrentUser.RequireAsync();
+            _allowed = user.PermissionCodes.Any(p => p is "NAV_ALL" or "FINANCE_VIEW" or "FINANCE_MANAGE");
+            if (!_allowed) return;
+            _rows = await Api.GetFinancialSourcesAsync(user.TenantId) ?? throw new InvalidOperationException("No reconciliation response.");
+            if (!_rows.Any(x => x.SourceKind == _kind)) _kind = "";
+        }
+        catch (Exception ex) { _loadError = $"Reconciliation failed: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+}

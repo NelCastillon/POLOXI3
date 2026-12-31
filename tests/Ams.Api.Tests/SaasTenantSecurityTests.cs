@@ -22,10 +22,12 @@ public sealed class SaasTenantSecurityTests
     {
         var service = new ApiAccessTokenService(new EphemeralDataProtectionProvider(), TimeProvider.System);
         var user = new AuthenticatedUserDto { UserId = Guid.NewGuid(), TenantId = Guid.NewGuid(), UserName = "verified-user" };
-        var token = service.Issue(user, out var expires);
+        var sessionId = Guid.NewGuid();
+        var token = service.Issue(user, sessionId, out var expires);
         var identity = service.Read(token);
         Assert.Equal(user.UserId, identity.UserId);
         Assert.Equal(user.TenantId, identity.TenantId);
+        Assert.Equal(sessionId, identity.SessionId);
         Assert.InRange(expires - DateTimeOffset.UtcNow, TimeSpan.FromMinutes(29), TimeSpan.FromMinutes(31));
         Assert.Throws<CryptographicException>(() => service.Read(token[..^4] + "xxxx"));
         var other = new ApiAccessTokenService(new EphemeralDataProtectionProvider(), TimeProvider.System);
@@ -69,6 +71,32 @@ public sealed class SaasTenantSecurityTests
         var method = typeof(AuthController).GetMethod(nameof(AuthController.Register))!;
         Assert.NotEmpty(method.GetCustomAttributes(typeof(AuthorizeAttribute), true));
         Assert.Empty(method.GetCustomAttributes(typeof(AllowAnonymousAttribute), true));
+    }
+
+    [Fact]
+    public void SessionAdministration_RequiresAdministratorRole()
+    {
+        var authorization = Assert.Single(typeof(UserSessionsController).GetCustomAttributes(typeof(AuthorizeAttribute), true).Cast<AuthorizeAttribute>());
+        Assert.Equal("SYSTEM_ADMIN,TENANT_ADMIN", authorization.Roles);
+    }
+
+    [Fact]
+    public async Task SessionAdministration_RejectsDifferentTenant()
+    {
+        var tenantId = Guid.NewGuid();
+        var controller = new UserSessionsController(null!)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("tenant_id", tenantId.ToString()), new Claim(ClaimTypes.Role, "TENANT_ADMIN")], "Test"))
+                }
+            }
+        };
+        var otherTenant = Guid.NewGuid();
+        Assert.IsType<ForbidResult>(await controller.Search(otherTenant, null, null));
+        Assert.IsType<ForbidResult>(await controller.RevokeAll(otherTenant, null, null, default));
     }
 
     [Theory]

@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Ams.Api.Controllers;
 
 [ApiController, Authorize, Route("api/communications/campaigns/{campaignId:guid}")]
-public sealed class CampaignDispatchController(ISqlConnectionFactory factory) : ControllerBase
+public sealed partial class CampaignDispatchController(ISqlConnectionFactory factory) : ControllerBase
 {
     private bool CanManage(Guid tenantId) => AuthenticatedRequestContext.HasTenantAccess(User, tenantId)
         && AuthenticatedRequestContext.GetUserId(User) is not null
@@ -79,8 +79,8 @@ END;
             return BadRequest("Email campaign requires subject (up to 200 characters), content, opt-out suppression; automatic follow-up and A/B testing are not supported by this dispatch.");
         if (campaign.Status is not ("Draft" or "Scheduled" or "Paused" or "Active")) return Conflict("Campaign is not dispatchable.");
         if (campaign.EndDate < DateTime.UtcNow) return Conflict("Campaign end date has passed.");
-        if (campaign.ScheduledDateUtc > DateTime.UtcNow) return Conflict("Scheduled time has not arrived. Launch again when due.");
-        var provider = await cn.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM Core.NotificationDeliveryProvider WHERE (TenantId=@tenantId OR TenantId IS NULL) AND ChannelCode=N'Email' AND IsActive=1 AND IsDeleted=0 AND EndpointReference LIKE N'smtp://%' AND SenderAddress<>N'') THEN 1 ELSE 0 END AS BIT)", new { tenantId }, tx, cancellationToken: ct));
+        if (campaign.ScheduledDateUtc > campaign.EndDate) return Conflict("The scheduled time is after the campaign end date.");
+        var provider = await cn.ExecuteScalarAsync<bool>(new CommandDefinition("SELECT COALESCE((SELECT TOP(1) CAST(CASE WHEN EndpointReference LIKE N'smtp://%' AND NULLIF(LTRIM(RTRIM(SenderAddress)),N'') IS NOT NULL THEN 1 ELSE 0 END AS BIT) FROM Core.NotificationDeliveryProvider WHERE (TenantId=@tenantId OR TenantId IS NULL) AND ChannelCode=N'Email' AND IsActive=1 AND IsDeleted=0 ORDER BY CASE WHEN TenantId=@tenantId THEN 0 ELSE 1 END,ProviderCode),0)", new { tenantId }, tx, cancellationToken: ct));
         if (!provider) return Conflict("Configure an active SMTP provider before dispatch.");
         const string sql = """
 DECLARE @Queued INT=0;
@@ -88,18 +88,19 @@ DECLARE @Candidates TABLE(RecipientId UNIQUEIDENTIFIER,NotificationId UNIQUEIDEN
 INSERT @Candidates
 SELECT CampaignRecipientId,NEWID(),Email FROM (
  SELECT *,ROW_NUMBER() OVER(PARTITION BY LOWER(LTRIM(RTRIM(Email))) ORDER BY CampaignRecipientId) rn
- FROM Comms.CampaignRecipientEligibility WHERE TenantId=@tenantId AND CampaignId=@campaignId AND NotificationId IS NULL AND ConsentEligible=1 AND WithinContactHours=1 AND RecentlyContacted=0
-) eligible WHERE rn=1 AND NOT EXISTS(SELECT 1 FROM Core.Notification n WHERE n.TenantId=@tenantId AND n.EntityName=N'Campaign' AND n.EntityId=@campaignId AND n.RecipientAddress=eligible.Email AND n.IsDeleted=0);
+ FROM Comms.CampaignRecipientEligibility WHERE TenantId=@tenantId AND CampaignId=@campaignId AND NotificationId IS NULL AND ConsentEligible=1
+) eligible WHERE rn=1 AND NOT EXISTS(SELECT 1 FROM Core.Notification n WHERE n.TenantId=@tenantId AND n.EntityName=N'Campaign' AND n.EntityId=@campaignId AND LOWER(LTRIM(RTRIM(n.RecipientAddress)))=LOWER(LTRIM(RTRIM(eligible.Email))) AND n.IsDeleted=0);
 INSERT Core.Notification(NotificationId,TenantId,RecipientUserId,ChannelCode,RecipientAddress,ReplyToAddress,Subject,Body,IsBodyHtml,EntityName,EntityId,StatusCode,IsRead,Priority,Category,DeliveryProvider,DeliveryStatus,PolicyStatus,SyncStatus,AttemptCount,NextAttemptDateUtc,MaxAttempts,ExternalCorrelationId,CreatedDateUtc,CreatedByUserId,IsDeleted)
-SELECT NotificationId,@tenantId,'00000000-0000-0000-0000-000000000000',N'Email',Email,NULLIF(@ReplyToEmail,N''),@Subject,@Description,0,N'Campaign',@campaignId,N'Queued',0,N'Normal',N'Campaign',N'PLATFORM_SMTP',N'Queued',N'Compliant',N'Synced',0,SYSUTCDATETIME(),5,CONCAT(N'campaign:',@campaignId,N':',RecipientId),SYSUTCDATETIME(),@actor,0 FROM @Candidates;
+SELECT NotificationId,@tenantId,'00000000-0000-0000-0000-000000000000',N'Email',Email,NULLIF(@ReplyToEmail,N''),@Subject,@Description,0,N'Campaign',@campaignId,N'Queued',0,N'Normal',N'Campaign',N'PLATFORM_SMTP',N'Queued',N'Compliant',N'Synced',0,CASE WHEN @ScheduledDateUtc>SYSUTCDATETIME() THEN @ScheduledDateUtc ELSE SYSUTCDATETIME() END,5,CONCAT(N'campaign:',@campaignId,N':',RecipientId),SYSUTCDATETIME(),@actor,0 FROM @Candidates;
 SET @Queued=@@ROWCOUNT;
 UPDATE r SET NotificationId=c.NotificationId,ModifiedDateUtc=SYSUTCDATETIME(),ModifiedByUserId=@actor FROM Comms.CampaignRecipient r JOIN @Candidates c ON c.RecipientId=r.CampaignRecipientId WHERE r.TenantId=@tenantId;
-IF @Queued>0 UPDATE Comms.Campaign SET Status=N'Active',ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@tenantId AND CampaignId=@campaignId;
+IF @Queued>0 OR EXISTS(SELECT 1 FROM Core.Notification WHERE TenantId=@tenantId AND EntityName=N'Campaign' AND EntityId=@campaignId AND IsDeleted=0 AND (StatusCode IN(N'Queued',N'Processing') OR (StatusCode=N'Failed' AND NextAttemptDateUtc IS NOT NULL AND AttemptCount<MaxAttempts)))
+ UPDATE Comms.Campaign SET Status=N'Active',ModifiedDateUtc=SYSUTCDATETIME() WHERE TenantId=@tenantId AND CampaignId=@campaignId AND Status<>N'Active';
 SELECT @Queued;
 """;
-        var queued = await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { tenantId, campaignId, campaign.Subject, campaign.Description, campaign.ReplyToEmail, actor = AuthenticatedRequestContext.GetUserId(User) }, tx, cancellationToken: ct));
+        var queued = await cn.ExecuteScalarAsync<int>(new CommandDefinition(sql, new { tenantId, campaignId, campaign.Subject, campaign.Description, campaign.ReplyToEmail, campaign.ScheduledDateUtc, actor = AuthenticatedRequestContext.GetUserId(User) }, tx, cancellationToken: ct));
         tx.Commit();
-        return Ok(new { queued, message = queued > 0 ? "Queued for worker dispatch; not yet sent." : "No new eligible recipients. Review consent, contact hours, recent contact and existing notifications." });
+        return Ok(new { queued, message = queued > 0 ? "Queued for worker delivery. Schedule and contact rules apply; messages have not been sent yet." : "No new recipients queued. Any outstanding deliveries remain in the queue and a paused run has been resumed if it had outstanding deliveries." });
     }
 
     [HttpPost("recipients/{recipientId:guid}/revoke")]

@@ -164,7 +164,7 @@
     <section class="ls-workflow-strip" aria-label="Scoring workflow actions">
         <button class="ls-workflow-card" @onclick="OpenCreateRule"><i class="bi bi-plus-square" aria-hidden="true"></i><span><strong>Create factor</strong><span>Add scoring criteria.</span></span></button>
         <button class="ls-workflow-card" @onclick="ActivateAllRules"><i class="bi bi-check2-circle" aria-hidden="true"></i><span><strong>Activate rules</strong><span>Enable all scoring factors.</span></span></button>
-        <button class="ls-workflow-card" @onclick="SeedDefaultRulesAsync"><i class="bi bi-stars" aria-hidden="true"></i><span><strong>Seed defaults</strong><span>Add enterprise defaults if empty.</span></span></button>
+        <button class="ls-workflow-card" @onclick="OpenCreateRule"><i class="bi bi-plus-circle" aria-hidden="true"></i><span><strong>Create scoring rule</strong><span>Configure a rule for this tenant.</span></span></button>
         <button class="ls-workflow-card" @onclick="ShowAnalytics"><i class="bi bi-graph-up-arrow" aria-hidden="true"></i><span><strong>Analyze score mix</strong><span>Review quality distribution.</span></span></button>
     </section>
 
@@ -514,7 +514,7 @@
         try
         {
             if (_tenantId == Guid.Empty) _tenantId = (await CurrentUser.RequireAsync()).TenantId;
-            var leadsTask = Api.SearchLeadsAsync(_tenantId);
+            var leadsTask = Api.LoadLeadRegisterAsync(_tenantId);
             var rulesTask = Api.GetLeadScoringRulesAsync(_tenantId);
             await Task.WhenAll(leadsTask, rulesTask);
 
@@ -677,29 +677,6 @@
         await LoadAsync();
     }
 
-    private async Task SeedDefaultRulesAsync()
-    {
-        if (_rules.Count > 0) { await ShowToastAsync("Default scoring data already exists.", "info"); return; }
-        OpenConfirm(new("Seed default scoring", "Create enterprise default lead scoring factors for this tenant?", "Seed defaults", "um-btn-primary", "bi-stars", "warning", CreateDefaultRulesAsync));
-    }
-
-    private async Task CreateDefaultRulesAsync()
-    {
-        var defaults = new[]
-        {
-            new LeadScoringRuleSeed("High annual revenue", "AnnualRevenue", "GreaterThan", "100000", 20, 10),
-            new LeadScoringRuleSeed("Referral source", "Source", "Equals", "Referral", 15, 20),
-            new LeadScoringRuleSeed("Website engagement", "WebsiteVisits", "GreaterThan", "3", 12, 30),
-            new LeadScoringRuleSeed("Opened nurture email", "EmailOpened", "Equals", "true", 8, 40),
-            new LeadScoringRuleSeed("Stale lead penalty", "StaleDays", "OlderThanDays", "30", -15, 50)
-        };
-        foreach (var rule in defaults)
-        {
-            await Api.CreateLeadScoringRuleAsync(new CreateLeadScoringRuleRequest { TenantId = _tenantId, RuleName = rule.RuleName, Field = rule.Field, Operator = rule.Operator, Value = rule.Value, Points = rule.Points, IsActive = true, SortOrder = rule.SortOrder });
-        }
-        await ShowToastAsync("Default scoring factors seeded.", "success");
-        await LoadAsync();
-    }
 
     private void OpenConfirm(ConfirmAction action) { _confirmAction = action; _showConfirm = true; }
     private void CancelConfirm() { if (!_busy) { _showConfirm = false; _confirmAction = null; } }
@@ -746,7 +723,6 @@
     private sealed record ConfirmAction(string Title, string Message, string ButtonText, string ButtonClass, string Icon, string Kind, Func<Task> ExecuteAsync);
     private sealed record DistributionRow(string Label, int Count, double WidthPercent, string Tone) { public double Percent { get; init; } }
     private sealed record SourceBreakdownRow(string Source, int Total, int AvgScore, double WidthPercent);
-    private sealed record LeadScoringRuleSeed(string RuleName, string Field, string Operator, string Value, int Points, int SortOrder);
     private sealed record LeadScoreRow(Guid LeadId, string FullName, string AccountName, string Email, string SourceCode, string InterestedService, int Score, string Rating, string Stage, decimal EstPremium, DateTime CreatedDateUtc, DateTime? ModifiedDateUtc);
 
     private sealed class LeadScoringRuleForm

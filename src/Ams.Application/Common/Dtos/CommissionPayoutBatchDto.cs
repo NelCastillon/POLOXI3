@@ -11,6 +11,8 @@ public sealed class CommissionPayoutBatchDto
     public DateOnly PayPeriodStart { get; set; }
     public DateOnly PayPeriodEnd { get; set; }
     public decimal TotalAmount { get; set; }
+    public decimal TotalPayoutAmount { get; set; }
+    public bool HasAmountConflict => TotalAmount != TotalPayoutAmount;
     public int PayoutCount { get; set; }
     public string StatusCode { get; set; } = string.Empty;
     public Guid? ProcessedByUserId { get; set; }

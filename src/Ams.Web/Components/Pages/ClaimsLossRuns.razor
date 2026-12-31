@@ -9,47 +9,124 @@
 @inject Ams.Web.Services.ApiClient Api
 
 <PageTitle>Claims Loss Runs - AMS</PageTitle>
+<ClaimsWorkspaceNav />
 
-<div class="container-fluid py-4">
-    <div class="d-flex flex-wrap justify-content-between align-items-start gap-3 mb-4">
-        <div><h1 class="h3 mb-1">Claims Loss Runs</h1><p class="text-secondary mb-0">Import, validate, match, and monitor carrier loss-run files using tenant-scoped database records.</p></div>
-        <div class="d-flex gap-2"><a class="btn btn-outline-secondary" href="/claims">Claims Register</a><button class="btn btn-outline-primary" @onclick="LoadAsync" disabled="@_loading">Refresh</button></div>
-    </div>
+<div class="lr-workspace">
+    <AppPageHeader Title="Loss Runs" Subtitle="Import carrier snapshots and review their claim matches and validation results." Icon="bi-file-earmark-bar-graph">
+        <Actions>
+            <a class="um-btn um-btn-ghost" href="/claims">Claims Register</a>
+            <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@(_loading || _saving)"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
+            <button type="button" class="um-btn um-btn-primary" @onclick="OpenImport" disabled="@_saving"><i class="bi bi-upload" aria-hidden="true"></i> Import CSV</button>
+        </Actions>
+    </AppPageHeader>
 
-    @if (!string.IsNullOrWhiteSpace(_message)) { <div class="alert @(_isError ? "alert-danger" : "alert-success")">@_message</div> }
+    @if (_snapshotError is not null) { <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_snapshotError</div> }
+    @if (_message is not null) { <div class="alert @(_isError ? "alert-warning" : "alert-success")" role="status">@_message</div> }
 
-    <div class="row g-4">
-        <div class="col-xl-4">
-            <div class="card shadow-sm"><div class="card-header"><strong>Import CSV Loss Run</strong></div><div class="card-body">
-                <EditForm Model="_form" OnValidSubmit="ImportAsync"><DataAnnotationsValidator /><ValidationSummary />
-                    <div class="mb-3"><label class="form-label">Account ID</label><InputText class="form-control" @bind-Value="_form.AccountIdText" placeholder="Account GUID" /></div>
-                    <div class="mb-3"><label class="form-label">As-of Date</label><InputDate class="form-control" @bind-Value="_form.AsOfDate" /></div>
-                    <div class="mb-3"><label class="form-label">Source File Name</label><InputText class="form-control" @bind-Value="_form.SourceFileName" /></div>
-                    <div class="mb-3"><label class="form-label">CSV Content</label><InputTextArea class="form-control font-monospace" rows="12" @bind-Value="_form.CsvContent" placeholder="CarrierClaimNumber,PolicyNumber,ClaimantName,DateOfLoss,Status,LossDescription,Incurred,Reserve,Paid" /></div>
-                    <button class="btn btn-primary w-100" type="submit" disabled="@_saving">@(_saving ? "Importing..." : "Import and Validate")</button>
+    <section class="lr-scoreboard" aria-label="Filter loss run imports">
+        <button type="button" class="lr-score" aria-pressed="@(_status == "" ? "true" : "false")" @onclick='() => SetStatus("")'><i class="bi bi-collection" aria-hidden="true"></i><span>All imports</span><strong>@_lossRuns.Count.ToString("N0")</strong><small>Saved carrier snapshots</small></button>
+        @foreach (var status in Statuses)
+        {
+            <button type="button" class="lr-score" aria-pressed="@(_status == status ? "true" : "false")" @onclick="() => SetStatus(status)"><i class="bi bi-clipboard-check" aria-hidden="true"></i><span>@status</span><strong>@_lossRuns.Count(row => row.ImportStatusCode == status).ToString("N0")</strong><small>Filter the import register</small></button>
+        }
+    </section>
+
+    <section class="lr-panel" aria-labelledby="lr-register-title">
+        <header class="lr-panel-head"><div><h2 id="lr-register-title">Import register</h2><p>Amounts are per carrier snapshot. Overlapping periods are not added together.</p></div><span class="lr-count">@Filtered.Count.ToString("N0") shown</span></header>
+        <div class="lr-filters">
+            <label>Search imports<input type="search" class="form-control" placeholder="Loss run number or source file" @bind="_search" @bind:event="oninput" /></label>
+            <label>Import status<select class="form-select" @bind="_status"><option value="">All statuses</option>@foreach (var status in Statuses) { <option value="@status">@status</option> }</select></label>
+        </div>
+        @if (_loading) { <p class="lr-empty" role="status">Loading loss runs…</p> }
+        else if (Filtered.Count == 0) { <p class="lr-empty">@(_snapshotError is not null ? "The register could not be loaded." : _lossRuns.Count == 0 ? "No loss runs have been imported. Start with a carrier CSV." : "No loss runs match these filters.")</p> }
+        else
+        {
+            <div class="table-responsive"><table class="table table-hover align-middle mb-0">
+                <thead><tr><th scope="col">Loss run / source</th><th scope="col">As of</th><th scope="col">Status</th><th scope="col" class="text-end">Lines</th><th scope="col" class="text-end">Incurred</th><th scope="col" class="text-end">Reserve</th><th scope="col" class="text-end">Paid</th><th scope="col">Review</th></tr></thead>
+                <tbody>@foreach (var row in Filtered.Take(_visibleRows))
+                {
+                    <tr class="@(_selected?.LossRunId == row.LossRunId ? "lr-selected" : null)" @onclick="() => OpenRunAsync(row)">
+                        <td><strong>@row.LossRunNumber</strong><small class="d-block text-body-secondary">@(row.SourceFileName ?? "No source filename")</small></td>
+                        <td>@row.AsOfDate.ToString("MMM d, yyyy")</td><td><AppStatusBadge Status="@row.ImportStatusCode" /></td><td class="text-end">@row.TotalClaimCount.ToString("N0")</td><td class="text-end">@row.TotalIncurred.ToString("C2")</td><td class="text-end">@row.TotalReserved.ToString("C2")</td><td class="text-end">@row.TotalPaid.ToString("C2")</td>
+                        <td><button type="button" class="um-btn um-btn-ghost um-btn-sm" aria-label="Review @row.LossRunNumber" @onclick="() => OpenRunAsync(row)" @onclick:stopPropagation="true">Review <i class="bi bi-arrow-right" aria-hidden="true"></i></button></td>
+                    </tr>
+                }</tbody>
+            </table></div>
+            @if (Filtered.Count > _visibleRows) { <div class="lr-panel-foot"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _visibleRows += PageSize">Show more imports</button></div> }
+        }
+    </section>
+
+    @if (_selected is { } selected)
+    {
+        <section class="lr-panel" aria-labelledby="lr-detail-title">
+            <header class="lr-panel-head"><div><h2 id="lr-detail-title">@selected.LossRunNumber · line review</h2><p>@selected.SourceFileName · as of @selected.AsOfDate.ToString("MMM d, yyyy") · <a href="/accounts/@selected.AccountId">View account</a></p></div><button type="button" class="um-btn um-btn-ghost" @onclick="CloseRun">Close review</button></header>
+            @if (_loadingLines) { <p class="lr-empty" role="status">Loading saved lines…</p> }
+            else if (_lineError is not null) { <p class="lr-empty" role="alert">@_lineError</p> }
+            else
+            {
+                <div class="lr-review-tools">
+                    <span>@_lines.Count.ToString("N0") saved · @_lines.Count(line => line.ClaimId.HasValue).ToString("N0") linked · @_lines.Count(HasValidationIssue).ToString("N0") with validation issues</span>
+                    <label><input type="checkbox" @bind="_issuesOnly" /> Validation issues only</label>
+                </div>
+                @if (!ReviewLines.Any()) { <p class="lr-empty">@(_issuesOnly ? "No validation issues were saved." : "No lines were saved for this import.")</p> }
+                else
+                {
+                    <div class="table-responsive"><table class="table table-hover align-middle mb-0">
+                        <thead><tr><th scope="col">Line</th><th scope="col">Carrier claim / policy</th><th scope="col">Date of loss</th><th scope="col">Match</th><th scope="col" class="text-end">Incurred</th><th scope="col" class="text-end">Reserve</th><th scope="col" class="text-end">Paid</th><th scope="col">Validation</th></tr></thead>
+                        <tbody>@foreach (var line in ReviewLines.Take(_visibleLines))
+                        {
+                            <tr><td>@line.LineNumber</td><td><strong>@(line.CarrierClaimNumber ?? "—")</strong><small class="d-block text-body-secondary">@(line.PolicyNumber ?? "—")</small></td><td>@(line.DateOfLoss?.ToString("MMM d, yyyy") ?? "—")</td><td>@if (line.ClaimId is Guid claimId) { <a href="/claims/@claimId">@line.MatchStatusCode</a> } else { @line.MatchStatusCode }</td><td class="text-end">@line.IncurredAmount.ToString("C2")</td><td class="text-end">@line.ReserveAmount.ToString("C2")</td><td class="text-end">@line.PaidAmount.ToString("C2")</td><td>@(line.ValidationErrorsJson ?? "—")</td></tr>
+                        }</tbody>
+                    </table></div>
+                    @if (ReviewLines.Skip(_visibleLines).Any()) { <div class="lr-panel-foot"><button type="button" class="um-btn um-btn-ghost" @onclick="() => _visibleLines += PageSize">Show more lines</button></div> }
+                }
+            }
+        </section>
+    }
+
+    @if (_showForm)
+    {
+        <div class="lr-backdrop">
+            <section class="lr-dialog" role="dialog" aria-modal="true" aria-labelledby="lr-dialog-title">
+                <div class="um-modal-header"><i class="bi bi-upload" aria-hidden="true"></i><span id="lr-dialog-title">Import carrier loss run</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close import" @onclick="CloseImport" disabled="@_saving"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+                <EditForm Model="_form" OnValidSubmit="ImportAsync">
+                    <DataAnnotationsValidator />
+                    <div class="um-modal-body"><div class="um-form-grid lr-form">
+                        @if (_formError is not null) { <p class="lr-wide text-danger" role="alert">@_formError</p> }
+                        <div class="lr-wide"><label for="lr-account-search">Find an account</label><div class="lr-account-search"><input id="lr-account-search" class="form-control" @bind="_accountSearch" @bind:event="oninput" placeholder="Search by account name" /><button type="button" class="um-btn um-btn-ghost" @onclick="FindAccountsAsync" disabled="@(_searchingAccounts || _saving)">@(_searchingAccounts ? "Searching…" : "Find accounts")</button></div></div>
+                        <div><label for="lr-account">Account</label><InputSelect id="lr-account" class="form-select" @bind-Value="_form.AccountId"><option value="">Select an account</option>@foreach (var account in _accounts) { <option value="@account.AccountId">@account.AccountName · @account.AccountNumber</option> }</InputSelect></div>
+                        <div><label for="lr-as-of">As-of date</label><InputDate id="lr-as-of" class="form-control" @bind-Value="_form.AsOfDate" /></div>
+                        <div class="lr-wide"><label for="lr-file">Carrier CSV (up to 2 MB)</label><InputFile id="lr-file" class="form-control" accept=".csv,text/csv" OnChange="ReadFileAsync" disabled="@_saving" /></div>
+                        <div class="lr-wide"><label for="lr-filename">Source filename</label><InputText id="lr-filename" class="form-control" @bind-Value="_form.SourceFileName" /><ValidationMessage For="() => _form.SourceFileName" class="text-danger" /></div>
+                        <div class="lr-wide"><label for="lr-content">CSV content</label><InputTextArea id="lr-content" class="form-control font-monospace" rows="5" @bind-Value="_form.CsvContent" /><ValidationMessage For="() => _form.CsvContent" class="text-danger" /><small class="text-body-secondary">Include a header row with claim or policy number and date of loss. Financial columns: Incurred, Reserve, Paid.</small></div>
+                    </div></div>
+                    <div class="um-modal-footer"><button type="button" class="um-btn um-btn-ghost" @onclick="CloseImport" disabled="@_saving">Cancel</button><button type="submit" class="um-btn um-btn-primary" disabled="@(_saving || _readingFile || _searchingAccounts || _form.AccountId is null || string.IsNullOrWhiteSpace(_form.SourceFileName) || string.IsNullOrWhiteSpace(_form.CsvContent))">@(_saving ? "Importing…" : "Import and validate")</button></div>
                 </EditForm>
-            </div></div>
+            </section>
         </div>
-        <div class="col-xl-8">
-            <div class="card shadow-sm"><div class="card-header d-flex justify-content-between"><strong>Imported Loss Runs</strong><span>@_lossRuns.Count record(s)</span></div>
-                <div class="table-responsive"><table class="table table-hover align-middle mb-0"><thead><tr><th>Number</th><th>As Of</th><th>Status</th><th class="text-end">Claims</th><th class="text-end">Incurred</th><th class="text-end">Reserve</th><th class="text-end">Paid</th></tr></thead><tbody>
-                    @if (_loading) { <tr><td colspan="7" class="text-center py-5">Loading...</td></tr> }
-                    else if (_lossRuns.Count == 0) { <tr><td colspan="7" class="text-center py-5 text-secondary">No DB-backed loss runs have been imported.</td></tr> }
-                    else { @foreach (var row in _lossRuns) { <tr><td><strong>@row.LossRunNumber</strong><small class="d-block text-secondary">@row.SourceFileName</small></td><td>@row.AsOfDate.ToString("MM/dd/yyyy")</td><td><span class="badge text-bg-@(row.ImportStatusCode == "Validated" ? "success" : "danger")">@row.ImportStatusCode</span></td><td class="text-end">@row.TotalClaimCount</td><td class="text-end">@row.TotalIncurred.ToString("C0")</td><td class="text-end">@row.TotalReserved.ToString("C0")</td><td class="text-end">@row.TotalPaid.ToString("C0")</td></tr> } }
-                </tbody></table></div>
-            </div>
-        </div>
-    </div>
+    }
 </div>
 
 @code {
     private Guid _tenantId;
-    private bool _loading;
-    private bool _saving;
-    private bool _isError;
-    private string? _message;
+    private const int PageSize = 25;
+    private const int MaxCsvSize = 2 * 1024 * 1024;
+    private bool _loading, _saving, _isError, _showForm, _loadingLines, _issuesOnly, _readingFile, _searchingAccounts;
+    private int _visibleRows = PageSize, _visibleLines = PageSize, _reviewVersion;
+    private string? _message, _snapshotError, _lineError, _formError;
+    private string _search = "", _status = "", _accountSearch = "";
     private List<LossRunDto> _lossRuns = [];
+    private IReadOnlyList<AccountDto> _accounts = [];
+    private List<LossRunLineDto> _lines = [];
+    private LossRunDto? _selected;
     private LossRunForm _form = new();
+
+    private IEnumerable<string> Statuses => _lossRuns.Select(row => row.ImportStatusCode).Distinct().Order();
+    private List<LossRunDto> Filtered => _lossRuns.Where(row => (_status.Length == 0 || row.ImportStatusCode == _status) &&
+        (row.LossRunNumber.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) || row.SourceFileName?.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase) == true)).ToList();
+    private IEnumerable<LossRunLineDto> ReviewLines => _issuesOnly ? _lines.Where(HasValidationIssue) : _lines;
+    private static bool HasValidationIssue(LossRunLineDto line) => !string.IsNullOrWhiteSpace(line.ValidationErrorsJson);
+    private void SetStatus(string status) { _status = status; _visibleRows = PageSize; }
 
     protected override async Task OnInitializedAsync()
     {
@@ -62,32 +139,101 @@
     private async Task LoadAsync()
     {
         _loading = true;
-        try { _lossRuns = await Api.GetLossRunsAsync(_tenantId) ?? []; }
-        catch (Exception ex) { SetMessage(ex.Message, true); }
+        _snapshotError = null;
+        try
+        {
+            _lossRuns = await Api.GetLossRunsAsync(_tenantId) ?? throw new InvalidOperationException("No register response was returned.");
+            if (!Statuses.Contains(_status)) SetStatus("");
+        }
+        catch (Exception ex) { _snapshotError = $"Unable to refresh loss runs: {ex.Message}"; }
         finally { _loading = false; }
+    }
+
+    private async Task OpenRunAsync(LossRunDto row)
+    {
+        var version = ++_reviewVersion;
+        _selected = row;
+        _lines = [];
+        _lineError = null;
+        _visibleLines = PageSize;
+        _issuesOnly = false;
+        _loadingLines = true;
+        try
+        {
+            var lines = await Api.GetLossRunLinesAsync(_tenantId, row.LossRunId) ?? throw new InvalidOperationException("No line response was returned.");
+            if (version == _reviewVersion) _lines = lines;
+        }
+        catch (Exception ex) { if (version == _reviewVersion) _lineError = $"Unable to load saved lines: {ex.Message}"; }
+        finally { if (version == _reviewVersion) _loadingLines = false; }
+    }
+
+    private void CloseRun() { _reviewVersion++; _selected = null; }
+    private void OpenImport() { _formError = null; _showForm = true; }
+    private void CloseImport() => _showForm = false;
+
+    private async Task FindAccountsAsync()
+    {
+        if (_searchingAccounts) return;
+        _searchingAccounts = true;
+        _formError = null;
+        _form.AccountId = null;
+        _accounts = [];
+        try
+        {
+            var result = await Api.SearchAccountsAsync(_tenantId, _accountSearch.Trim(), pageSize: 25);
+            _accounts = result?.Items.ToList() ?? [];
+            if (_accounts.Count == 0) _formError = "No accounts match your search.";
+            else if (result!.TotalCount > _accounts.Count) _formError = "Showing the first 25 accounts. Refine the search to narrow the results.";
+        }
+        catch (Exception ex) { _formError = $"Account search failed: {ex.Message}"; }
+        finally { _searchingAccounts = false; }
+    }
+
+    private async Task ReadFileAsync(InputFileChangeEventArgs args)
+    {
+        _readingFile = true;
+        _formError = null;
+        _form.CsvContent = _form.SourceFileName = "";
+        try
+        {
+            var file = args.File;
+            if (!file.Name.EndsWith(".csv", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Select a .csv file.");
+            using var reader = new StreamReader(file.OpenReadStream(MaxCsvSize));
+            _form.CsvContent = await reader.ReadToEndAsync();
+            _form.SourceFileName = file.Name;
+        }
+        catch (Exception ex) { _formError = $"Unable to read the file: {ex.Message}"; }
+        finally { _readingFile = false; }
     }
 
     private async Task ImportAsync()
     {
-        if (!Guid.TryParse(_form.AccountIdText, out var accountId) || accountId == Guid.Empty) { SetMessage("A valid account ID is required.", true); return; }
+        if (_saving || _readingFile || _searchingAccounts) return;
+        if (_form.AccountId is not Guid accountId || !_accounts.Any(account => account.AccountId == accountId)) { _formError = "Select an account from the search results."; return; }
         _saving = true;
+        _formError = null;
         try
         {
-            var result = await Api.ImportLossRunAsync(new ImportLossRunRequest(_tenantId, accountId, null, null, DateOnly.FromDateTime(_form.AsOfDate), null, null, null, _form.SourceFileName, _form.CsvContent, null));
-            SetMessage($"Imported {result?.ImportedLineCount ?? 0} line(s); {result?.MatchedLineCount ?? 0} matched and {result?.ValidationErrorCount ?? 0} failed validation.", result?.ValidationErrorCount > 0);
+            var result = await Api.ImportLossRunAsync(new ImportLossRunRequest(_tenantId, accountId, null, null, DateOnly.FromDateTime(_form.AsOfDate), null, null, null, _form.SourceFileName.Trim(), _form.CsvContent, null))
+                ?? throw new InvalidOperationException("No import result was returned. Refresh before retrying to check whether the file was saved.");
+            _message = $"Saved {result.ImportedLineCount:N0} lines · {result.MatchedLineCount:N0} matched · {result.ValidationErrorCount:N0} with validation issues.";
+            _isError = result.ValidationErrorCount > 0;
+            _form = new();
+            CloseImport();
+            _search = "";
+            SetStatus("");
             await LoadAsync();
+            if (_snapshotError is null && _lossRuns.FirstOrDefault(row => row.LossRunId == result.LossRunId) is { } saved) await OpenRunAsync(saved);
         }
-        catch (Exception ex) { SetMessage(ex.Message, true); }
+        catch (Exception ex) { _formError = $"Import failed: {ex.Message}"; }
         finally { _saving = false; }
     }
 
-    private void SetMessage(string message, bool error) { _message = message; _isError = error; }
-
     private sealed class LossRunForm
     {
-        [Required] public string AccountIdText { get; set; } = string.Empty;
+        [Required] public Guid? AccountId { get; set; }
         [Required] public DateTime AsOfDate { get; set; } = DateTime.Today;
         [Required, StringLength(260)] public string SourceFileName { get; set; } = string.Empty;
-        [Required] public string CsvContent { get; set; } = string.Empty;
+        [Required, StringLength(MaxCsvSize)] public string CsvContent { get; set; } = string.Empty;
     }
 }

@@ -321,7 +321,7 @@
 
 @if (_showActionDialog)
 {
-    <div class="sde-modal-backdrop" role="presentation" @onclick="CloseActionDialog">
+    <div class="sde-modal-backdrop" role="presentation">
         <div class="sde-modal" role="dialog" aria-modal="true" aria-labelledby="sde-action-title" @onclick:stopPropagation="true">
             <div class="sde-modal__header">
                 <i class="bi @_actionIcon" aria-hidden="true"></i>
@@ -400,7 +400,7 @@
 
 @if (_showConfirmDialog)
 {
-    <div class="sde-modal-backdrop" role="presentation" @onclick="CloseConfirmDialog">
+    <div class="sde-modal-backdrop" role="presentation">
         <div class="sde-confirm" role="dialog" aria-modal="true" aria-labelledby="sde-confirm-title" @onclick:stopPropagation="true">
             <div class="sde-modal__header">
                 <i class="bi @_confirmIcon" aria-hidden="true"></i>
@@ -538,7 +538,7 @@
         get
         {
             var groups = FilteredRows.GroupBy(r => Safe(r.LineOfBusiness, "Unknown")).ToList();
-            var max = Math.Max(1, groups.Max(g => g.Count()));
+            var max = groups.Select(g => g.Count()).DefaultIfEmpty(1).Max();
             return groups.Select(g => new GroupSummary(g.Key, g.Count(), g.Sum(x => x.TargetPremium ?? 0), g.Count(x => ImportanceLevel(x) is "Critical" or "High"), g.Sum(x => x.QuoteCount), Math.Max(8, (int)Math.Round(g.Count() * 100m / max))))
                 .OrderByDescending(g => g.TargetPremium);
         }
@@ -579,7 +579,7 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchSubmissionsAsync(_tenantId, _searchText, pageSize: 500);
+            var result = await Api.LoadSubmissionRegisterAsync(_tenantId, _searchText);
             _rows.Clear();
             _rows.AddRange(result?.Items ?? []);
             _selected = _selected is null ? _rows.OrderByDescending(ImportanceScore).FirstOrDefault() : _rows.FirstOrDefault(r => r.SubmissionId == _selected.SubmissionId) ?? _rows.OrderByDescending(ImportanceScore).FirstOrDefault();
@@ -640,7 +640,8 @@
             await Task.Delay(300, cancellationToken);
             _loading = true;
             _loadError = null;
-            var result = await Api.SearchSubmissionsAsync(_tenantId, _searchText, pageSize: 500, cancellationToken: cancellationToken);
+            var result = await Api.LoadSubmissionRegisterAsync(_tenantId, _searchText, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             _rows.Clear();
             _rows.AddRange(result?.Items ?? []);
             _selected = _rows.FirstOrDefault(r => r.SubmissionId == _selected?.SubmissionId) ?? _rows.OrderByDescending(ImportanceScore).FirstOrDefault();

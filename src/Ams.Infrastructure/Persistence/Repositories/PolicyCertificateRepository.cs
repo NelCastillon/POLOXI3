@@ -30,7 +30,12 @@ public sealed class PolicyCertificateRepository : IPolicyCertificateRepository
            c.LastDeliveredDateUtc, c.RevokedDateUtc, c.RevokedByUserId, c.RevokeReason,
            c.CreatedDateUtc, c.CreatedByUserId, c.ModifiedDateUtc, c.ModifiedByUserId
     FROM Policy.PolicyCertificate c
-    LEFT JOIN Submissions.BoundPolicy p ON p.TenantId = c.TenantId AND p.PolicyNumber = c.PolicyNumber AND p.IsDeleted = 0
+    OUTER APPLY (
+        SELECT CONVERT(uniqueidentifier, MAX(CONVERT(char(36), p.PolicyId))) AS PolicyId
+        FROM Submissions.BoundPolicy p
+        WHERE c.PolicyId IS NULL AND p.TenantId = c.TenantId AND p.PolicyNumber = c.PolicyNumber AND p.IsDeleted = 0
+        HAVING COUNT(*) = 1
+    ) p
     WHERE c.TenantId = @TenantId
       AND c.IsDeleted = 0
       AND (@SearchTerm IS NULL OR @SearchTerm = N'' OR c.CertificateNumber LIKE N'%' + @SearchTerm + N'%' OR c.PolicyNumber LIKE N'%' + @SearchTerm + N'%' OR c.AccountName LIKE N'%' + @SearchTerm + N'%' OR c.HolderName LIKE N'%' + @SearchTerm + N'%' OR c.HolderAddress LIKE N'%' + @SearchTerm + N'%' OR c.LineOfBusiness LIKE N'%' + @SearchTerm + N'%' OR c.IssuedBy LIKE N'%' + @SearchTerm + N'%')
@@ -43,7 +48,7 @@ Filtered AS
 )
 SELECT * FROM Filtered
 ORDER BY CASE WHEN Status = N'Pending' THEN 0 WHEN Status = N'Issued' AND ExpirationDate BETWEEN CAST(SYSUTCDATETIME() AS date) AND DATEADD(day, 30, CAST(SYSUTCDATETIME() AS date)) THEN 1 WHEN Status = N'Issued' THEN 2 ELSE 3 END,
-         ExpirationDate ASC, CreatedDateUtc DESC
+         ExpirationDate ASC, CreatedDateUtc DESC, CertificateId
 OFFSET @Offset ROWS FETCH NEXT @PageSize ROWS ONLY;
 
 ;WITH Cte AS
@@ -70,7 +75,7 @@ SELECT COUNT(1) FROM Filtered;";
             SearchTerm = searchTerm,
             Status = status,
             CertificateType = certificateType,
-            Offset = (Math.Max(pageNumber, 1) - 1) * safePageSize,
+            Offset = ((long)Math.Max(pageNumber, 1) - 1) * safePageSize,
             PageSize = safePageSize,
         }, cancellationToken: cancellationToken));
 
@@ -91,7 +96,12 @@ SELECT c.CertificateId, c.TenantId,
        c.LastDeliveredDateUtc, c.RevokedDateUtc, c.RevokedByUserId, c.RevokeReason,
        c.CreatedDateUtc, c.CreatedByUserId, c.ModifiedDateUtc, c.ModifiedByUserId
 FROM Policy.PolicyCertificate c
-LEFT JOIN Submissions.BoundPolicy p ON p.TenantId = c.TenantId AND p.PolicyNumber = c.PolicyNumber AND p.IsDeleted = 0
+OUTER APPLY (
+    SELECT CONVERT(uniqueidentifier, MAX(CONVERT(char(36), p.PolicyId))) AS PolicyId
+    FROM Submissions.BoundPolicy p
+    WHERE c.PolicyId IS NULL AND p.TenantId = c.TenantId AND p.PolicyNumber = c.PolicyNumber AND p.IsDeleted = 0
+    HAVING COUNT(*) = 1
+) p
 WHERE c.TenantId = @TenantId AND c.CertificateId = @CertificateId AND c.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleOrDefaultAsync<PolicyCertificateDto>(new CommandDefinition(sql, new { TenantId = tenantId, CertificateId = certificateId }, cancellationToken: cancellationToken));
@@ -109,8 +119,14 @@ SELECT TOP 1 c.CertificateId, c.TenantId,
        c.LastDeliveredDateUtc, c.RevokedDateUtc, c.RevokedByUserId, c.RevokeReason,
        c.CreatedDateUtc, c.CreatedByUserId, c.ModifiedDateUtc, c.ModifiedByUserId
 FROM Policy.PolicyCertificate c
-LEFT JOIN Submissions.BoundPolicy p ON p.TenantId = c.TenantId AND p.PolicyNumber = c.PolicyNumber AND p.IsDeleted = 0
-WHERE c.TenantId = @TenantId AND c.CertificateNumber = @CertificateNumber AND c.IsDeleted = 0;";
+OUTER APPLY (
+    SELECT CONVERT(uniqueidentifier, MAX(CONVERT(char(36), p.PolicyId))) AS PolicyId
+    FROM Submissions.BoundPolicy p
+    WHERE c.PolicyId IS NULL AND p.TenantId = c.TenantId AND p.PolicyNumber = c.PolicyNumber AND p.IsDeleted = 0
+    HAVING COUNT(*) = 1
+) p
+WHERE c.TenantId = @TenantId AND c.CertificateNumber = @CertificateNumber AND c.IsDeleted = 0
+ORDER BY c.CreatedDateUtc DESC, c.CertificateId;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         return await cn.QuerySingleOrDefaultAsync<PolicyCertificateDto>(new CommandDefinition(sql, new { TenantId = tenantId, CertificateNumber = certificateNumber }, cancellationToken: cancellationToken));
     }

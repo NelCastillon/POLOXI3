@@ -121,7 +121,7 @@ public sealed class SearchMatchingPlatformContractTests
 
         Assert.Contains("TenantId=@TenantId", repository, StringComparison.Ordinal);
         Assert.Contains("RowVersion=@RowVersion", repository, StringComparison.Ordinal);
-        Assert.Contains("rule.MatchProfileId=@PlatformProfileId", repository, StringComparison.Ordinal);
+        Assert.Matches(@"(?i)\b\w+\.MatchProfileId\s*=\s*@PlatformProfileId\b", repository);
         Assert.Contains("@ExistingHash<>@RequestHash", repository, StringComparison.Ordinal);
         Assert.Contains("ROW_NUMBER() OVER(PARTITION BY ProfileCode", repository, StringComparison.Ordinal);
         Assert.Contains("tenantAlgorithm.AlgorithmCode=algorithm.AlgorithmCode", repository, StringComparison.Ordinal);

@@ -1,0 +1,126 @@
+@namespace Ams.Web.Components.Shared
+@using Ams.Application.Common.Dtos
+@inject ApiClient Api
+@inject CurrentUserContext CurrentUser
+
+<PageTitle>@Title - AMS</PageTitle>
+<AppPageHeader Title="@Title" Subtitle="@Subtitle" Icon="bi-arrow-repeat">
+    <Actions>
+        <a class="um-btn um-btn-ghost" href="/renewals">Renewals dashboard</a>
+        <button type="button" class="um-btn um-btn-ghost" @onclick="LoadAsync" disabled="@_loading"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
+    </Actions>
+</AppPageHeader>
+<nav class="d-flex flex-wrap gap-2 mb-3" aria-label="Renewals workspace">
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/pipeline">Pipeline</NavLink>
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/risk">At risk</NavLink>
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/risk-scoring">Risk records</NavLink>
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/review">Review</NavLink>
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/remarketing">Remarketing</NavLink>
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/activities">Activities</NavLink>
+    <NavLink class="um-btn um-btn-ghost" href="/renewals/retention-center">Retention center</NavLink>
+</nav>
+<div class="pc-kpi-strip">
+    <button type="button" class="pc-kpi-card @(_stage.Length == 0 ? "pc-kpi-card--active" : null)" @onclick='() => _stage = string.Empty'><strong>@_cases.Count</strong><span>All cases</span></button>
+    @foreach (var group in _cases.GroupBy(c => c.Stage).OrderBy(g => StageOrder(g.Key)).ThenBy(g => g.Key))
+    {
+        <button type="button" class="pc-kpi-card @(_stage == group.Key ? "pc-kpi-card--active" : null)" @onclick="() => _stage = group.Key" title="Filter to @StageLabel(group.Key)"><strong>@group.Count()</strong><span>@StageLabel(group.Key)</span></button>
+    }
+</div>
+<section class="card p-3" aria-label="Renewal records">
+    <label class="form-label" for="renewal-case-search">Search renewal records</label>
+    <input id="renewal-case-search" class="form-control mb-3" @bind="_search" @bind:event="oninput" placeholder="Account, policy, carrier, or producer" />
+    @if (_loadError is not null)
+    {
+        <div class="alert alert-danger" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;">@_loadError</div>
+    }
+    else if (_loading)
+    {
+        <p role="status">Loading renewal records…</p>
+    }
+    else
+    {
+        var rows = Filtered.ToList();
+        if (rows.Count == 0)
+        {
+            <p role="status">No stored renewal cases match this view.</p>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead><tr><th scope="col">Account / Policy</th><th scope="col">Stage</th><th scope="col">Carrier / Producer</th><th scope="col">Expiration</th><th scope="col" class="text-end">Current Premium</th><th scope="col">Next action</th><th scope="col">Related records</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in rows)
+                        {
+                            <tr @key="row.RetentionCaseId" @onclick="() => Open(row.RetentionCaseId)">
+                                <td><a href="/renewals/@row.RetentionCaseId" @onclick:stopPropagation="true">@row.AccountName</a><small class="d-block text-body-secondary">@row.PolicyNumber · @row.LineOfBusiness</small></td>
+                                <td>@StageLabel(row.Stage) @if (row.IsAtRisk) { <span class="badge text-bg-warning">At risk</span> }</td>
+                                <td>@Display(row.Carrier)<small class="d-block text-body-secondary">@Display(row.Producer)</small></td>
+                                <td>@row.ExpirationDate.ToShortDateString()</td>
+                                <td class="text-end">@row.CurrentPremium.ToString("C2")</td>
+                                <td>@Display(Mode == "scoring" ? row.RiskDrivers : row.NextBestAction)</td>
+                                <td>
+                                    @if (row.PolicyId is { } policyId) { <a href="/policies/@policyId" @onclick:stopPropagation="true">Policy</a> }
+                                    @if (row.RenewalSubmissionId is { } submissionId) { <a class="ms-2" href="/submissions/@submissionId" @onclick:stopPropagation="true">Placement</a> }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Inject] private NavigationManager Nav { get; set; } = default!;
+    [Parameter, EditorRequired] public string Mode { get; set; } = string.Empty;
+    private List<RenewalRetentionCaseDto> _cases = [];
+    private IReadOnlyList<RenewalWorkflowOptionDto> _options = [];
+    private string _search = string.Empty, _stage = string.Empty;
+    private string? _loadError;
+    private bool _loading;
+    private string Title => Mode switch { "risk" => "Retention Risk Workbench", "scoring" => "Renewal Risk Records", "review" => "Renewal Review Board", "remarketing" => "Renewal Remarketing", _ => "Renewal Pipeline" };
+    private string Subtitle => Mode switch
+    {
+        "risk" => "Review stored at-risk and escalated renewal cases.",
+        "scoring" => "Review recorded risk drivers. No score is calculated by this workspace.",
+        "review" => "Review open renewal cases and their recorded next actions.",
+        "remarketing" => "Track renewal cases with a remarketing stage or a linked placement.",
+        _ => "Track policy renewal cases through their configured workflow stages."
+    };
+    private IEnumerable<RenewalRetentionCaseDto> Filtered => _cases.Where(c => (_stage.Length == 0 || c.Stage == _stage)
+        && (string.IsNullOrWhiteSpace(_search) || new[] { c.AccountName, c.PolicyNumber, c.Carrier, c.Producer }.Any(value => value.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))));
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            var user = await CurrentUser.RequireAsync();
+            var center = await Api.GetRenewalRetentionCenterAsync(user.TenantId) ?? throw new InvalidOperationException("Renewal data was not returned.");
+            _options = center.Options;
+            _cases = center.Cases.Where(c => Mode switch
+            {
+                "risk" => c.IsAtRisk || c.IsEscalated,
+                "review" => c.CompletedDateUtc is null && !c.IsSaved && !IsStage(c.Stage, "Lost") && !IsStage(c.Stage, "NonRenewed"),
+                "remarketing" => IsStage(c.Stage, "Remarket") || c.RenewalSubmissionId.HasValue,
+                _ => true
+            }).OrderBy(c => c.ExpirationDate).ThenBy(c => c.RetentionCaseId).ToList();
+            if (_cases.All(c => c.Stage != _stage)) _stage = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _cases = [];
+            _loadError = $"Renewal records could not be loaded: {ex.Message}";
+        }
+        finally { _loading = false; }
+    }
+    private RenewalWorkflowOptionDto? StageOption(string stage) => _options.FirstOrDefault(o => o.OptionGroupCode == "Stage" && (o.OptionCode == stage || o.DisplayName == stage));
+    private bool IsStage(string stage, string code) => (StageOption(stage)?.OptionCode ?? stage) == code;
+    private int StageOrder(string stage) => StageOption(stage)?.SortOrder ?? int.MaxValue;
+    private string StageLabel(string stage) => StageOption(stage)?.DisplayName ?? stage;
+    private void Open(Guid id) => Nav.NavigateTo($"/renewals/{id}");
+    private static string Display(string? value) => string.IsNullOrWhiteSpace(value) ? "Not recorded" : value;
+}

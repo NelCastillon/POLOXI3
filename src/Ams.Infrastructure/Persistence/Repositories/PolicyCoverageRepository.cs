@@ -14,6 +14,13 @@ public sealed class PolicyCoverageRepository : IPolicyCoverageRepository
 {
     private readonly ISqlConnectionFactory _cf;
 
+    private const string RequireFieldTypeSql = @"
+IF NOT EXISTS (SELECT 1 FROM Policy.PolicyLifecycleOption
+    WHERE TenantId=@TenantId AND OptionGroupCode=N'CoverageFieldValueType'
+      AND OptionCode=@FieldValueTypeCode AND IsActive=1 AND IsDeleted=0)
+    THROW 51000, 'Select an active coverage field type for this tenant.', 1;
+";
+
     public PolicyCoverageRepository(ISqlConnectionFactory cf) => _cf = cf;
 
     public async Task<Guid> SaveAsync(SavePolicyCoverageRequest request, CancellationToken cancellationToken = default)
@@ -261,7 +268,7 @@ VALUES
 
         foreach (var field in request.Fields)
         {
-            await cn.ExecuteAsync(new CommandDefinition(@"
+            await cn.ExecuteAsync(new CommandDefinition(RequireFieldTypeSql + @"
 INSERT INTO Policy.PolicyCoverageDetailField
 (FieldId, TenantId, CoverageDetailId, FieldGroupCode, FieldCode, FieldLabel, FieldValue, FieldValueTypeCode, UnitOfMeasureCode, IsRequired, IsRatingField, IsScheduleField, SortOrder, CreatedByUserId)
 VALUES
@@ -411,7 +418,10 @@ WHERE TenantId = @TenantId AND CoverageDetailId = @CoverageDetailId AND IsDelete
     public async Task<Guid> CreateFieldAsync(CreatePolicyCoverageFieldRequest request, CancellationToken cancellationToken = default)
     {
         var id = Guid.NewGuid();
-        const string sql = @"
+        const string sql = RequireFieldTypeSql + @"
+IF NOT EXISTS (SELECT 1 FROM Policy.PolicyCoverageDetail
+    WHERE TenantId=@TenantId AND CoverageDetailId=@CoverageDetailId AND IsDeleted=0)
+    THROW 51000, 'Coverage was not found in the current tenant.', 1;
 INSERT INTO Policy.PolicyCoverageDetailField
 (FieldId, TenantId, CoverageDetailId, FieldGroupCode, FieldCode, FieldLabel, FieldValue, FieldValueTypeCode, UnitOfMeasureCode, IsRequired, IsRatingField, IsScheduleField, SortOrder, CreatedByUserId)
 VALUES
@@ -424,6 +434,11 @@ VALUES
     public async Task UpdateFieldAsync(Guid fieldId, UpdatePolicyCoverageFieldRequest request, CancellationToken cancellationToken = default)
     {
         const string sql = @"
+IF NOT EXISTS (SELECT 1 FROM Policy.PolicyCoverageDetailField
+    WHERE TenantId=@TenantId AND FieldId=@FieldId AND FieldValueTypeCode=@FieldValueTypeCode AND IsDeleted=0)
+BEGIN
+" + RequireFieldTypeSql + @"
+END;
 UPDATE Policy.PolicyCoverageDetailField
 SET FieldGroupCode = @FieldGroupCode,
     FieldCode = @FieldCode,

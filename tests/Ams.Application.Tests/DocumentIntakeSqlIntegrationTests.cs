@@ -65,7 +65,7 @@ SELECT TenantId,DocumentId,StoragePath,N'TEST',N'CLEAN',SYSUTCDATETIME() FROM DM
         {
             taskId = await new SubmissionRepository(factory).CreateFollowUpTaskAsync(parent.SubmissionId,
                 new Ams.Application.Features.Submissions.CreateSubmissionFollowUpTaskRequest(parent.TenantId, "Chat rollback test", null, priority, null, null, null));
-            var task = await new Ams.Infrastructure.Persistence.Repositories.TaskItemRepository(factory).GetByIdAsync(taskId);
+            var task = await new Ams.Infrastructure.Persistence.Repositories.TaskItemRepository(factory).GetByIdAsync(parent.TenantId, taskId);
             Assert.NotNull(task);
             Assert.Equal(parent.SubmissionId, task.RelatedEntityId);
             Assert.Equal(parent.TenantId, task.TenantId);

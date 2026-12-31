@@ -1,0 +1,195 @@
+@page "/tenant/carriers/integrity"
+@attribute [Authorize(Policy = "CarrierIntegrity")]
+@using Ams.Application.Features.Carriers
+@inject ApiClient Api
+
+<PageTitle>Carrier Data Integrity Center</PageTitle>
+<AppPageHeader Title="Carrier Data Integrity Center" Icon="bi-shield-exclamation" Subtitle="Compare carrier records, review supporting evidence and track independent decisions.">
+    <Actions><button type="button" class="um-btn um-btn-primary" disabled="@Busy" @onclick="LoadAsync"><i class="bi bi-arrow-clockwise"></i> Refresh findings</button></Actions>
+</AppPageHeader>
+<section class="integrity">
+    <div class="tiles">
+        @foreach (var group in _findings.GroupBy(f => f.Category))
+        {
+            <button type="button" class="tile" aria-pressed="@(_category == group.Key ? "true" : "false")" title="Filter by @group.Key" @onclick="() => Filter(group.Key)">
+                <span>@group.Key</span><strong>@group.Count()</strong><small>@group.Count(f => f.PendingId.HasValue) awaiting approval</small>
+            </button>
+        }
+    </div>
+    <div class="toolbar">
+        <input type="search" class="form-control" placeholder="Search record, carrier, evidence or case ID" aria-label="Search integrity center" @bind="_search" @bind:event="oninput" />
+        <button type="button" class="um-btn um-btn-ghost" @onclick="Reset">All findings (@_findings.Count)</button>
+        <button type="button" class="um-btn um-btn-ghost" aria-pressed="@(_tab == 1 ? "true" : "false")" @onclick="() => Switch(1)">Approvals (@_cases.Count(c => c.Pending))</button>
+        <button type="button" class="um-btn um-btn-ghost" aria-pressed="@(_tab == 2 ? "true" : "false")" @onclick="() => Switch(2)">Decision history</button>
+    </div>
+    @if (_loadError is not null)
+    {
+        <div class="alert alert-danger" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;" role="alert">@_loadError</div>
+    }
+    @if (_loading) { <p role="status">Checking tenant records…</p> }
+    else if (_loadError is null)
+    {
+        <div class="register">
+            @if (_tab == 0)
+            {
+                <h2>@(_category ?? "All findings")</h2>
+                <p>Only verified policy chains can be repaired. Other findings stay visible until their source records change.</p>
+                <table class="table table-hover align-middle">
+                    <thead><tr><th>Issue</th><th>Record</th><th>Evidence</th><th>Next action</th></tr></thead>
+                    <tbody>
+                    @foreach (var row in Findings)
+                    {
+                        <tr @onclick="() => Open(row)">
+                            <td>@row.Category<small>@row.EntityType</small></td><td>@row.Reference<small>@row.EntityId</small></td>
+                            <td>@row.Evidence</td>
+                            <td><button class="um-btn um-btn-ghost" @onclick:stopPropagation="true" @onclick="() => Open(row)">@(row.PendingId.HasValue ? "View request" : row.TargetCarrierId.HasValue ? $"Review {row.TargetName} repair" : "Review evidence")</button></td>
+                        </tr>
+                    }
+                    @if (!Findings.Any()) { <tr><td colspan="4">No matching findings.</td></tr> }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <h2>@(_tab == 1 ? "Awaiting independent approval" : "Decision history")</h2>
+                <table class="table table-hover align-middle">
+                    <thead><tr><th>Case / record</th><th>Submitted by</th><th>Reason</th><th>Outcome</th><th>Review</th></tr></thead>
+                    <tbody>
+                    @foreach (var item in Cases)
+                    {
+                        <tr @onclick="() => Inspect(item)">
+                            <td>@item.Kind · @item.EntityType<small>@item.CaseId</small></td>
+                            <td>@item.Requester<small>@item.CreatedDateUtc.ToString("u")</small></td><td>@item.Reason</td>
+                            <td>@item.Status<small>@item.Reviewer @item.ModifiedDateUtc?.ToString("u")</small></td>
+                            <td><button class="um-btn um-btn-ghost" @onclick:stopPropagation="true" @onclick="() => Inspect(item)">@(item.CanDecide ? "Review" : "View audit")</button></td>
+                        </tr>
+                    }
+                    @if (!Cases.Any()) { <tr><td colspan="5">No matching cases.</td></tr> }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+</section>
+@if (_item is not null || _row is not null)
+{
+    <div class="integrity-overlay">
+        <section class="integrity-dialog" role="dialog" aria-modal="true" aria-labelledby="review-title">
+            <div class="um-modal-header"><i class="bi bi-shield-check"></i><span id="review-title">@(_item is null ? "Request independent review" : _item.Status)</span><button type="button" class="um-btn um-btn-ghost um-btn-sm ms-auto" aria-label="Close" disabled="@Busy" @onclick="Close"><i class="bi bi-x-lg"></i></button></div>
+            <div class="um-modal-body">
+                @if (_row is not null)
+                {
+                    <h3>@_row.Category · @_row.Reference</h3><p>@_row.EntityId</p><p>@_row.Evidence</p>
+                    @if (_row.TargetCarrierId.HasValue) { <p>Proposed carrier: <strong>@_row.TargetName</strong> · @_row.TargetCarrierId</p> }
+                }
+                @if (_item is not null)
+                {
+                    <p>Case @_item.CaseId · @_item.EntityType @_item.EntityId</p>
+                    <p class="evidence">@_item.Evidence</p>
+                    <p><strong>@_item.Requester</strong> · @_item.CreatedDateUtc.ToString("u")<br />@_item.Reason</p>
+                    @if (!_item.Pending) { <p><strong>@_item.Reviewer</strong> · @_item.ModifiedDateUtc?.ToString("u")<br />@_item.DecisionReason</p> }
+                    else if (!_item.CanDecide) { <p>Another authorized person must decide this request.</p> }
+                }
+                @if (_item is null || _item.CanDecide)
+                {
+                    <p class="notice">@(Repair ? "Approval rechecks the evidence and updates carrier IDs on the market, quote, bind, policy and commission receivable. Premiums and commissions stay unchanged." : "Approval records a manual review. No operational records will change. If the finding has cleared, the case closes.")</p>
+                    <EditForm Model="_form" OnValidSubmit="SaveAsync">
+                        <DataAnnotationsValidator />
+                        <div class="um-form-grid"><div class="w-100"><label for="review-reason">Reason and supporting evidence</label>
+                            <InputTextArea id="review-reason" class="form-control" rows="3" maxlength="1000" @bind-Value="_form.Reason" />
+                            <ValidationMessage For="() => _form.Reason" class="text-danger" />
+                        </div></div>
+                        <div class="um-modal-footer">
+                            <button type="button" disabled="@Busy" class="um-btn um-btn-ghost" @onclick="Close">Cancel</button>
+                            @if (_item is null)
+                            {
+                                <button type="submit" disabled="@Busy" class="um-btn um-btn-primary">Submit for approval</button>
+                            }
+                            else
+                            {
+                                <button type="button" disabled="@Busy" class="um-btn um-btn-danger" @onclick="RejectAsync">Reject</button>
+                                <button type="submit" disabled="@Busy" class="um-btn um-btn-primary">@(Repair ? "Approve and apply repair" : "Approve manual review")</button>
+                            }
+                        </div>
+                    </EditForm>
+                }
+            </div>
+        </section>
+    </div>
+}
+@if (_toast is not null)
+{
+    <div role="status" class="enterprise-toast integrity-toast @(_failed ? "enterprise-toast-danger" : "enterprise-toast-success")">@_toast <button class="um-btn um-btn-ghost" aria-label="Dismiss" @onclick="() => _toast = null"><i class="bi bi-x-lg"></i></button></div>
+}
+
+@code {
+    IReadOnlyList<CarrierFinding> _findings = [];
+    IReadOnlyList<CarrierCase> _cases = [];
+    CarrierFinding? _row;
+    CarrierCase? _item;
+    ReviewForm _form = new();
+    string? _category, _loadError, _toast;
+    string _search = string.Empty;
+    int _tab;
+    bool _loading, _saving, _failed;
+    bool Busy => _loading || _saving;
+    bool Repair => (_item?.TargetCarrierId ?? _row?.TargetCarrierId).HasValue;
+    IEnumerable<CarrierFinding> Findings => _findings.Where(f => (_category is null || _category == f.Category) && Matches($"{f.Reference} {f.Category} {f.EntityType} {f.EntityId} {f.Evidence} {f.TargetName} {f.PendingId}"));
+    IEnumerable<CarrierCase> Cases => _cases.Where(c => c.Pending == (_tab == 1) && Matches($"{c.CaseId} {c.EntityId} {c.Evidence} {c.Requester} {c.Reviewer} {c.Reason} {c.DecisionReason} {c.Status}"));
+    bool Matches(string value) => value.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase);
+    protected override Task OnInitializedAsync() => LoadAsync();
+    async Task LoadAsync()
+    {
+        _loading = true;
+        _loadError = null;
+        try
+        {
+            var report = await Api.GetCarrierIntegrityAsync();
+            _findings = report.Findings;
+            _cases = report.Cases;
+            if (!_findings.Any(f => f.Category == _category)) _category = null;
+        }
+        catch (Exception ex) { _findings = []; _cases = []; _loadError = $"Integrity check failed: {ex.Message}"; }
+        finally { _loading = false; }
+    }
+    void Switch(int tab) { _tab = tab; _category = null; _search = string.Empty; }
+    void Reset() => Switch(0);
+    void Filter(string value) { _tab = 0; _category = _category == value ? null : value; }
+    void Close() { _row = null; _item = null; _form = new(); }
+    void Inspect(CarrierCase item) { Close(); _item = item; }
+    void Open(CarrierFinding row)
+    {
+        Close();
+        if (row.PendingId is Guid id)
+        {
+            _item = _cases.FirstOrDefault(c => c.CaseId == id);
+            if (_item is null) _loadError = "Request changed. Refresh findings.";
+        }
+        else _row = row;
+    }
+    Task SaveAsync() => SendAsync(true);
+    Task RejectAsync() => SendAsync(false);
+    async Task SendAsync(bool approve)
+    {
+        if (Busy) return;
+        _saving = true;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_form.Reason)) throw new InvalidOperationException("Enter a decision reason.");
+            if (_row is not null) await Api.SubmitCarrierReviewAsync(new(_row.Kind, _row.EntityType, _row.EntityId, _form.Reason));
+            else if (_item?.CanDecide == true) await Api.DecideCarrierReviewAsync(_item.CaseId, new(approve, _form.Reason));
+            else return;
+            _failed = false;
+            _toast = _item is null ? "Submitted for independent approval." : "Decision recorded. See decision history for the outcome.";
+            Switch(_item is null ? 1 : 2);
+            Close();
+            await LoadAsync();
+        }
+        catch (Exception ex) { _failed = true; _toast = $"Save failed: {ex.Message}"; }
+        finally { _saving = false; }
+    }
+    sealed class ReviewForm
+    {
+        [Required, StringLength(1000)] public string Reason { get; set; } = string.Empty;
+    }
+}

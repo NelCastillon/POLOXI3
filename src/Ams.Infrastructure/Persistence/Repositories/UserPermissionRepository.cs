@@ -62,10 +62,15 @@ WHERE up.TenantId = @TenantId AND up.IsDeleted = 0
     public async Task<Guid> GrantAsync(GrantUserPermissionRequest request, CancellationToken cancellationToken = default)
     {
         var id = Guid.NewGuid();
-        const string sql = @"INSERT INTO IAM.UserPermission (UserPermissionId, TenantId, UserId, PermissionId, IsGranted, GrantedByUserId, GrantedDateUtc, EffectiveStartDateUtc, ExpiresDateUtc, Reason, ApprovedByUserId, CreatedDateUtc, IsDeleted) VALUES (@UserPermissionId, @TenantId, @UserId, @PermissionId, @IsGranted, @GrantedByUserId, GETUTCDATE(), @EffectiveStartDateUtc, @ExpiresDateUtc, @Reason, @ApprovedByUserId, GETUTCDATE(), 0);";
+        const string sql = @"
+INSERT INTO IAM.UserPermission (UserPermissionId, TenantId, UserId, PermissionId, IsGranted, GrantedByUserId, GrantedDateUtc, EffectiveStartDateUtc, ExpiresDateUtc, Reason, ApprovedByUserId, CreatedDateUtc, IsDeleted)
+SELECT @UserPermissionId, @TenantId, @UserId, @PermissionId, @IsGranted, @GrantedByUserId, SYSUTCDATETIME(), @EffectiveStartDateUtc, @ExpiresDateUtc, @Reason, @ApprovedByUserId, SYSUTCDATETIME(), 0
+FROM IAM.[User] u
+JOIN IAM.Permission p ON p.PermissionId = @PermissionId AND (p.TenantId = u.TenantId OR p.TenantId IS NULL) AND p.IsActive = 1 AND p.IsDeleted = 0
+WHERE u.UserId = @UserId AND u.TenantId = @TenantId AND u.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserPermissionId = id, request.TenantId, request.UserId, request.PermissionId, request.IsGranted, request.GrantedByUserId, request.EffectiveStartDateUtc, request.ExpiresDateUtc, request.Reason, request.ApprovedByUserId }, cancellationToken: cancellationToken));
-        return id;
+        var affected = await cn.ExecuteAsync(new CommandDefinition(sql, new { UserPermissionId = id, request.TenantId, request.UserId, request.PermissionId, request.IsGranted, request.GrantedByUserId, request.EffectiveStartDateUtc, request.ExpiresDateUtc, request.Reason, request.ApprovedByUserId }, cancellationToken: cancellationToken));
+        return affected == 1 ? id : Guid.Empty;
     }
 
     public async Task UpdateAsync(UpdateUserPermissionRequest request, CancellationToken cancellationToken = default)
@@ -102,11 +107,17 @@ ORDER  BY CreatedDateUtc;";
         return id;
     }
 
-    public async Task RemoveScopeAsync(Guid userPermissionScopeId, CancellationToken cancellationToken = default)
+    public async Task<bool> RemoveScopeAsync(Guid tenantId, Guid userPermissionId, Guid userPermissionScopeId, CancellationToken cancellationToken = default)
     {
-        const string sql = "UPDATE IAM.UserPermissionScope SET IsDeleted = 1 WHERE UserPermissionScopeId = @UserPermissionScopeId;";
+        const string sql = @"
+UPDATE s SET IsDeleted = 1
+FROM IAM.UserPermissionScope s
+JOIN IAM.UserPermission p ON p.UserPermissionId = s.UserPermissionId AND p.IsDeleted = 0
+JOIN IAM.[User] u ON u.UserId = p.UserId AND u.TenantId = p.TenantId AND u.IsDeleted = 0
+WHERE p.TenantId = @TenantId AND s.UserPermissionId = @UserPermissionId
+  AND s.UserPermissionScopeId = @UserPermissionScopeId AND s.IsDeleted = 0;";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { UserPermissionScopeId = userPermissionScopeId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId = tenantId, UserPermissionId = userPermissionId, UserPermissionScopeId = userPermissionScopeId }, cancellationToken: cancellationToken)) == 1;
     }
 
     public async Task<IReadOnlyList<PermissionConflictDto>> ValidateConflictsAsync(Guid tenantId, Guid? userId, CancellationToken cancellationToken = default)

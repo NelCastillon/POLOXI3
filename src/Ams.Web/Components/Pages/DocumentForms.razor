@@ -20,8 +20,8 @@
 
 @if (_showCreate)
 {
-    <div class="df-modal-backdrop" role="presentation" @onclick="CloseCreate">
-        <div class="df-modal" role="dialog" aria-modal="true" aria-labelledby="df-create-title" @onclick:stopPropagation="true">
+    <div class="df-modal-backdrop" role="presentation">
+        <div class="df-modal" role="dialog" aria-modal="true" aria-labelledby="df-create-title">
             <div class="df-modal-header">
                 <div class="df-modal-title">
                     <span class="df-modal-icon"><i class="bi bi-file-earmark-plus" aria-hidden="true"></i></span>
@@ -39,7 +39,7 @@
                         <i class="bi bi-shield-check" aria-hidden="true"></i>
                         <div>
                             <strong>Enterprise form governance</strong>
-                            <span>Use DB-backed ACORD form records with owner, policy, LOB, status, and AI prefill metadata.</span>
+                            <span>Register a form with its edition, line of business, and servicing details.</span>
                         </div>
                     </div>
                     <div class="df-form-grid">
@@ -54,7 +54,8 @@
                         <div class="df-field">
                             <label>Line of Business <span>*</span></label>
                             <InputSelect class="df-input" @bind-Value="_createForm.LineOfBusiness">
-                                @foreach (var lob in _linesOfBusiness)
+                                <option value="">Select line of business</option>
+                                @foreach (var lob in _options.LinesOfBusiness)
                                 {
                                     <option value="@lob">@lob</option>
                                 }
@@ -67,27 +68,27 @@
                         <div class="df-field">
                             <label>Status <span>*</span></label>
                             <InputSelect class="df-input" @bind-Value="_createForm.Status">
-                                @foreach (var status in _statuses)
+                                <option value="">Select status</option>
+                                @foreach (var status in _options.Statuses)
                                 {
-                                    <option value="@status">@status</option>
+                                    <option value="@status.OptionCode">@status.DisplayName</option>
                                 }
                             </InputSelect>
                         </div>
                         <div class="df-field">
                             <label>Policy Number</label>
-                            <InputText class="df-input" @bind-Value="_createForm.PolicyNumber" placeholder="Policy link" />
+                            <InputText class="df-input" @bind-Value="_createForm.PolicyNumber" placeholder="Optional policy reference" />
+                            <ValidationMessage For="() => _createForm.PolicyNumber" class="text-danger" />
                         </div>
                         <div class="df-field">
                             <label>Owner</label>
                             <InputText class="df-input" @bind-Value="_createForm.OwnerName" placeholder="CSR, producer, or workflow owner" />
-                        </div>
-                        <div class="df-field">
-                            <label>AI Confidence</label>
-                            <InputNumber class="df-input" @bind-Value="_createForm.PrefillConfidence" />
+                            <ValidationMessage For="() => _createForm.OwnerName" class="text-danger" />
                         </div>
                         <div class="df-field df-field-wide">
                             <label>Description</label>
                             <InputTextArea class="df-input" rows="3" @bind-Value="_createForm.Description" placeholder="Workflow purpose, submission context, or carrier requirement" />
+                            <ValidationMessage For="() => _createForm.Description" class="text-danger" />
                         </div>
                     </div>
                 </div>
@@ -105,8 +106,8 @@
 
 @if (_showStatus && _selected is not null)
 {
-    <div class="df-modal-backdrop" role="presentation" @onclick="CloseStatus">
-        <div class="df-action-modal" role="dialog" aria-modal="true" aria-labelledby="df-status-title" @onclick:stopPropagation="true">
+    <div class="df-modal-backdrop" role="presentation">
+        <div class="df-action-modal" role="dialog" aria-modal="true" aria-labelledby="df-status-title">
             <div class="df-modal-header">
                 <div class="df-modal-title">
                     <span class="df-modal-icon"><i class="bi bi-arrow-left-right" aria-hidden="true"></i></span>
@@ -122,9 +123,10 @@
                     <div class="df-field df-field-wide">
                         <label>Target Status</label>
                         <select class="df-input" @bind="_statusTarget">
-                            @foreach (var status in _statuses)
+                            <option value="">Select target status</option>
+                            @foreach (var status in _options.Statuses)
                             {
-                                <option value="@status">@status</option>
+                                <option value="@status.OptionCode">@status.DisplayName</option>
                             }
                         </select>
                     </div>
@@ -132,49 +134,8 @@
             </div>
             <div class="df-modal-footer">
                 <button type="button" class="um-btn um-btn-ghost" @onclick="CloseStatus" disabled="@_busy">Cancel</button>
-                <button type="button" class="um-btn um-btn-primary" @onclick="SaveStatusAsync" disabled="@_busy">Update Status</button>
+                <button type="button" class="um-btn um-btn-primary" @onclick="SaveStatusAsync" disabled="@(_busy || string.IsNullOrEmpty(_statusTarget))">Update Status</button>
             </div>
-        </div>
-    </div>
-}
-
-@if (_showPrefill && _selected is not null)
-{
-    <div class="df-modal-backdrop" role="presentation" @onclick="ClosePrefill">
-        <div class="df-action-modal" role="dialog" aria-modal="true" aria-labelledby="df-prefill-title" @onclick:stopPropagation="true">
-            <div class="df-modal-header">
-                <div class="df-modal-title">
-                    <span class="df-modal-icon"><i class="bi bi-stars" aria-hidden="true"></i></span>
-                    <div>
-                        <h2 id="df-prefill-title">AI Prefill Form</h2>
-                        <p>Sync policy context and confidence metrics into @_selected.FormNumber.</p>
-                    </div>
-                </div>
-                <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick="ClosePrefill" disabled="@_busy"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
-            </div>
-            <EditForm Model="_prefillForm" OnValidSubmit="RunPrefillAsync" OnInvalidSubmit="NotifyValidationAsync">
-                <DataAnnotationsValidator />
-                <div class="df-modal-body">
-                    <div class="df-form-grid">
-                        <div class="df-field">
-                            <label>Policy Number</label>
-                            <InputText class="df-input" @bind-Value="_prefillForm.PolicyNumber" />
-                        </div>
-                        <div class="df-field">
-                            <label>Fields Prefilled <span>*</span></label>
-                            <InputNumber class="df-input" @bind-Value="_prefillForm.PrefillFieldCount" />
-                        </div>
-                        <div class="df-field df-field-wide">
-                            <label>Confidence % <span>*</span></label>
-                            <InputNumber class="df-input" @bind-Value="_prefillForm.PrefillConfidence" />
-                        </div>
-                    </div>
-                </div>
-                <div class="df-modal-footer">
-                    <button type="button" class="um-btn um-btn-ghost" @onclick="ClosePrefill" disabled="@_busy">Cancel</button>
-                    <button type="submit" class="um-btn um-btn-primary" disabled="@_busy"><i class="bi bi-stars" aria-hidden="true"></i> Run Prefill</button>
-                </div>
-            </EditForm>
         </div>
     </div>
 }
@@ -189,7 +150,7 @@
                     <span><i class="bi bi-database-check" aria-hidden="true"></i> DB synced</span>
                     <span><i class="bi bi-shield-lock" aria-hidden="true"></i> Governed workflow</span>
                 </div>
-                <p>Manage ACORD forms by service priority, policy linkage, AI prefill readiness, owner, and compliance status.</p>
+                <p>Manage ACORD form records by status, line of business, and policy reference.</p>
             </div>
         </div>
         <div class="df-hero-actions">
@@ -201,7 +162,7 @@
 
     @if (_loadError is not null)
     {
-        <div class="df-error-banner"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @_loadError</div>
+        <div class="alert alert-danger df-error-banner" role="alert" style="border-left: 4px solid #dc3545; animation: um-shake 0.3s ease;"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i> @_loadError</div>
     }
 
     <section class="df-kpi-strip" aria-label="Document form KPIs">
@@ -341,10 +302,9 @@
                                     <td><span class="df-status @StatusTone(form.Status)">@form.Status</span></td>
                                     <td>@(form.PolicyNumber ?? "-")</td>
                                     <td>@(form.OwnerName ?? "Unassigned")</td>
-                                    <td><span class="df-ai-pill @(NeedsReview(form) ? "df-ai-risk" : "")">@(form.AiPrefilled ? $"{form.PrefillConfidence ?? 0}%" : "Manual")</span></td>
+                                    <td><span class="df-ai-pill @(NeedsReview(form) ? "df-ai-risk" : "")">@(form.PrefillConfidence is int confidence ? $"{confidence}%" : "—")</span></td>
                                     <td>@form.LastModifiedDateUtc.InZone(Temporal.Zone).ToString("MMM d")</td>
                                     <td class="df-row-actions">
-                                        <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick:stopPropagation="true" @onclick="() => OpenPrefill(form)"><i class="bi bi-stars" aria-hidden="true"></i></button>
                                         <button type="button" class="um-btn um-btn-ghost um-btn-sm" @onclick:stopPropagation="true" @onclick="() => OpenStatus(form)"><i class="bi bi-arrow-left-right" aria-hidden="true"></i></button>
                                     </td>
                                 </tr>
@@ -358,7 +318,7 @@
         <aside class="df-detail-card" aria-label="Selected form details">
             @if (_selected is null)
             {
-                <div class="df-detail-empty"><i class="bi bi-file-earmark-medical" aria-hidden="true"></i><strong>Select a form</strong><span>Open details, status actions, and AI prefill controls.</span></div>
+                <div class="df-detail-empty"><i class="bi bi-file-earmark-medical" aria-hidden="true"></i><strong>Select a form</strong><span>Review stored form details and status.</span></div>
             }
             else
             {
@@ -374,14 +334,12 @@
                     <div class="df-detail-summary">
                         <div><span>Policy</span><strong>@(_selected.PolicyNumber ?? "Not linked")</strong></div>
                         <div><span>Owner</span><strong>@(_selected.OwnerName ?? "Unassigned")</strong></div>
-                        <div><span>AI Prefill</span><strong>@(_selected.AiPrefilled ? "Enabled" : "Manual")</strong></div>
-                        <div><span>Confidence</span><strong>@(_selected.PrefillConfidence?.ToString() ?? "-")%</strong></div>
+                        <div><span>AI Prefill</span><strong>@(_selected.AiPrefilled ? "Recorded" : "Not recorded")</strong></div>
+                        <div><span>Confidence</span><strong>@(_selected.PrefillConfidence is int confidence ? $"{confidence}%" : "—")</strong></div>
                     </div>
                     <p class="df-detail-description">@(_selected.Description ?? "No description has been added for this form.")</p>
                     <div class="df-detail-actions">
-                        <button type="button" class="um-btn um-btn-primary" @onclick="() => OpenPrefill(_selected)"><i class="bi bi-stars" aria-hidden="true"></i> Run AI Prefill</button>
                         <button type="button" class="um-btn um-btn-ghost" @onclick="() => OpenStatus(_selected)"><i class="bi bi-arrow-left-right" aria-hidden="true"></i> Move Status</button>
-                        <button type="button" class="um-btn um-btn-ghost" @onclick="OpenCreate"><i class="bi bi-plus-lg" aria-hidden="true"></i> Add Related Form</button>
                     </div>
                 </div>
             }
@@ -393,8 +351,7 @@
     Guid TenantId { get; set; }
     Guid UserId { get; set; }
     readonly string[] _views = ["Library", "Workbench", "Analytics"];
-    readonly string[] _statuses = ["Blank", "In Progress", "Review", "Ready", "Issued", "Archived"];
-    readonly string[] _linesOfBusiness = ["Commercial Lines", "Personal Lines", "Benefits", "Claims", "Surety", "General"];
+    AcordFormOptions _options = new([], []);
     List<AcordFormDto> _items = [];
     AcordFormDto? _selected;
     string _view = "Library";
@@ -403,16 +360,15 @@
     string _statusFilter = string.Empty;
     string? _activeKpi;
     string? _loadError;
-    bool _loading, _busy, _showCreate, _showStatus, _showPrefill, _toastVisible;
-    string _statusTarget = "In Progress";
+    bool _loading, _busy, _showCreate, _showStatus, _toastVisible;
+    string _statusTarget = string.Empty;
     string _toastKind = "success";
     string _toastMessage = string.Empty;
     CreateFormModel _createForm = new();
-    PrefillFormModel _prefillForm = new();
 
     IEnumerable<string> LobOptions => _items.Select(x => x.LineOfBusiness).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x);
-    IEnumerable<string> StatusOptions => _items.Select(x => x.Status).Where(x => !string.IsNullOrWhiteSpace(x)).Concat(_statuses).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => Array.IndexOf(_statuses, x) < 0 ? 999 : Array.IndexOf(_statuses, x));
-    IEnumerable<string> StatusLanes => _statuses.Where(x => !string.Equals(x, "Archived", StringComparison.OrdinalIgnoreCase));
+    IEnumerable<string> StatusOptions => _items.Select(x => x.Status).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x);
+    IEnumerable<string> StatusLanes => _items.Select(x => x.Status).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x);
     List<AcordFormDto> FilteredForms => _items.Where(MatchesFilters).OrderByDescending(IsServicePriority).ThenByDescending(x => x.LastModifiedDateUtc).ThenBy(x => x.FormNumber).ToList();
     int LowConfidenceCount => _items.Count(NeedsReview);
     int AverageConfidence => _items.Where(x => x.AiPrefilled && x.PrefillConfidence.HasValue).Select(x => x.PrefillConfidence!.Value).DefaultIfEmpty(0).Cast<int>().Average() is var avg ? (int)Math.Round(avg) : 0;
@@ -475,29 +431,51 @@
     void SetKpi(string? key) { _activeKpi = key; _statusFilter = string.Empty; _lobFilter = string.Empty; }
     int CountStatus(string status) => _items.Count(x => string.Equals(x.Status, status, StringComparison.OrdinalIgnoreCase));
 
-    void OpenCreate()
+    async Task OpenCreate()
     {
-        _createForm = new() { LineOfBusiness = _linesOfBusiness[0], Status = "Blank", Edition = DateTime.UtcNow.Year.ToString(), PrefillConfidence = 0 };
+        if (!await LoadOptionsAsync(requireLob: true)) return;
+        _createForm = new() { Status = _options.Statuses.FirstOrDefault(x => x.IsDefault)?.OptionCode ?? string.Empty };
         _showCreate = true;
     }
 
     void CloseCreate() => _showCreate = false;
-    void OpenStatus(AcordFormDto form) { _selected = form; _statusTarget = form.Status; _showStatus = true; }
-    void CloseStatus() => _showStatus = false;
-    void OpenPrefill(AcordFormDto form)
+    async Task OpenStatus(AcordFormDto form)
     {
+        if (!await LoadOptionsAsync(requireLob: false)) return;
         _selected = form;
-        _prefillForm = new() { PolicyNumber = form.PolicyNumber, PrefillFieldCount = form.PrefillFieldCount ?? 24, PrefillConfidence = form.PrefillConfidence ?? 92 };
-        _showPrefill = true;
+        _statusTarget = string.Empty;
+        _showStatus = true;
     }
-    void ClosePrefill() => _showPrefill = false;
 
-    async Task CreateAsync()
+    async Task<bool> LoadOptionsAsync(bool requireLob)
     {
+        if (_busy) return false;
         _busy = true;
         try
         {
-            var id = await Api.CreateAcordFormAsync(new(TenantId, _createForm.FormNumber, _createForm.FormName, _createForm.LineOfBusiness, _createForm.Edition, _createForm.Status, _createForm.PolicyNumber, _createForm.PrefillConfidence > 0, _createForm.PrefillConfidence > 0 ? 24 : null, _createForm.PrefillConfidence > 0 ? _createForm.PrefillConfidence : null, _createForm.OwnerName, _createForm.Description, UserId));
+            _options = await Api.GetAcordFormOptionsAsync() ?? new([], []);
+            if (_options.Statuses.Count > 0 && (!requireLob || _options.LinesOfBusiness.Count > 0)) return true;
+            ShowToast("danger", "Configure ACORD statuses and the required lines of business before making changes.");
+        }
+        catch (Exception ex)
+        {
+            ShowToast("danger", $"Could not load form options: {ex.Message}");
+        }
+        finally
+        {
+            _busy = false;
+        }
+        return false;
+    }
+    void CloseStatus() => _showStatus = false;
+
+    async Task CreateAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var id = await Api.CreateAcordFormAsync(new(TenantId, _createForm.FormNumber, _createForm.FormName, _createForm.LineOfBusiness, _createForm.Edition, _createForm.Status, _createForm.PolicyNumber, false, null, null, _createForm.OwnerName, _createForm.Description, UserId));
             _showCreate = false;
             await LoadAsync();
             _selected = _items.FirstOrDefault(x => x.AcordFormId == id) ?? _selected;
@@ -515,7 +493,7 @@
 
     async Task SaveStatusAsync()
     {
-        if (_selected is null) return;
+        if (_busy || _selected is null || string.IsNullOrEmpty(_statusTarget)) return;
         _busy = true;
         try
         {
@@ -527,27 +505,6 @@
         catch (Exception ex)
         {
             ShowToast("danger", $"Status update failed: {ex.Message}");
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
-
-    async Task RunPrefillAsync()
-    {
-        if (_selected is null) return;
-        _busy = true;
-        try
-        {
-            await Api.PrefillAcordFormAsync(new(_selected.AcordFormId, _prefillForm.PolicyNumber, _prefillForm.PrefillFieldCount, _prefillForm.PrefillConfidence, UserId));
-            _showPrefill = false;
-            ShowToast("success", "AI prefill workflow completed.");
-            await LoadAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowToast("danger", $"Prefill failed: {ex.Message}");
         }
         finally
         {
@@ -572,7 +529,7 @@
 
     RenderFragment KpiCard(string? filter, string icon, int value, string label, string subtext, string tone) => @<button class="df-kpi-card @tone @(_activeKpi == filter ? "df-kpi-card-active" : null)" @onclick="() => SetKpi(filter)" title="@subtext"><span class="df-kpi-icon"><i class="bi @icon" aria-hidden="true"></i></span><span><strong>@value</strong><em>@label</em><small>@subtext</small></span></button>;
 
-    static bool NeedsReview(AcordFormDto form) => form.AiPrefilled && (form.PrefillConfidence ?? 0) < 80;
+    static bool NeedsReview(AcordFormDto form) => form.AiPrefilled && form.PrefillConfidence is < 80;
     static bool IsServicePriority(AcordFormDto form) => NeedsReview(form) || string.Equals(form.Status, "Review", StringComparison.OrdinalIgnoreCase) || string.Equals(form.Status, "In Progress", StringComparison.OrdinalIgnoreCase);
     static int Percent(int value, int total) => total <= 0 ? 0 : Math.Clamp((int)Math.Round(value * 100d / total), 0, 100);
     static string Initials(string value) => string.Join(string.Empty, value.Where(char.IsLetterOrDigit).Take(2)).ToUpperInvariant();
@@ -584,19 +541,12 @@
     {
         [Required, StringLength(30)] public string FormNumber { get; set; } = string.Empty;
         [Required, StringLength(200)] public string FormName { get; set; } = string.Empty;
-        [Required, StringLength(100)] public string LineOfBusiness { get; set; } = "Commercial Lines";
+        [Required, StringLength(100)] public string LineOfBusiness { get; set; } = string.Empty;
         [Required, StringLength(50)] public string Edition { get; set; } = string.Empty;
-        [Required, StringLength(50)] public string Status { get; set; } = "Blank";
+        [Required, StringLength(50)] public string Status { get; set; } = string.Empty;
         [StringLength(100)] public string? PolicyNumber { get; set; }
-        [Range(0, 100)] public int? PrefillConfidence { get; set; }
         [StringLength(160)] public string? OwnerName { get; set; }
         [StringLength(1000)] public string? Description { get; set; }
     }
 
-    sealed class PrefillFormModel
-    {
-        [StringLength(100)] public string? PolicyNumber { get; set; }
-        [Range(0, 500)] public int PrefillFieldCount { get; set; } = 24;
-        [Range(0, 100)] public int PrefillConfidence { get; set; } = 92;
-    }
 }

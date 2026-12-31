@@ -17,21 +17,23 @@ public sealed class ProducerWorkbenchRepository : IProducerWorkbenchRepository
     {
         // ── Goal ──────────────────────────────────────────────────────────────
         const string goalSql = @"
+;WITH PolicyTerms AS (
+    SELECT pt.PolicyId, pt.WrittenPremium, pt.TransactionTypeCode
+    FROM Policy.PolicyTerm pt
+    JOIN Submissions.BoundPolicy bp ON bp.TenantId = pt.TenantId AND bp.PolicyId = pt.PolicyId AND bp.IsDeleted = 0
+    OUTER APPLY (
+        SELECT TOP 1 pa.ProducerId FROM Policy.PolicyAssignment pa
+        WHERE pa.TenantId = pt.TenantId AND pa.PolicyId = pt.PolicyId AND pa.IsDeleted = 0
+        ORDER BY pa.CreatedDateUtc DESC, pa.PolicyAssignmentId DESC
+    ) assignment
+    WHERE pt.TenantId = @TenantId AND pt.IsDeleted = 0
+      AND pt.EffectiveDate >= DATEFROMPARTS(YEAR(SYSUTCDATETIME()), 1, 1)
+      AND pt.EffectiveDate <= CAST(SYSUTCDATETIME() AS date)
+      AND (@UserId IS NULL OR assignment.ProducerId = @UserId)
+)
 SELECT
-    ISNULL((SELECT SUM(ag.TotalContractValue)
-            FROM Sales.Agreement ag
-            WHERE ag.TenantId = @TenantId
-              AND YEAR(ag.CreatedDateUtc) = YEAR(GETUTCDATE())
-              AND ag.IsDeleted = 0
-              AND ag.AgreementStatusCodeId = 1
-              AND (@UserId IS NULL OR ag.CreatedByUserId = @UserId)), 0)   AS WrittenPremium,
-    ISNULL((SELECT COUNT(1)
-            FROM Sales.Agreement ag
-            WHERE ag.TenantId = @TenantId
-              AND YEAR(ag.CreatedDateUtc) = YEAR(GETUTCDATE())
-              AND ag.IsDeleted = 0
-              AND ag.AgreementStatusCodeId = 1
-              AND (@UserId IS NULL OR ag.CreatedByUserId = @UserId)), 0)   AS NewPolicies,
+    ISNULL((SELECT SUM(WrittenPremium) FROM PolicyTerms), 0) AS WrittenPremium,
+    (SELECT COUNT(DISTINCT PolicyId) FROM PolicyTerms WHERE TransactionTypeCode = N'NewBusiness') AS NewPolicies,
     ISNULL((SELECT SUM(o.EstimatedAmount)
             FROM CRM.Opportunity o
             WHERE o.TenantId = @TenantId AND o.IsDeleted = 0 AND o.StatusCodeId = 1
@@ -65,17 +67,6 @@ SELECT
      WHERE q.TenantId = @TenantId AND q.IsDeleted = 0 AND q.StatusCode = 'Presented'
        AND q.ValidUntilDate < CAST(GETUTCDATE() AS DATE)
        AND (@UserId IS NULL OR q.CreatedByUserId = @UserId))                   AS OverdueQuotes,
-    (SELECT COUNT(1) FROM OPS.AgreementRenewal ar
-      JOIN Sales.Agreement ag ON ag.AgreementId = ar.AgreementId
-     WHERE ar.TenantId = @TenantId AND ar.IsDeleted = 0 AND ar.StatusCode = 'Pending'
-       AND ar.NewStartDate <= DATEADD(DAY, 90, CAST(GETUTCDATE() AS DATE))
-       AND (@UserId IS NULL OR ag.CreatedByUserId = @UserId))                  AS RenewalCallList,
-    (SELECT COUNT(1) FROM OPS.AgreementRenewal ar
-     WHERE ar.TenantId = @TenantId AND ar.IsDeleted = 0
-       AND MONTH(ar.NewStartDate) = MONTH(GETUTCDATE()) AND YEAR(ar.NewStartDate) = YEAR(GETUTCDATE()))
-                                                                               AS RenewalsThisMonth,
-    0                                                                          AS CrossSellList,
-    0                                                                          AS CrossSellPremium,
     (SELECT COUNT(1) FROM Core.Notification n
      WHERE n.TenantId = @TenantId AND n.IsDeleted = 0 AND n.IsRead = 0
        AND (@UserId IS NULL OR n.RecipientUserId = @UserId))                   AS UnreadMessages;";
@@ -96,7 +87,7 @@ SELECT TOP 50
      ORDER BY la.ActivityDate ASC) AS NextActionDate
 FROM CRM.Lead l
 WHERE l.TenantId = @TenantId AND l.IsDeleted = 0
-  AND l.StatusCodeId NOT IN (4, 5)
+  AND l.StatusCodeId NOT IN (3, 4, 5)
   AND (@UserId IS NULL OR l.AssignedToUserId = @UserId)
 ORDER BY l.Score DESC, l.CreatedDateUtc DESC;";
 
@@ -132,17 +123,15 @@ ORDER BY q.ValidUntilDate ASC;";
 
         // ── Renewals ───────────────────────────────────────────────────────────
         const string renewalsSql = @"
-SELECT TOP 50
-    ar.RenewalId, ag.AccountId, ar.RenewalNumber, ar.AgreementId,
-    a.AccountName, ag.AgreementNumber,
-    ar.TotalContractValue, ar.NewStartDate, ar.NewEndDate,
-    ar.StatusCode, ar.CreatedDateUtc
-FROM OPS.AgreementRenewal ar
-JOIN Sales.Agreement  ag ON ag.AgreementId = ar.AgreementId
-LEFT JOIN Client.Account a ON a.AccountId    = ag.AccountId
-WHERE ar.TenantId = @TenantId AND ar.IsDeleted = 0 AND ar.StatusCode = 'Pending'
-  AND ar.NewStartDate <= DATEADD(DAY, 90, CAST(GETUTCDATE() AS DATE))
-ORDER BY ar.NewStartDate ASC;";
+SELECT prc.RenewalCallId, prc.TenantId, prc.AccountId, prc.CallNumber, prc.AccountName,
+       prc.PolicyNumber, prc.LineOfBusiness, prc.CurrentPremium,
+       CAST(prc.ExpirationDate AS datetime2) AS ExpirationDate,
+       CAST(prc.DueDate AS datetime2) AS DueDate,
+       prc.StatusCode, prc.PriorityCode, prc.LastContactDateUtc, prc.NextAction
+FROM OPS.ProducerRenewalCall prc
+WHERE prc.TenantId = @TenantId AND prc.IsDeleted = 0 AND prc.StatusCode <> N'Completed'
+  AND (@UserId IS NULL OR prc.AssignedProducerUserId = @UserId)
+ORDER BY prc.DueDate, prc.ExpirationDate, prc.RenewalCallId;";
 
         // ── Notifications (messages) ───────────────────────────────────────────
         const string msgsSql = @"
@@ -156,25 +145,16 @@ ORDER BY n.IsRead ASC, n.CreatedDateUtc DESC;";
 
         // ── Cross-sell opportunities ───────────────────────────────────────────
         const string crossSellSql = @"
-SELECT TOP 50
-    a.AccountId,
-    a.AccountName,
-    COALESCE(JSON_VALUE(pe.JsonData, '$.currentLobs'), 'GL, WC') AS CurrentLobs,
-    COALESCE(JSON_VALUE(pe.JsonData, '$.targetLob'), 'Umbrella') AS TargetLob,
-    COALESCE(TRY_CONVERT(DECIMAL(18,2), JSON_VALUE(pe.JsonData, '$.oppPremium')), 25000) AS OppPremium,
-    COALESCE(TRY_CONVERT(FLOAT, JSON_VALUE(pe.JsonData, '$.score')), 72) AS Score,
-    COALESCE(JSON_VALUE(pe.JsonData, '$.reason'), 'Account has complementary coverage gap based on current book profile.') AS Reason,
-    TRY_CONVERT(DATETIME2, JSON_VALUE(pe.JsonData, '$.lastContact')) AS LastContact
-FROM Client.Account a
-LEFT JOIN Portal.AdminRecord pe
-    ON pe.TenantId = a.TenantId
-   AND pe.Kind = 'ProducerCrossSell'
-   AND pe.Code = CONVERT(NVARCHAR(36), a.AccountId)
-   AND pe.IsDeleted = 0
-WHERE a.TenantId = @TenantId
-  AND a.IsDeleted = 0
-  AND a.StatusCodeId = 1
-ORDER BY Score DESC, a.AccountName;";
+SELECT m.OpportunityId, m.AccountName, m.OpportunityType AS TargetLob, m.StatusCode,
+       m.EstimatedPremium AS OppPremium, CAST(m.Score AS float) AS Score,
+       m.TriggerSignal AS Reason, m.LastContactDate AS LastContact
+FROM Marketing.CrossSellOpportunity m
+WHERE m.TenantId = @TenantId AND m.IsDeleted = 0 AND m.StatusCode <> N'Dismissed'
+  AND (@UserId IS NULL OR EXISTS (
+      SELECT 1 FROM IAM.[User] u
+      WHERE u.TenantId = m.TenantId AND u.UserId = @UserId AND u.IsDeleted = 0
+        AND (m.Producer = u.DisplayName OR m.Producer = u.UserName)))
+ORDER BY m.Score DESC, m.AccountName, m.OpportunityId;";
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         var p = new { TenantId = tenantId, UserId = userId };
@@ -189,7 +169,7 @@ ORDER BY Score DESC, a.AccountName;";
                            new CommandDefinition(oppsSql, p, cancellationToken: cancellationToken))).AsList();
         var quotes   = (await cn.QueryAsync<WorkbenchQuoteFollowupDto>(
                            new CommandDefinition(quotesSql, p, cancellationToken: cancellationToken))).AsList();
-        var renewals = (await cn.QueryAsync<WorkbenchRenewalDto>(
+        var renewals = (await cn.QueryAsync<ProducerRenewalCallDto>(
                            new CommandDefinition(renewalsSql, p, cancellationToken: cancellationToken))).AsList();
         var msgs     = (await cn.QueryAsync<WorkbenchNotificationDto>(
                            new CommandDefinition(msgsSql, p, cancellationToken: cancellationToken))).AsList();
@@ -198,15 +178,9 @@ ORDER BY Score DESC, a.AccountName;";
 
         // Sync unread count between goal and counts
         goal.UnreadMessages   = counts.UnreadMessages;
-        goal.WrittenPremium   = goal.WrittenPremium;
-        goal.GoalPremium      = 1_800_000; // TODO: load from tenant goal settings table when available
-        goal.RetentionRate    = 91.4;      // TODO: calculate from policy retention when table available
-
-        counts.AssignedLeads     = counts.AssignedLeads;
-        counts.OppsPremium       = opps.Sum(o => o.EstimatedAmount);
-        counts.OpenOpportunities = opps.Count(o => o.StatusCodeId == 1);
-        counts.QuoteFollowups    = quotes.Count;
         counts.RenewalCallList   = renewals.Count;
+        var today = DateTime.UtcNow.Date;
+        counts.RenewalsThisMonth = renewals.Count(r => r.ExpirationDate.Year == today.Year && r.ExpirationDate.Month == today.Month);
         counts.CrossSellList     = crossSell.Count;
         counts.CrossSellPremium  = crossSell.Sum(c => c.OppPremium);
 
@@ -388,12 +362,24 @@ WHERE TenantId = @TenantId AND LeadNumber LIKE 'LDN-%';";
         }
 
         var itemType = request.ItemType.Trim();
-        var activityType = NormalizeActivityType(request.ContactMethod);
-        var subject = string.IsNullOrWhiteSpace(request.Subject) ? $"{activityType} logged from producer workbench" : request.Subject.Trim();
+        var activityType = request.ContactMethod.Trim();
+        var subject = request.Subject.Trim();
         var notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
-        var outcome = string.IsNullOrWhiteSpace(request.OutcomeCode) ? "Contacted" : request.OutcomeCode.Trim();
+        var outcome = string.IsNullOrWhiteSpace(request.OutcomeCode) ? null : request.OutcomeCode.Trim();
 
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        const string optionsSql = @"
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM CRM.LeadActivityType
+    WHERE TenantId = @TenantId AND ActivityTypeCode = @ActivityType AND IsActive = 1 AND IsDeleted = 0
+) AND (@Outcome IS NULL OR EXISTS (
+    SELECT 1 FROM CRM.LeadActivityOutcome
+    WHERE TenantId = @TenantId AND ActivityTypeCode = @ActivityType AND OutcomeCode = @Outcome AND IsActive = 1 AND IsDeleted = 0
+)) THEN 1 ELSE 0 END;";
+        if (await cn.ExecuteScalarAsync<int>(new CommandDefinition(optionsSql, new { request.TenantId, ActivityType = activityType, Outcome = outcome }, cancellationToken: cancellationToken)) == 0)
+        {
+            throw new InvalidOperationException("Select an active CRM activity type and a valid outcome for that type.");
+        }
 
         if (itemType.Equals("Lead", StringComparison.OrdinalIgnoreCase))
         {
@@ -544,28 +530,12 @@ WHERE q.TenantId = @TenantId AND q.QuoteId = @QuoteId AND q.IsDeleted = 0;";
     private static async Task<Guid?> ResolveRenewalAccountIdAsync(System.Data.IDbConnection cn, Guid tenantId, Guid renewalId, CancellationToken cancellationToken)
     {
         const string sql = @"
-SELECT ag.AccountId
-FROM OPS.AgreementRenewal ar
-JOIN Sales.Agreement ag ON ag.AgreementId = ar.AgreementId
-WHERE ar.TenantId = @TenantId AND ar.RenewalId = @RenewalId AND ar.IsDeleted = 0;";
+SELECT a.AccountId
+FROM OPS.ProducerRenewalCall prc
+JOIN Client.Account a ON a.AccountId = prc.AccountId AND a.TenantId = prc.TenantId AND a.IsDeleted = 0
+WHERE prc.TenantId = @TenantId AND prc.RenewalCallId = @RenewalId AND prc.IsDeleted = 0;";
 
         return await cn.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(sql, new { TenantId = tenantId, RenewalId = renewalId }, cancellationToken: cancellationToken));
     }
 
-    private static string NormalizeActivityType(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return "Call";
-
-        return value.Trim() switch
-        {
-            "Phone" => "Call",
-            "Call" => "Call",
-            "Email" => "Email",
-            "Meeting" => "Meeting",
-            "Note" => "Note",
-            "Task" => "Task",
-            "Other" => "Other",
-            _ => "Other"
-        };
-    }
 }

@@ -6,9 +6,9 @@ namespace Ams.Application.Abstractions.Services;
 
 public interface ITaskItemService
 {
-    Task<TaskItemDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
-    Task<PagedResult<TaskItemDto>> SearchAsync(Guid tenantId, string? searchTerm, string? stageCode, string? statusCode, int pageNumber = 1, int pageSize = 25, CancellationToken cancellationToken = default);
+    Task<TaskItemDto?> GetByIdAsync(Guid tenantId, Guid id, CancellationToken cancellationToken = default);
+    Task<PagedResult<TaskItemDto>> SearchAsync(Guid tenantId, string? searchTerm, string? stageCode, string? statusCode, int pageNumber, int pageSize, Guid? assignedToUserId, CancellationToken cancellationToken);
     Task<Guid> CreateAsync(CreateTaskItemRequest request, CancellationToken cancellationToken = default);
-    Task UpdateAsync(Guid id, UpdateTaskItemRequest request, CancellationToken cancellationToken = default);
-    Task DeleteAsync(Guid id, Guid? modifiedByUserId, CancellationToken cancellationToken = default);
+    Task<bool> UpdateAsync(Guid tenantId, Guid id, UpdateTaskItemRequest request, CancellationToken cancellationToken = default);
+    Task<bool> DeleteAsync(Guid tenantId, Guid id, Guid modifiedByUserId, CancellationToken cancellationToken = default);
 }

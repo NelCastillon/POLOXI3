@@ -13,6 +13,7 @@
 @inject IJSRuntime Js
 
 <PageTitle>Claim Follow-Up Command Center - AMS</PageTitle>
+<ClaimsWorkspaceNav />
 
 <div class="fq-toast-stack" aria-live="polite" aria-atomic="true">
     @foreach (var toast in _toasts)
@@ -441,10 +442,12 @@
     private readonly List<ClaimDto> _claims = [];
     private readonly List<FollowToast> _toasts = [];
 
-    private readonly string[] _snoozeReasons = ["Waiting on insured", "Waiting on carrier", "Waiting on medical records", "Waiting on legal", "Pending investigation", "Scheduled follow-up", "Other"];
-    private readonly string[] _actionTypes = ["Called claimant", "Called carrier adjuster", "Emailed claimant", "Emailed carrier", "Requested medical records", "Sent demand to carrier", "Filed suit response", "Updated reserves", "Spoke with attorney", "Sent status update to insured", "Other"];
-    private readonly string[] _outcomes = ["Resolved - closing", "Follow-up again", "Waiting on response", "Escalated", "No contact - voicemail", "Other"];
-    private readonly string[] _priorities = ["Low", "Medium", "High", "Urgent", "Critical", "Standard"];
+    private IEnumerable<string> _snoozeReasons => OptionValues("FollowUpSnoozeReason");
+    private IEnumerable<string> _actionTypes => OptionValues("ActivityType");
+    private IEnumerable<string> _outcomes => OptionValues("FollowUpOutcome");
+    private List<ClaimOptionDto> _claimOptions = [];
+    private IEnumerable<string> _priorities => OptionValues("ClaimPriority");
+    private IEnumerable<string> OptionValues(string group) => _claimOptions.Where(option => option.OptionGroupCode == group).OrderBy(option => option.SortOrder).Select(option => option.DisplayName).Distinct(StringComparer.OrdinalIgnoreCase);
 
     private List<ClaimDto> FilteredClaims => _claims.Where(MatchesFilters).ToList();
     private List<ClaimDto> OverdueClaims => _claims.Where(IsOverdue).ToList();
@@ -493,10 +496,15 @@
         _loadError = null;
         try
         {
-            var result = await Api.SearchClaimsAsync(_tenantId, pageSize: 500);
+            var claimsTask = Api.GetClaimsWorkspaceRowsAsync(_tenantId);
+            var optionsTask = Api.GetClaimOptionsAsync(_tenantId);
+            await Task.WhenAll(claimsTask, optionsTask);
+            var claims = await claimsTask;
+            _claimOptions = await optionsTask ?? throw new InvalidOperationException("No claim options response was returned.");
+            var selectedId = _selected?.ClaimId;
             _claims.Clear();
-            _claims.AddRange((result?.Items ?? []).Where(c => !IsClosed(c)).OrderByDescending(IsOverdue).ThenBy(DueDate).ThenByDescending(SeverityScore));
-            _selected = _selected is not null && _claims.Contains(_selected) ? _selected : _claims.FirstOrDefault();
+            _claims.AddRange(claims.Where(c => !IsClosed(c)).OrderByDescending(IsOverdue).ThenBy(DueDate).ThenByDescending(SeverityScore));
+            _selected = _claims.FirstOrDefault(claim => claim.ClaimId == selectedId) ?? _claims.FirstOrDefault();
         }
         catch (Exception ex)
         {

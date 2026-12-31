@@ -16,6 +16,10 @@ public sealed class ESignRepository : IESignRepository
         e.SignerName, e.SignerEmail, e.Priority, e.Status,
         e.ProviderCode, e.ProviderEnvelopeId, e.ProviderStatus, e.IdempotencyKey,
         CASE WHEN e.Status IN ('Sent','Viewed') AND e.DueDate < GETUTCDATE() THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsOverdue,
+        CAST(CASE WHEN e.Status IN (N'Queued',N'ConfigurationRequired') AND e.ProviderEnvelopeId IS NULL
+            AND EXISTS (SELECT 1 FROM DMS.ESignDispatch dispatch WHERE dispatch.TenantId=e.TenantId AND dispatch.ESignRequestId=e.ESignRequestId
+                AND dispatch.IsDeleted=0 AND dispatch.AttemptCount=0 AND dispatch.StatusCode IN (N'Queued',N'ConfigurationRequired'))
+            THEN 1 ELSE 0 END AS BIT) AS CanCancelBeforeDispatch,
         e.SentDate, e.DueDate, e.CompletedDate, e.Message, e.VoidReason";
 
     private readonly ISqlConnectionFactory _connectionFactory;
@@ -59,7 +63,7 @@ SELECT ESignEnvelopeEventId,TenantId,ESignRequestId,ProviderEventId,EventTypeCod
 SET XACT_ABORT ON; BEGIN TRAN;
 DECLARE @ExistingId UNIQUEIDENTIFIER=(SELECT ESignRequestId FROM DMS.ESignRequest WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND IdempotencyKey=@IdempotencyKey AND IsDeleted=0);
 IF @ExistingId IS NOT NULL BEGIN SELECT @ExistingId; COMMIT; RETURN; END;
-IF NOT EXISTS(SELECT 1 FROM DMS.Document WHERE TenantId=@TenantId AND DocumentId=@DocumentId AND IsDeleted=0) THROW 52300,N'The e-sign document was not found in the tenant.',1;
+IF NOT EXISTS(SELECT 1 FROM DMS.Document WITH(UPDLOCK,HOLDLOCK) WHERE TenantId=@TenantId AND DocumentId=@DocumentId AND IsDeleted=0 AND (StatusCode IS NULL OR StatusCode<>N'Archived')) THROW 52300,N'The e-sign document is unavailable in the tenant.',1;
 IF @PolicyId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Submissions.BoundPolicy WHERE TenantId=@TenantId AND PolicyId=@PolicyId AND IsDeleted=0) THROW 52301,N'The e-sign policy was not found in the tenant.',1;
 DECLARE @Configured BIT=CASE WHEN EXISTS(SELECT 1 FROM DMS.ESignProviderConfiguration WHERE TenantId=@TenantId AND ProviderCode=N'DocuSign' AND IsEnabled=1 AND IsConfigured=1 AND IsDeleted=0) THEN 1 ELSE 0 END;
 DECLARE @Status NVARCHAR(80)=CASE WHEN @Configured=1 THEN N'Queued' ELSE N'ConfigurationRequired' END;
@@ -74,24 +78,29 @@ SELECT @ESignRequestId; COMMIT;";
         return await cn.ExecuteScalarAsync<Guid>(new CommandDefinition(sql, new { ESignRequestId=id, request.TenantId, request.DocumentId, request.PolicyId, request.SignerName, request.SignerEmail, request.Priority, request.DueDate, request.Message, request.IdempotencyKey, request.RequestedByUserId }, cancellationToken: cancellationToken));
     }
 
-    public async Task VoidAsync(VoidESignRequest request, CancellationToken cancellationToken = default)
+    public async Task<bool> VoidAsync(VoidESignRequest request, CancellationToken cancellationToken = default)
     {
-        var sql = @"
-UPDATE DMS.ESignRequest
-SET Status = 'Voided', VoidReason = @VoidReason, ModifiedDateUtc = GETUTCDATE(), ModifiedByUserId=@ModifiedByUserId
-WHERE TenantId=@TenantId AND ESignRequestId = @ESignRequestId AND IsDeleted = 0;";
-        using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
-    }
+        const string sql = @"
+SET XACT_ABORT ON; BEGIN TRAN;
+UPDATE DMS.ESignDispatch
+SET StatusCode=N'Voided', CompletedDateUtc=SYSUTCDATETIME(), NextAttemptDateUtc=NULL
+WHERE TenantId=@TenantId AND ESignRequestId=@ESignRequestId AND IsDeleted=0
+  AND AttemptCount=0 AND StatusCode IN (N'Queued',N'ConfigurationRequired');
+IF @@ROWCOUNT=0 BEGIN ROLLBACK; SELECT CAST(0 AS BIT); RETURN; END;
 
-    public async Task RemindAsync(Guid tenantId, Guid eSignRequestId, Guid? modifiedByUserId, CancellationToken cancellationToken = default)
-    {
-        var sql = @"
 UPDATE DMS.ESignRequest
-SET LastReminderSentDateUtc = GETUTCDATE(), ModifiedDateUtc = GETUTCDATE(), ModifiedByUserId=@ModifiedByUserId
-WHERE TenantId=@TenantId AND ESignRequestId = @ESignRequestId AND IsDeleted = 0;";
+SET Status=N'Voided', VoidReason=@VoidReason, ModifiedDateUtc=SYSUTCDATETIME(), ModifiedByUserId=@ModifiedByUserId
+WHERE TenantId=@TenantId AND ESignRequestId=@ESignRequestId AND IsDeleted=0
+  AND ProviderEnvelopeId IS NULL AND Status IN (N'Queued',N'ConfigurationRequired');
+IF @@ROWCOUNT=0 BEGIN ROLLBACK; SELECT CAST(0 AS BIT); RETURN; END;
+
+UPDATE DMS.ESignSigner SET StatusCode=N'Voided'
+WHERE TenantId=@TenantId AND ESignRequestId=@ESignRequestId AND IsDeleted=0;
+INSERT DMS.ESignEnvelopeEvent(ESignEnvelopeEventId,TenantId,ESignRequestId,EventTypeCode,IsSignatureVerified,OccurredDateUtc,ReceivedDateUtc)
+VALUES(NEWID(),@TenantId,@ESignRequestId,N'CanceledBeforeDispatch',0,SYSUTCDATETIME(),SYSUTCDATETIME());
+COMMIT; SELECT CAST(1 AS BIT);";
         using var cn = await _connectionFactory.CreateOpenConnectionAsync(cancellationToken);
-        await cn.ExecuteAsync(new CommandDefinition(sql, new { TenantId=tenantId, ESignRequestId = eSignRequestId, ModifiedByUserId=modifiedByUserId }, cancellationToken: cancellationToken));
+        return await cn.ExecuteScalarAsync<bool>(new CommandDefinition(sql, request, cancellationToken: cancellationToken));
     }
 
     public async Task ProcessDocuSignCallbackAsync(ProcessDocuSignCallbackRequest request, CancellationToken cancellationToken = default)
@@ -227,6 +236,6 @@ COMMIT;";
         ESignRequestId=item.ESignRequestId,TenantId=item.TenantId,DocumentId=item.DocumentId,PolicyId=item.PolicyId,Document=item.Document,PolicyNumber=item.PolicyNumber,
         SignerName=item.SignerName,SignerEmail=item.SignerEmail,Priority=item.Priority,Status=item.Status,ProviderCode=item.ProviderCode,ProviderEnvelopeId=item.ProviderEnvelopeId,
         ProviderStatus=item.ProviderStatus,IdempotencyKey=item.IdempotencyKey,IsOverdue=item.IsOverdue,SentDate=item.SentDate,DueDate=item.DueDate,CompletedDate=item.CompletedDate,
-        Message=item.Message,VoidReason=item.VoidReason,Signers=signers,Events=events
+        Message=item.Message,VoidReason=item.VoidReason,CanCancelBeforeDispatch=item.CanCancelBeforeDispatch,Signers=signers,Events=events
     };
 }

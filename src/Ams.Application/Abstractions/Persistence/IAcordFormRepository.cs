@@ -6,8 +6,8 @@ namespace Ams.Application.Abstractions.Persistence;
 public interface IAcordFormRepository
 {
     Task<IReadOnlyList<AcordFormDto>> GetByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default);
-    Task<AcordFormDto?> GetByIdAsync(Guid acordFormId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<string>> GetActiveLinesOfBusinessAsync(Guid tenantId, CancellationToken cancellationToken = default);
+    Task<AcordFormDto?> GetByIdAsync(Guid tenantId, Guid acordFormId, CancellationToken cancellationToken = default);
     Task<Guid> CreateAsync(CreateAcordFormRequest request, CancellationToken cancellationToken = default);
-    Task UpdateStatusAsync(UpdateAcordFormStatusRequest request, CancellationToken cancellationToken = default);
-    Task PrefillAsync(PrefillAcordFormRequest request, CancellationToken cancellationToken = default);
+    Task<bool> UpdateStatusAsync(Guid tenantId, UpdateAcordFormStatusRequest request, CancellationToken cancellationToken = default);
 }

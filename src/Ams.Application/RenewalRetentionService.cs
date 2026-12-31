@@ -20,8 +20,8 @@ public sealed class RenewalRetentionService : IRenewalRetentionService
     public Task LaunchPlacementAsync(Guid retentionCaseId, LaunchRenewalPlacementRequest request, CancellationToken cancellationToken = default)
         => _repository.LaunchPlacementAsync(retentionCaseId, request, cancellationToken);
 
-    public Task<RenewalRetentionDetailDto?> GetDetailAsync(Guid retentionCaseId, CancellationToken cancellationToken = default)
-        => _repository.GetDetailAsync(retentionCaseId, cancellationToken);
+    public Task<RenewalRetentionDetailDto?> GetDetailAsync(Guid tenantId, Guid retentionCaseId, CancellationToken cancellationToken = default)
+        => _repository.GetDetailAsync(tenantId, retentionCaseId, cancellationToken);
 
     public Task<Guid> CreateCaseAsync(CreateRenewalRetentionCaseRequest request, CancellationToken cancellationToken = default)
         => _repository.CreateCaseAsync(request, cancellationToken);

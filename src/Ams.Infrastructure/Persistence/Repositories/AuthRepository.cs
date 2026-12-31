@@ -41,6 +41,8 @@ INNER JOIN IAM.Role r ON r.RoleId=ur.RoleId AND (r.TenantId=u.TenantId OR r.Tena
 INNER JOIN IAM.RolePermission rp ON rp.RoleId = ur.RoleId
 INNER JOIN IAM.Permission p ON p.PermissionId = rp.PermissionId
 WHERE u.TenantId = @TenantId
+  AND (rp.TenantId=u.TenantId OR rp.TenantId IS NULL)
+  AND (p.TenantId=u.TenantId OR p.TenantId IS NULL)
   AND u.IsDeleted = 0
   AND (LOWER(u.Email) = LOWER(@UserNameOrEmail) OR LOWER(u.UserName) = LOWER(@UserNameOrEmail))
   AND ur.IsActive = 1
@@ -68,6 +70,8 @@ FROM IAM.[User] u
 INNER JOIN IAM.UserPermission up ON up.UserId = u.UserId AND up.TenantId = u.TenantId
 INNER JOIN IAM.Permission p ON p.PermissionId = up.PermissionId
 WHERE u.TenantId = @TenantId
+  AND (p.TenantId=u.TenantId OR p.TenantId IS NULL)
+  AND (up.EffectiveStartDateUtc IS NULL OR up.EffectiveStartDateUtc<=SYSUTCDATETIME())
   AND u.IsDeleted = 0
   AND (LOWER(u.Email) = LOWER(@UserNameOrEmail) OR LOWER(u.UserName) = LOWER(@UserNameOrEmail))'
         + CASE WHEN @UserPermissionHasIsGranted = 1 THEN N'
@@ -103,7 +107,7 @@ SELECT TOP 1
     u.PasswordSalt,
     u.PhoneNumber,
     sms.SmsPhoneNumber,
-    (SELECT STRING_AGG(r.RoleCode, ',')
+    (SELECT STRING_AGG(CONVERT(nvarchar(max), r.RoleCode), ',')
      FROM IAM.UserRole ur
      INNER JOIN IAM.Role r ON r.RoleId = ur.RoleId
      WHERE ur.UserId = u.UserId
@@ -114,8 +118,8 @@ SELECT TOP 1
        AND (r.TenantId=u.TenantId OR r.TenantId IS NULL)
        AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())
        AND r.IsActive = 1
-       AND r.IsDeleted = 0) AS AssignedRoleCodes,
-    (SELECT STRING_AGG(r.RoleName, ',')
+       AND r.IsDeleted = 0 AND CHARINDEX(',', r.RoleCode) = 0) AS AssignedRoleCodes,
+    (SELECT STRING_AGG(CONVERT(nvarchar(max), r.RoleName), ',')
      FROM IAM.UserRole ur
      INNER JOIN IAM.Role r ON r.RoleId = ur.RoleId
      WHERE ur.UserId = u.UserId
@@ -127,12 +131,20 @@ SELECT TOP 1
        AND (ur.EffectiveEndDateUtc IS NULL OR ur.EffectiveEndDateUtc > SYSUTCDATETIME())
        AND r.IsActive = 1
        AND r.IsDeleted = 0) AS AssignedRoleNames,
-     (SELECT STRING_AGG(x.PermissionCode, ',')
+     (SELECT STRING_AGG(CONVERT(nvarchar(max), x.PermissionCode), ',')
       FROM (
          SELECT DISTINCT ep.PermissionCode
          FROM #EffectivePermissions ep
          WHERE ep.UserId = u.UserId
            AND ep.TenantId = u.TenantId
+           AND CHARINDEX(',', ep.PermissionCode) = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM IAM.UserPermission d JOIN IAM.Permission p ON p.PermissionId=d.PermissionId
+               WHERE d.TenantId=u.TenantId AND d.UserId=u.UserId AND d.IsDeleted=0 AND d.IsGranted=0
+                 AND (p.TenantId=u.TenantId OR p.TenantId IS NULL) AND p.IsActive=1 AND p.IsDeleted=0 AND p.PermissionCode=ep.PermissionCode
+                 AND (d.EffectiveStartDateUtc IS NULL OR d.EffectiveStartDateUtc<=SYSUTCDATETIME())
+                 AND (d.ExpiresDateUtc IS NULL OR d.ExpiresDateUtc>SYSUTCDATETIME())
+           )
       ) x) AS EffectivePermissionCodes
 FROM IAM.[User] u
 OUTER APPLY (
